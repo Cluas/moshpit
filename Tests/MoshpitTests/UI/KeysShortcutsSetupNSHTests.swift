@@ -313,6 +313,8 @@ struct KeysShortcutsSetupNSHTests {
         let message = KeyPickerModel.message(KeyPickerSnapshot(keys: [ok, router], selected: nil))
         let keys = message["keys"] as? [[String: Any]]
         #expect(keys?[1]["refused"] as? String == "ECDSA brainpoolP256r1")
+        #expect(keys?[0]["publicKey"] as? Bool == true, "a key with a public key line has a copy button")
+        #expect(keys?[1]["publicKey"] == nil, "a key without one has none")
         #expect(KeyPickerModel.pick(["ev": "select", "id": router.id.uuidString], among: [ok, router],
                                     selected: nil) == nil)
         let row = SSHKeysModel.key(router, users: [], now: Date())

@@ -4,7 +4,9 @@ import SwiftUI
 /// sheet's own stack: the saved keys, the one picked and why a key can't be
 /// used come from the host (``KeyPickerModel``); a pick sets the connection's
 /// key and closes the sheet, + (or the empty group's Generate) opens Add Key,
-/// whose new key is picked. If its screen can't run, the page says so
+/// whose new key is picked with the sheet left open (its public key still has
+/// to reach the server, and its row's copy button is here), and a key's copy
+/// button copies its public key. If its screen can't run, the page says so
 /// (``NSHPageFailed``).
 struct KeyPickerNSHPage: View {
     let keys: [SSHKeyRecord]
@@ -35,7 +37,6 @@ struct KeyPickerNSHPage: View {
                 AddKeyNSHPage(onCreated: { record in
                     selectedKeyId = record.id
                     showAddKey = false
-                    dismiss()
                 })
             }
         }
@@ -51,6 +52,11 @@ struct KeyPickerNSHPage: View {
             dismiss()
         case "add":
             showAddKey = true
+        case "copy-public-key":
+            guard let id = (message["id"] as? String).flatMap(UUID.init(uuidString:)),
+                  let key = keys.first(where: { $0.id == id })
+            else { return }
+            SSHKeysModel.copy(key.publicKey)
         case "cancel":
             dismiss()
         default:
@@ -107,6 +113,7 @@ final class KeyPickerModel {
                 var entry: [String: Any] = ["id": key.id.uuidString, "name": key.name, "badge": key.badgeText]
                 if let refused = key.refusedType { entry["refused"] = refused }
                 if key.missing { entry["missing"] = true }
+                if !key.publicKey.isEmpty { entry["publicKey"] = true }
                 return entry
             },
             "selected": snapshot.selected.map { $0.uuidString as Any } ?? NSNull(),
