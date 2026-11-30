@@ -459,7 +459,38 @@ mod picker {
             badge: "ED25519".into(),
             refused: refused.map(Into::into),
             missing: false,
+            has_public_key: true,
         }
+    }
+
+    /// A saved key's copy button hands the host its id to copy the public
+    /// key for, says so, and leaves the pick alone; a key with no public
+    /// key has none.
+    #[test]
+    fn a_saved_keys_public_key_copies_from_its_row() {
+        let (mut app, channel) = start(Screen::KeyPicker, Params::default(), "key-picker");
+        let told = hear(&channel);
+        let bare = PickerKey {
+            has_public_key: false,
+            ..saved("b", "bare", None)
+        };
+        post(
+            &mut app,
+            &channel,
+            &picker(vec![saved("a", "laptop", None), bare], Some("a")),
+        );
+        app.wait_for("id:key-picker-copy-a").unwrap();
+        assert!(app.screen().id("id:key-picker-copy-b").is_err());
+        app.press("id:key-picker-copy-a").unwrap();
+        assert_eq!(next(&told), json!({"ev": "copy-public-key", "id": "a"}));
+        quiet(&told);
+        assert!(
+            app.screen().shows("Public key copied"),
+            "{:?}",
+            app.screen().texts()
+        );
+        assert!(app.screen().selected("id:key-picker-key-a").unwrap());
+        channel.close();
     }
 
     /// B781: a key whose private half isn't on this phone says so and can't

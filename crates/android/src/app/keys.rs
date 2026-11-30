@@ -587,6 +587,7 @@ pub fn picker_message(app: &App) -> String {
                     .then(|| "security key".to_owned())
                 }),
                 missing: false,
+                has_public_key: !k.public_key.is_empty(),
             })
             .collect(),
         selected: selected.map(|id| id.to_string()),
@@ -613,6 +614,12 @@ pub fn on_picker_event(app: &mut App, core: &Core, surface: u64, ev: &str, event
                 PageKind::AddKey(Box::new(AddKeyDraft::new(true))),
                 true,
             );
+        }
+        "copy-public-key" => {
+            let id = uuid(event, "id");
+            if let Some(record) = app.keys.keys().iter().find(|k| Some(k.id) == id) {
+                app.platform.copy_text(&record.public_key);
+            }
         }
         "cancel" => app.close(surface),
         _ => {}

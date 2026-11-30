@@ -4,20 +4,23 @@
 //!
 //! The host owns the keys and the connection's choice: it posts what the
 //! page shows ([`Message`]), `{"op": "keys", "keys": [{"id", "name",
-//! "badge", "refused"}…], "selected": id | null}`. A key the connect path
+//! "badge", "refused", "publicKey"}…], "selected": id | null}`. A key the connect path
 //! can't sign with (an ECDSA P-384 key an older build imported) carries the
 //! key type it refuses (`refused`): its row says so and is disabled, unless
 //! it is the one already picked. The page tells the host
 //! `{"ev": "select", "id": id | null}` (null: paste a PEM instead),
-//! `{"ev": "add"}` (the bar's +, or the empty group's Generate key) and
-//! `{"ev": "cancel"}`; the host applies the pick and closes the sheet, or
-//! opens Add Key.
+//! `{"ev": "add"}` (the bar's +, or the empty group's Generate key),
+//! `{"ev": "copy-public-key", "id": id}` (a key's copy button: the line for
+//! a server's `authorized_keys`, which only the host has; the page says so
+//! in a toast) and `{"ev": "cancel"}`; the host applies the pick and closes
+//! the sheet, or opens Add Key. A key made from here is picked and the
+//! sheet stays, so its public key can be copied before connecting.
 //!
 //! Built from the ui layer (R10): SAVED KEYS as single-choice rows with a
 //! tick (or an inline empty state with Generate key), OR with the paste
 //! row. The identifiers: `key-picker-add`, `key-picker-cancel`,
-//! `key-picker-key-<id>`, `key-picker-paste-pem`, `key-picker-empty` and
-//! `key-picker-empty-generate`.
+//! `key-picker-key-<id>`, `key-picker-copy-<id>`, `key-picker-paste-pem`,
+//! `key-picker-empty`, `key-picker-empty-generate` and `key-picker-toast`.
 
 use std::{rc::Rc, sync::Arc};
 
@@ -30,8 +33,10 @@ use crate::{
     nav_bar::{self, BarMetrics},
     screen::Screen,
     ui::{
-        button::{Size, Variant, button},
+        button::{IconVariant, Size, Variant, button, icon_button},
         empty::{EmptyVariant, empty},
+        icon::Tone,
+        notice::{Toasts, toasts},
         page,
         row::{Row, row},
         section::{Inset, section},
@@ -56,6 +61,13 @@ pub struct PickerKey {
     /// already picked.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub missing: bool,
+    /// It has a public key to copy: its row has a copy button.
+    #[serde(
+        default,
+        rename = "publicKey",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub has_public_key: bool,
 }
 
 /// What the page shows.
@@ -128,6 +140,7 @@ pub fn KeyPickerScreen(props: ScreenProps) -> impl IntoElement {
     );
     let scrolled = nav_bar::ScrollEdge::new();
     let tell = tell_host(channel);
+    let toasts = toasts();
     let body = {
         let tell = tell.clone();
         move || {
@@ -147,7 +160,10 @@ pub fn KeyPickerScreen(props: ScreenProps) -> impl IntoElement {
                 bar,
                 scrolled,
                 "key-picker-list",
-                [saved(keys, selected, tell.clone()), paste.into_element()],
+                [
+                    saved(keys, selected, tell.clone(), toasts),
+                    paste.into_element(),
+                ],
             )
             .into_element()
         }
@@ -190,6 +206,7 @@ pub fn KeyPickerScreen(props: ScreenProps) -> impl IntoElement {
             on_back: Box::new(|| {}),
             scrolled,
         }))
+        .child(toasts.host().test_id("key-picker-toast"))
 }
 
 /// What tells the host `event` (`{"ev": …}`), if the page has a channel.
@@ -203,7 +220,12 @@ fn tell_host(channel: Option<Arc<Channel>>) -> Tell {
 
 /// SAVED KEYS: a row for each key, the pick ticked; with none, what to do
 /// about it. Made again when the keys change.
-fn saved(keys: Signal<Vec<PickerKey>>, selected: Signal<Option<String>>, tell: Tell) -> AnyElement {
+fn saved(
+    keys: Signal<Vec<PickerKey>>,
+    selected: Signal<Option<String>>,
+    tell: Tell,
+    toasts: Toasts,
+) -> AnyElement {
     dynamic(move || {
         let keys = keys.get();
         let tell = tell.clone();
@@ -232,7 +254,7 @@ fn saved(keys: Signal<Vec<PickerKey>>, selected: Signal<Option<String>>, tell: T
             section
                 .rows(
                     keys.into_iter()
-                        .map(|key| saved_row(key, selected, tell.clone())),
+                        .map(|key| saved_row(key, selected, tell.clone(), toasts)),
                 )
                 .into_element()
         })
@@ -242,8 +264,10 @@ fn saved(keys: Signal<Vec<PickerKey>>, selected: Signal<Option<String>>, tell: T
 
 /// A saved key's row: its name, and its badge or why it can't be used; the
 /// pick ticked and selected for screen readers. A key the app can't sign
-/// in with is disabled, unless it is the one already picked.
-fn saved_row(key: PickerKey, selected: Signal<Option<String>>, tell: Tell) -> Row {
+/// in with is disabled, unless it is the one already picked. A key with a
+/// public key has a copy button beside its tick (a side action: the row
+/// keeps its own press), even when it can't be picked here.
+fn saved_row(key: PickerKey, selected: Signal<Option<String>>, tell: Tell, toasts: Toasts) -> Row {
     let active = {
         let id = key.id.clone();
         move || selected.with(|s| s.as_deref() == Some(id.as_str()))
@@ -254,15 +278,31 @@ fn saved_row(key: PickerKey, selected: Signal<Option<String>>, tell: Tell) -> Ro
         None => key.badge.clone(),
     };
     let refused = key.refused.is_some() || key.missing;
+    let copy = key.has_public_key.then(|| {
+        let id = key.id.clone();
+        let tell = tell.clone();
+        icon_button("doc.on.doc", t!("Copy Public Key"))
+            .variant(IconVariant::Ghost)
+            .tone(Tone::Muted)
+            .on_press(move || {
+                tell(json!({"ev": "copy-public-key", "id": id}));
+                toasts.show(t!("Public key copied"));
+            })
+            .test_id(&format!("key-picker-copy-{}", key.id))
+    });
     let id = key.id.clone();
-    row(key.name.clone())
+    let mut r = row(key.name.clone())
         .subtitle(meta)
         .leading_icon("key")
         .check(active.clone())
         .selected(active.clone())
         .disabled(move || refused && !active())
         .on_press(move || tell(json!({"ev": "select", "id": id})))
-        .test_id(&format!("key-picker-key-{}", key.id))
+        .test_id(&format!("key-picker-key-{}", key.id));
+    if let Some(copy) = copy {
+        r = r.side_action(copy);
+    }
+    r
 }
 
 #[cfg(test)]
@@ -276,6 +316,7 @@ mod tests {
             badge: "ED25519".into(),
             refused: refused.map(Into::into),
             missing: false,
+            has_public_key: refused.is_none(),
         }
     }
 
