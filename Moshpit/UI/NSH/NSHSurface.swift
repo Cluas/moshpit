@@ -120,13 +120,13 @@ final class NSHSurface: UIView {
         }
         let context = Unmanaged.passRetained(inbox).toOpaque()
         mp_ui_surface_set_handler(surface, { context, json in
-            // NSH's engine thread: copy the message, hop to the main thread.
+            // NSH's engine thread: copy only the raw UTF-8 JSON and hop to the
+            // main thread so `onEvent` pages avoid redundant Foundation JSON
+            // deserialization.
             let inbox = Unmanaged<Inbox>.fromOpaque(context!).takeUnretainedValue()
-            let data = Data(bytes: json, count: strlen(json))
-            guard let message = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
-            let text = String(decoding: data, as: UTF8.self)
+            let text = String(cString: json)
             DispatchQueue.main.async {
-                MainActor.assumeIsolated { inbox.surface?.receive(message, json: text) }
+                MainActor.assumeIsolated { inbox.surface?.receive(rawJSON: text) }
             }
         }, context)
         NSHHostComponents.register(on: self)
@@ -151,7 +151,9 @@ final class NSHSurface: UIView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        guard window != nil, let onWindow else { return }
+        guard window != nil else { return }
+        NSHInteractivePop.configure(for: self)
+        guard let onWindow else { return }
         self.onWindow = nil
         onWindow(self)
     }
@@ -163,15 +165,23 @@ final class NSHSurface: UIView {
     var navigationBarHeight: CGFloat? {
         var responder: UIResponder? = self
         while let next = responder?.next {
-            if let controller = next as? UIViewController, let navigation = controller.navigationController {
-                // A bar hidden from the start (an NSH page at the root of a
-                // sheet's stack) was never laid out where it shows, and
-                // reports the screen's 50 or 44 pt: a sheet's bar is 56.
-                if navigation.isNavigationBarHidden, Self.inSheet(navigation) {
+            if let controller = next as? UIViewController {
+                if let navigation = controller.navigationController {
+                    // A bar hidden from the start (an NSH page at the root of a
+                    // sheet's stack) was never laid out where it shows, and
+                    // reports the screen's 50 or 44 pt: a sheet's bar is 56.
+                    if navigation.isNavigationBarHidden, Self.inSheet(navigation) {
+                        return Self.sheetBarHeight
+                    }
+                    let height = navigation.navigationBar.frame.height
+                    return height > 0 ? height : nil
+                }
+                // A sheet presented without a `NavigationStack` (HostSetup,
+                // AgentTask, InstallAssist, MarkdownPreview, HostKey…) still
+                // sits inside a system sheet container whose bar height is 56 pt.
+                if Self.inSheet(controller) {
                     return Self.sheetBarHeight
                 }
-                let height = navigation.navigationBar.frame.height
-                return height > 0 ? height : nil
             }
             responder = next
         }
@@ -275,27 +285,64 @@ final class NSHSurface: UIView {
                                lost: counts.lost)
     }
 
+    /// Routes a raw JSON event coming off NSH's engine thread: typed `onEvent`
+    /// screens decode directly in Rust without paying for a Foundation
+    /// `[String: Any]` round trip; dictionary parsing happens lazily only for
+    /// error-boundary events or legacy `onMessage` consumers.
+    func receive(rawJSON json: String) {
+        if json.contains("\"failed\"") || json.contains("\"retry\""),
+           let dict = Self.parseObject(json),
+           handleBoundaryEvent(dict) {
+            return
+        }
+        if let onEvent, let screenName {
+            if let event = pageEvent(screen: screenName, json: json) {
+                return onEvent(event)
+            }
+            guard let dict = Self.parseObject(json) else { return }
+            let ev = dict["ev"] as? String ?? "?"
+            if unreadEvents.first(ev) {
+                NSHDiagnostics.error("NSH \(screenName): event \(ev) not read")
+            }
+            onMessage?(dict)
+            return
+        }
+        guard let dict = Self.parseObject(json) else { return }
+        onMessage?(dict)
+    }
+
     /// What the screen told: its error boundary's events are the surface's
     /// (logged; Retry runs it again), the rest the page's.
     func receive(_ message: [String: Any], json: String? = nil) {
+        if handleBoundaryEvent(message) { return }
+        if let onEvent, let screenName, let json {
+            if let event = pageEvent(screen: screenName, json: json) {
+                return onEvent(event)
+            }
+            let ev = message["ev"] as? String ?? "?"
+            if unreadEvents.first(ev) {
+                NSHDiagnostics.error("NSH \(screenName): event \(ev) not read")
+            }
+        }
+        onMessage?(message)
+    }
+
+    private func handleBoundaryEvent(_ message: [String: Any]) -> Bool {
         switch NSHBoundaryEvent(message) {
         case .failed(let component, let why)?:
             NSHDiagnostics.error("NSH \(screenName ?? "-"): \(component) failed: \(why)")
+            return true
         case .retry?:
             Log.ui.notice("NSH \(self.screenName ?? "-", privacy: .public): Retry")
             onRetry?()
+            return true
         case nil:
-            if let onEvent, let screenName, let json {
-                if let event = pageEvent(screen: screenName, json: json) {
-                    return onEvent(event)
-                }
-                let ev = message["ev"] as? String ?? "?"
-                if unreadEvents.first(ev) {
-                    NSHDiagnostics.error("NSH \(screenName): event \(ev) not read")
-                }
-            }
-            onMessage?(message)
+            return false
         }
+    }
+
+    private nonisolated static func parseObject(_ json: String) -> [String: Any]? {
+        (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any]
     }
 
     /// Registers native component `name`: `make` makes one for every element

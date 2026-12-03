@@ -15,15 +15,15 @@ enum KeychainError: Error, Equatable, CustomStringConvertible {
 
     var description: String {
         switch self {
-        case .notFound: return "Keychain item not found"
-        case .duplicate: return "Keychain item already exists"
-        case .authenticationFailed: return "Biometric authentication failed"
-        case .userCanceled: return "User canceled biometric prompt"
-        case .interactionNotAllowed: return "Keychain interaction not allowed"
-        case .invalidData: return "Keychain data was invalid"
+        case .notFound: return String(localized: "Keychain item not found")
+        case .duplicate: return String(localized: "Keychain item already exists")
+        case .authenticationFailed: return String(localized: "Biometric authentication failed")
+        case .userCanceled: return String(localized: "User canceled biometric prompt")
+        case .interactionNotAllowed: return String(localized: "Keychain interaction not allowed")
+        case .invalidData: return String(localized: "Keychain data was invalid")
         case .unhandled(let status):
             let message = SecCopyErrorMessageString(status, nil) as String? ?? "OSStatus \(status)"
-            return "Keychain error: \(message)"
+            return String(localized: "Keychain error: \(message)")
         }
     }
 
@@ -510,7 +510,21 @@ final class InMemoryKeychainBackend: KeychainBackend, @unchecked Sendable {
 /// inside `load(...)`. The service is an `actor` so concurrent SSH attempts
 /// against the same account serialize cleanly.
 actor KeychainService {
-    private let backend: KeychainBackend
+    private nonisolated let backend: KeychainBackend
+
+    /// Dedicated concurrent queue for blocking interactive `SecItem*` calls
+    /// (biometric / passcode `LAContext` prompts) so waiting on Face ID never
+    /// blocks non-interactive keychain operations (`exists`, `accounts`,
+    /// `loadSilently`, `save`, `delete`) on this actor's executor.
+    private static let authQueue = DispatchQueue(
+        label: "moshpit.keychain-auth",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
+
+    /// Coalesces concurrent interactive reads for the same `keychainRef` so
+    /// multiple callers asking for one item trigger a single biometric prompt.
+    private var inFlightLoads: [String: Task<Data, Error>] = [:]
 
     init(backend: KeychainBackend? = nil) {
         if let backend {
@@ -544,6 +558,45 @@ actor KeychainService {
         RustKeychainHost(backend: backend, launchTrust: nil)
     }
 
+    /// Runs a potentially blocking interactive keychain call off the actor's
+    /// executor so non-interactive queries remain responsive during Face ID.
+    private nonisolated static func runInteractive<T: Sendable>(
+        _ work: @escaping @Sendable () throws -> T
+    ) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            authQueue.async {
+                do {
+                    continuation.resume(returning: try work())
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    /// Loads `ref` off-executor while coalescing concurrent callers for the
+    /// same `ref` onto one interactive read.
+    private func loadData(forRef ref: String, reason: String) async throws -> Data {
+        if let existing = inFlightLoads[ref] {
+            return try await existing.value
+        }
+        let backend = self.backend
+        let task = Task<Data, Error> {
+            try await Self.runInteractive {
+                try backend.load(account: ref, prompt: reason)
+            }
+        }
+        inFlightLoads[ref] = task
+        do {
+            let data = try await task.value
+            if inFlightLoads[ref] == task { inFlightLoads[ref] = nil }
+            return data
+        } catch {
+            if inFlightLoads[ref] == task { inFlightLoads[ref] = nil }
+            throw error
+        }
+    }
+
     // MARK: - Password
 
     func savePassword(_ password: String, forRef ref: String, requireBiometry: Bool = true) throws {
@@ -554,8 +607,8 @@ actor KeychainService {
     }
 
     func loadPassword(forRef ref: String,
-                      reason: String = "Authenticate to use SSH connection") throws -> String {
-        let data = try backend.load(account: ref, prompt: reason)
+                      reason: String = "Authenticate to use SSH connection") async throws -> String {
+        let data = try await loadData(forRef: ref, reason: reason)
         guard let string = String(data: data, encoding: .utf8) else {
             throw KeychainError.invalidData
         }
@@ -573,8 +626,8 @@ actor KeychainService {
     }
 
     func loadPrivateKey(forRef ref: String,
-                        reason: String = "Authenticate to use SSH private key") throws -> String {
-        let data = try backend.load(account: ref, prompt: reason)
+                        reason: String = "Authenticate to use SSH private key") async throws -> String {
+        let data = try await loadData(forRef: ref, reason: reason)
         guard let pem = String(data: data, encoding: .utf8) else {
             throw KeychainError.invalidData
         }
@@ -586,11 +639,14 @@ actor KeychainService {
     /// leaves the item untouched, when there is no item or it can't be
     /// changed.
     func replacePrivateKey(_ pem: String, forRef ref: String,
-                           reason: String = "Authenticate to update the SSH private key") throws {
+                           reason: String = "Authenticate to update the SSH private key") async throws {
         guard let data = pem.data(using: .utf8) else {
             throw KeychainError.invalidData
         }
-        try backend.replace(secret: data, account: ref, prompt: reason)
+        let backend = self.backend
+        try await Self.runInteractive {
+            try backend.replace(secret: data, account: ref, prompt: reason)
+        }
     }
 
     // MARK: - Raw
@@ -600,8 +656,8 @@ actor KeychainService {
     }
 
     func loadSecret(forRef ref: String,
-                    reason: String = "Authenticate to access stored secret") throws -> Data {
-        try backend.load(account: ref, prompt: reason)
+                    reason: String = "Authenticate to access stored secret") async throws -> Data {
+        try await loadData(forRef: ref, reason: reason)
     }
 
     // MARK: - Delete

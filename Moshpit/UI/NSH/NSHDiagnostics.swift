@@ -1,6 +1,7 @@
 import Foundation
 import MoshpitFFI
 import MoshpitKit
+import UIKit
 
 /// What the NSH screens leave for the diagnostics log (B366).
 ///
@@ -25,9 +26,13 @@ enum NSHDiagnostics {
     static let earlierWindow: TimeInterval = 24 * 60 * 60
 
     /// The ring in the App Group (none without the group: a test host).
-    static let trail = NSHTrail(url: FileManager.default
-        .containerURL(forSecurityApplicationGroupIdentifier: AppGroup.id)?
-        .appendingPathComponent("nsh-diagnostics.json"))
+    /// Debounces disk writes off the calling thread so logging from the main
+    /// thread never stalls the UI with synchronous JSON + atomic file I/O.
+    static let trail = NSHTrail(
+        url: FileManager.default
+            .containerURL(forSecurityApplicationGroupIdentifier: AppGroup.id)?
+            .appendingPathComponent("nsh-diagnostics.json"),
+        flushDelay: 0.3)
 
     /// An NSH failure: to `Log.ui` as an error, and to the trail. Any thread.
     static func error(_ text: String) {
@@ -94,12 +99,34 @@ final class NSHTrail: @unchecked Sendable {
     let url: URL?
     let capacity: Int
     let launch: String
+    /// When `> 0`, ``record(_:now:)`` buffers in memory and debounces disk
+    /// persistence onto a background serial queue; `0` writes synchronously
+    /// (unit tests inspecting cross-instance writes immediately).
+    let flushDelay: TimeInterval
     private let lock = NSLock()
+    private let ioQueue = DispatchQueue(label: "moshpit.nsh-trail", qos: .utility)
+    /// Lines buffered in memory waiting for the next background flush.
+    private var pending: [Line] = []
+    private var scheduledFlush: DispatchWorkItem?
+    private var lifecycleObservers: [NSObjectProtocol] = []
 
-    init(url: URL?, capacity: Int = 120, launch: String = NSHTrail.thisLaunch) {
+    init(url: URL?, capacity: Int = 120, launch: String = NSHTrail.thisLaunch, flushDelay: TimeInterval = 0) {
         self.url = url
         self.capacity = capacity
         self.launch = launch
+        self.flushDelay = flushDelay
+        if url != nil, flushDelay > 0 {
+            let center = NotificationCenter.default
+            for name in [UIApplication.didEnterBackgroundNotification, UIApplication.willTerminateNotification] {
+                lifecycleObservers.append(center.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                    self?.flushAsync()
+                })
+            }
+        }
+    }
+
+    deinit {
+        for observer in lifecycleObservers { NotificationCenter.default.removeObserver(observer) }
     }
 
     private static let encoder: JSONEncoder = {
@@ -114,11 +141,51 @@ final class NSHTrail: @unchecked Sendable {
 
     /// Appends `text`, the oldest line dropped past ``capacity``.
     func record(_ text: String, now: Date = Date()) {
-        guard let url else { return }
+        guard url != nil else { return }
+        let line = Line(at: now, launch: launch, text: text)
+        if flushDelay <= 0 {
+            ioQueue.sync { persist([line]) }
+            return
+        }
         lock.lock()
-        defer { lock.unlock() }
-        var lines = unlockedRead()
-        lines.append(Line(at: now, launch: launch, text: text))
+        pending.append(line)
+        if pending.count > capacity { pending.removeFirst(pending.count - capacity) }
+        scheduledFlush?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.drainPendingToDisk()
+        }
+        scheduledFlush = work
+        let delay = flushDelay
+        lock.unlock()
+        ioQueue.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    /// Triggers an immediate background flush of any buffered lines.
+    func flushAsync() {
+        lock.lock()
+        scheduledFlush?.cancel()
+        scheduledFlush = nil
+        let hasPending = !pending.isEmpty
+        lock.unlock()
+        guard hasPending else { return }
+        ioQueue.async { [weak self] in self?.drainPendingToDisk() }
+    }
+
+    private func drainPendingToDisk() {
+        lock.lock()
+        let batch = pending
+        pending.removeAll(keepingCapacity: true)
+        scheduledFlush = nil
+        lock.unlock()
+        guard !batch.isEmpty else { return }
+        persist(batch)
+    }
+
+    /// Runs on `ioQueue` only.
+    private func persist(_ batch: [Line]) {
+        guard let url else { return }
+        var lines = readDiskLines()
+        lines.append(contentsOf: batch)
         if lines.count > capacity { lines.removeFirst(lines.count - capacity) }
         guard let data = try? Self.encoder.encode(lines) else { return }
         // Readable after the first unlock, as the push trail is: a launch
@@ -133,7 +200,7 @@ final class NSHTrail: @unchecked Sendable {
     }
 
     /// A failed write was said (once a process: the trail is never what
-    /// floods the log).
+    /// floods the log). Accessed on `ioQueue` only.
     private var writeFailureSaid = false
 
     /// What ``prepare()`` found.
@@ -152,22 +219,24 @@ final class NSHTrail: @unchecked Sendable {
     @discardableResult
     func prepare() -> Readiness {
         guard let url else { return .noContainer }
-        lock.lock()
-        defer { lock.unlock() }
-        if FileManager.default.fileExists(atPath: url.path) { return .ready }
-        do {
-            try Data("[]".utf8).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-            return .ready
-        } catch {
-            return .failed(error.localizedDescription)
+        return ioQueue.sync {
+            if FileManager.default.fileExists(atPath: url.path) { return .ready }
+            do {
+                try Data("[]".utf8).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+                return .ready
+            } catch {
+                return .failed(error.localizedDescription)
+            }
         }
     }
 
     /// Every line kept, oldest first.
     func read() -> [Line] {
-        lock.lock()
-        defer { lock.unlock() }
-        return unlockedRead()
+        guard url != nil else { return [] }
+        return ioQueue.sync {
+            drainPendingToDisk()
+            return readDiskLines()
+        }
     }
 
     /// The lines earlier launches wrote since `since`: what the system's
@@ -176,7 +245,8 @@ final class NSHTrail: @unchecked Sendable {
         read().filter { $0.launch != launch && $0.at >= since }
     }
 
-    private func unlockedRead() -> [Line] {
+    /// Runs on `ioQueue` only.
+    private func readDiskLines() -> [Line] {
         guard let url, let data = try? Data(contentsOf: url),
               let lines = try? Self.decoder.decode([Line].self, from: data)
         else { return [] }

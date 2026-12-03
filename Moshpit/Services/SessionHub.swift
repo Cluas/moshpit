@@ -397,16 +397,36 @@ final class SessionHub {
 
         /// Rough on-screen grid for a font size, used to seed the terminal
         /// before the view lays out — so the first size handed to tmux / the
-        /// PTY is phone-sized, not 80×24. Portrait width drives columns (the
-        /// dimension that controls line wrapping); rows are approximate.
+        /// PTY matches the current window's orientation and width (including
+        /// landscape phones and iPad Split View), not 80×24 or a forced
+        /// portrait width.
         @MainActor
         static func estimateGrid(fontSize: Double) -> (cols: Int, rows: Int) {
-            let b = UIScreen.main.bounds.size
+            let b = activeWindowSize() ?? CGSize(width: 393, height: 852)
             let charW = max(fontSize * 0.6, 1)
             let charH = max(fontSize * 1.2, 1)
-            let cols = max(20, Int((min(b.width, b.height) - 8) / charW))
-            let rows = max(10, Int((max(b.width, b.height) * 0.6) / charH))
+            let cols = max(20, Int((b.width - 8) / charW))
+            let rows = max(10, Int((b.height * 0.6) / charH))
             return (cols, rows)
+        }
+
+        /// The size of the active foreground window, falling back to any
+        /// connected window scene before returning `nil`.
+        @MainActor
+        private static func activeWindowSize() -> CGSize? {
+            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            let preferred = scenes.first { $0.activationState == .foregroundActive }
+                ?? scenes.first { $0.activationState == .foregroundInactive }
+                ?? scenes.first
+            guard let scene = preferred else { return nil }
+            if let keyWindow = scene.windows.first(where: { $0.isKeyWindow && !$0.isHidden }) {
+                return keyWindow.bounds.size
+            }
+            if let visible = scene.windows.first(where: { !$0.isHidden }) {
+                return visible.bounds.size
+            }
+            let bounds = scene.coordinateSpace.bounds.size
+            return bounds.width > 0 && bounds.height > 0 ? bounds : nil
         }
 
         // MARK: herdr's banner (the Rust core's notice, worded)

@@ -1,4 +1,5 @@
 import MoshpitKit
+import ObjectiveC
 import SwiftUI
 import UIKit
 
@@ -226,10 +227,14 @@ private struct NSHPageSurface: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> UIView {
+        let initialBackground = Self.initialBackgroundColor(screen: screen, params: params)
         guard let surface = NSHSurface.make() else {
             DispatchQueue.main.async(execute: onFailure)
-            return UIView()
+            let fallback = UIView()
+            fallback.backgroundColor = initialBackground
+            return fallback
         }
+        surface.backgroundColor = initialBackground
         surface.onMessage = onMessage
         surface.onEvent = onEvent
         prepare(surface)
@@ -260,10 +265,99 @@ private struct NSHPageSurface: UIViewRepresentable {
         return surface
     }
 
+    /// The surface's ground before the NSH engine mounts its first batch, so a
+    /// push or sheet never flashes transparent or black on its first frames.
+    /// `muxPicker` stays clear so iOS 26's Liquid Glass sheet surface shows through.
+    @MainActor
+    private static func initialBackgroundColor(screen: NSHScreen, params: [String: Any]) -> UIColor {
+        switch screen {
+        case .muxPicker:
+            return .clear
+        case .terminal:
+            return NSHHostComponents.color(params["terminal"]) ?? UIColor(Ink.terminalBG)
+        default:
+            return UIColor(Ink.pageBG)
+        }
+    }
+
     func updateUIView(_ uiView: UIView, context: Context) {
         (uiView as? NSHSurface)?.onMessage = onMessage
         (uiView as? NSHSurface)?.onEvent = onEvent
         context.coordinator.attach = attach
+    }
+}
+
+/// Restores UIKit's native edge-swipe interactive pop gesture for NSH pages
+/// pushed onto a SwiftUI `NavigationStack` whose navigation bar is hidden
+/// (`.toolbar(.hidden, for: .navigationBar)` / `.navigationBarHidden(true)`).
+///
+/// UIKit disables `interactivePopGestureRecognizer` whenever the bar is hidden
+/// unless its delegate explicitly permits the gesture to begin when the stack
+/// has more than one controller.
+@MainActor
+enum NSHInteractivePop {
+    /// Optional hook allowing a pushed screen (e.g. the terminal) to veto or
+    /// coordinate edge-swipe pop when another gesture owns the leading edge.
+    static var shouldBegin: (@MainActor (UINavigationController, UIGestureRecognizer) -> Bool)?
+
+    private nonisolated(unsafe) static var delegateKey: UInt8 = 0
+
+    /// Ensures the enclosing `UINavigationController` of `view` keeps its
+    /// interactive pop gesture enabled and installs a lightweight delegate once.
+    static func configure(for view: UIView) {
+        guard let navigation = navigationController(for: view),
+              let gesture = navigation.interactivePopGestureRecognizer
+        else { return }
+        gesture.isEnabled = true
+        if let existing = objc_getAssociatedObject(navigation, &delegateKey) as? Delegate {
+            if gesture.delegate !== existing {
+                gesture.delegate = existing
+            }
+            return
+        }
+        let delegate = Delegate(navigationController: navigation)
+        objc_setAssociatedObject(navigation, &delegateKey, delegate, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        gesture.delegate = delegate
+    }
+
+    private static func navigationController(for view: UIView) -> UINavigationController? {
+        var responder: UIResponder? = view
+        while let next = responder?.next {
+            if let nav = next as? UINavigationController { return nav }
+            if let vc = next as? UIViewController, let nav = vc.navigationController { return nav }
+            responder = next
+        }
+        return nil
+    }
+
+    @MainActor
+    private final class Delegate: NSObject, UIGestureRecognizerDelegate {
+        private weak var navigationController: UINavigationController?
+
+        init(navigationController: UINavigationController) {
+            self.navigationController = navigationController
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let nav = navigationController,
+                  nav.viewControllers.count > 1,
+                  nav.transitionCoordinator == nil,
+                  !nav.isBeingDismissed
+            else { return false }
+            if let hook = NSHInteractivePop.shouldBegin {
+                return hook(nav, gestureRecognizer)
+            }
+            return true
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard gestureRecognizer === navigationController?.interactivePopGestureRecognizer else { return false }
+            // The system edge-pan fails immediately outside the leading edge strip,
+            // so requiring pan gestures to wait on it protects edge-back without
+            // delaying drags anywhere else on the page.
+            return otherGestureRecognizer is UIPanGestureRecognizer
+        }
     }
 }
 

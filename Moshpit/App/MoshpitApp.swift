@@ -269,7 +269,7 @@ struct MoshpitApp: App {
                 for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
                 reloadStoresIfNeeded()
             }
-            .onChange(of: scenePhase) { _, phase in
+            .onChange(of: scenePhase, initial: true) { _, phase in
                 // iOS kills TCP during suspension; run a foreground keepalive
                 // while active, and on return force a reconnect if we were away
                 // long enough. Handle phases EXPLICITLY: the return path is
