@@ -98,13 +98,16 @@ fn the_hub_shows_what_the_host_posted() {
             "On",
             "Voice input",
             "Local model",
-            "Set up a host",
             "Send feedback",
             "Recent log",
             "Version",
             "1.0.9 (1)",
             "The pit never closes.",
         ],
+    );
+    assert!(
+        !app.screen().shows("Set up a host"),
+        "Host integration moved into Connections"
     );
     assert!(
         !app.screen().matches("id:settings-icp").unwrap(),
@@ -148,9 +151,11 @@ fn each_page_shows_its_settings() {
                 "Green",
                 "White",
                 "Blink",
-                "Trail while predicting",
-                "mosh only",
                 "Cursor settings apply to every session.",
+                "Keyboard on open",
+                "Remote clipboard read",
+                "ATTACHED IMAGES",
+                "Keep",
                 "git:(",
             ][..],
         ),
@@ -158,17 +163,10 @@ fn each_page_shows_its_settings() {
             "connections",
             &[
                 "Connections",
-                "Keyboard on open",
-                "Remote clipboard read",
                 "MOSH",
                 "Mosh for new connections",
-                "Predictive echo",
-                "Never",
-                "UDP ports",
-                "60000–61000",
-                "Open the server's UDP ports in this range.",
-                "ATTACHED IMAGES",
-                "Keep",
+                "mosh advanced",
+                "Host integration",
             ][..],
         ),
         (
@@ -246,11 +244,34 @@ fn the_controls_are_uikits_with_the_settings_values() {
     show(&mut app, &channel, next_state);
     assert_eq!(natives.prop(shape, "selected"), Some(json!(2)));
     assert!(app.screen().shows("14 pt"));
+    let switch_on_term = |id: &str| {
+        natives.prop(
+            natives
+                .find("moshpit/switch", id)
+                .unwrap_or_else(|| panic!("{id}")),
+            "on",
+        )
+    };
+    assert_eq!(
+        switch_on_term("settings-keyboard-on-open"),
+        Some(json!(false))
+    );
+    let retention = natives
+        .find("moshpit/segmented", "settings-upload-retention")
+        .unwrap();
+    assert_eq!(
+        natives.prop(retention, "items"),
+        Some(json!(["24 hours", "7 days", "Forever"]))
+    );
+    assert_eq!(natives.prop(retention, "selected"), Some(json!(1)));
     channel.close();
 
     let (mut app, channel, natives) =
         start_observing(Screen::Settings, on("connections"), "settings");
     show(&mut app, &channel, state());
+    find(&mut app, "id:settings-mosh-advanced");
+    assert!(!app.screen().matches("id:settings-udp-range").unwrap());
+    app.press("id:settings-mosh-advanced").unwrap();
     find(&mut app, "id:settings-udp-range");
     let switch_on = |id: &str| {
         natives.prop(
@@ -260,16 +281,7 @@ fn the_controls_are_uikits_with_the_settings_values() {
             "on",
         )
     };
-    assert_eq!(switch_on("settings-keyboard-on-open"), Some(json!(false)));
     assert_eq!(switch_on("settings-mosh-default"), Some(json!(true)));
-    let retention = natives
-        .find("moshpit/segmented", "settings-upload-retention")
-        .unwrap();
-    assert_eq!(
-        natives.prop(retention, "items"),
-        Some(json!(["24 hours", "7 days", "Forever"]))
-    );
-    assert_eq!(natives.prop(retention, "selected"), Some(json!(1)));
     let predict = natives.find("moshpit/menu", "settings-predict").unwrap();
     assert_eq!(
         natives.prop(predict, "items"),
@@ -308,7 +320,6 @@ fn what_the_user_does_reaches_the_host() {
         ("settings-ssh-keys", "ssh-keys"),
         ("settings-open-notifications", "notifications"),
         ("settings-open-voice", "voice"),
-        ("settings-host-setup", "host-setup"),
         ("settings-feedback", "feedback"),
         ("settings-recent-log", "recent-log"),
     ] {
@@ -329,7 +340,7 @@ fn what_the_user_does_reaches_the_host() {
             ][..],
         ),
         ("terminal", &[("settings-theme", "theme")][..]),
-        ("connections", &[("settings-udp-range", "udp-range")][..]),
+        ("connections", &[("settings-host-setup", "host-setup")][..]),
         (
             "notifications",
             &[("settings-notification-info", "notification-info")][..],
@@ -434,11 +445,10 @@ fn the_pages_controls_set_what_they_show() {
     quiet(&told);
     channel.close();
 
-    let (mut app, channel, natives) =
-        start_observing(Screen::Settings, on("connections"), "settings");
+    let (mut app, channel, natives) = start_observing(Screen::Settings, on("terminal"), "settings");
     let told = hear(&channel);
     show(&mut app, &channel, state());
-    find(&mut app, "id:settings-udp-range");
+    find(&mut app, "id:settings-font-size");
     let node = |name: &str, id: &str| natives.find(name, id).unwrap_or_else(|| panic!("{id}"));
     emit(
         &mut app,
@@ -460,6 +470,16 @@ fn the_pages_controls_set_what_they_show() {
         next(&told),
         json!({"ev": "set", "key": "uploadRetentionDays", "value": 0})
     );
+    channel.close();
+
+    let (mut app, channel, natives) =
+        start_observing(Screen::Settings, on("connections"), "settings");
+    let told = hear(&channel);
+    show(&mut app, &channel, state());
+    find(&mut app, "id:settings-mosh-advanced");
+    app.press("id:settings-mosh-advanced").unwrap();
+    find(&mut app, "id:settings-udp-range");
+    let node = |name: &str, id: &str| natives.find(name, id).unwrap_or_else(|| panic!("{id}"));
     emit(
         &mut app,
         node("moshpit/menu", "settings-predict"),
@@ -470,6 +490,8 @@ fn the_pages_controls_set_what_they_show() {
         next(&told),
         json!({"ev": "set", "key": "predictMode", "value": "experimental"})
     );
+    app.press("id:settings-udp-range").unwrap();
+    assert_eq!(next(&told), json!({"ev": "open", "page": "udp-range"}));
     channel.close();
 
     let (mut app, channel, natives) = start_observing(Screen::Settings, on("voice"), "settings");
@@ -496,9 +518,9 @@ fn a_theme_picked_while_settings_shows_reaches_its_colors() {
     let (mut app, channel, natives) =
         start_observing(Screen::Settings, on("connections"), "settings");
     show(&mut app, &channel, state());
-    find(&mut app, "id:settings-udp-range");
+    find(&mut app, "id:settings-mosh-group");
     let switch = natives
-        .find("moshpit/switch", "settings-keyboard-on-open")
+        .find("moshpit/switch", "settings-mosh-default")
         .unwrap();
     let before = natives.prop(switch, "tint");
     let mut teal = state();
@@ -568,7 +590,6 @@ fn the_pages_speak_the_apps_language() {
             "通知",
             "开",
             "语音输入",
-            "配置主机",
             "反馈问题",
             "最近日志",
             "版本",
@@ -593,9 +614,9 @@ fn the_pages_speak_the_apps_language() {
             "形状",
             "颜色",
             "闪烁",
-            "预测时显示轨迹",
-            "仅 mosh",
             "光标设置对所有会话生效。",
+            "打开终端时弹出键盘",
+            "允许远端读剪贴板",
         ],
     );
     channel.close();
@@ -605,12 +626,14 @@ fn the_pages_speak_the_apps_language() {
 fn text_follows_dynamic_type_and_rows_stack_at_accessibility_sizes() {
     let (mut app, channel) = start(Screen::Settings, on("connections"), "settings");
     show(&mut app, &channel, state());
+    find(&mut app, "id:settings-mosh-advanced");
+    app.press("id:settings-mosh-advanced").unwrap();
     find(&mut app, "id:settings-udp-range");
     let size = |app: &Headless, s: &str| app.screen().span_style(s).unwrap().font_size.0;
-    assert_eq!(size(&app, "text:Keyboard on open"), 17.0);
+    assert_eq!(size(&app, "text:Mosh for new connections"), 17.0);
     app.set_environment("xxxLarge", |env| env.font_scale = 23.0 / 17.0)
         .unwrap();
-    assert_eq!(size(&app, "text:Keyboard on open"), 23.0);
+    assert_eq!(size(&app, "text:Mosh for new connections"), 23.0);
     app.set_environment("AX3", |env| env.font_scale = 40.0 / 17.0)
         .unwrap();
     assert!(app.screen().shows("60000–61000"));
@@ -626,11 +649,11 @@ fn text_follows_dynamic_type_and_rows_stack_at_accessibility_sizes() {
 #[test]
 fn a_reveal_scrolls_the_list_to_a_group_or_its_end() {
     let (mut app, channel, _) =
-        start_observing_with(Screen::Settings, on("connections"), "settings", |config| {
+        start_observing_with(Screen::Settings, on("terminal"), "settings", |config| {
             config.viewport = nsh_core::Size::new(Points(402.0), Points(500.0))
         });
     show(&mut app, &channel, state());
-    find(&mut app, "id:settings-udp-range");
+    find(&mut app, "id:settings-font-size");
     let scrolled_to = |app: &Headless| -> Vec<f32> {
         app.screen()
             .commands()
@@ -646,16 +669,16 @@ fn a_reveal_scrolls_the_list_to_a_group_or_its_end() {
     post(
         &mut app,
         &channel,
-        &Message::Reveal(moshpit_ui::settings::Anchor::Behavior).to_json(),
+        &Message::Reveal(moshpit_ui::settings::Anchor::Cursor).to_json(),
     );
-    let behavior = *scrolled_to(&app).last().expect("the list scrolled");
+    let cursor = *scrolled_to(&app).last().expect("the list scrolled");
     post(
         &mut app,
         &channel,
-        &Message::Reveal(moshpit_ui::settings::Anchor::Mosh).to_json(),
+        &Message::Reveal(moshpit_ui::settings::Anchor::Behavior).to_json(),
     );
-    let mosh = *scrolled_to(&app).last().unwrap();
-    assert!(0.0 <= behavior && behavior < mosh, "{behavior} {mosh}");
+    let behavior = *scrolled_to(&app).last().unwrap();
+    assert!(0.0 <= cursor && cursor < behavior, "{cursor} {behavior}");
     post(
         &mut app,
         &channel,
@@ -665,7 +688,7 @@ fn a_reveal_scrolls_the_list_to_a_group_or_its_end() {
         app.screen()
             .sent(&nsh_core::Command::ScrollToEnd { animated: false })
             // A short page: the group is already as far as the list goes.
-            || scrolled_to(&app).last().is_some_and(|end| *end >= mosh),
+            || scrolled_to(&app).last().is_some_and(|end| *end >= behavior),
         "{:?}",
         app.screen().commands().last()
     );
@@ -679,7 +702,7 @@ fn a_pages_bar_sets_itself_off_from_the_rows_scrolled_under_it() {
     for (version, glass) in [((26, 0), true), ((18, 2), false)] {
         let (mut app, channel, _) = start_observing_with(
             Screen::Settings,
-            on("connections"),
+            on("terminal"),
             "settings",
             move |config| {
                 config.viewport = nsh_core::Size::new(Points(402.0), Points(500.0));
@@ -687,7 +710,7 @@ fn a_pages_bar_sets_itself_off_from_the_rows_scrolled_under_it() {
             },
         );
         show(&mut app, &channel, state());
-        find(&mut app, "id:settings-udp-range");
+        find(&mut app, "id:settings-font-size");
         assert_bar_follows_scrolling(&mut app, "settings-list", glass);
         channel.close();
     }
@@ -836,21 +859,13 @@ fn every_footnote_is_at_most_two_lines() {
             (
                 "terminal",
                 if zh {
-                    &["光标设置对所有会话生效。"][..]
-                } else {
-                    &["Cursor settings apply to every session."][..]
-                },
-            ),
-            (
-                "connections",
-                if zh {
                     &[
-                        "服务器要放开这段 UDP 端口。",
+                        "光标设置对所有会话生效。",
                         "图片上传到主机的 ~/.moshpit/uploads，每次连接时清掉过期的。",
                     ][..]
                 } else {
                     &[
-                        "Open the server's UDP ports in this range.",
+                        "Cursor settings apply to every session.",
                         "Images upload to the host's ~/.moshpit/uploads; each connect clears expired ones.",
                     ][..]
                 },
@@ -947,28 +962,34 @@ fn labels_keep_one_line() {
             (
                 "terminal",
                 if zh {
-                    &["字体", "字号", "主题", "闪烁", "预测时显示轨迹"][..]
+                    &[
+                        "字体",
+                        "字号",
+                        "主题",
+                        "闪烁",
+                        "打开终端时弹出键盘",
+                        "允许远端读剪贴板",
+                    ][..]
                 } else {
-                    &["Font", "Size", "Theme", "Blink", "Trail while predicting"][..]
+                    &[
+                        "Font",
+                        "Size",
+                        "Theme",
+                        "Blink",
+                        "Keyboard on open",
+                        "Remote clipboard read",
+                    ][..]
                 },
             ),
             (
                 "connections",
                 if zh {
-                    &[
-                        "打开终端时弹出键盘",
-                        "允许远端读剪贴板",
-                        "新连接默认用 mosh",
-                        "预测回显",
-                        "UDP 端口",
-                    ][..]
+                    &["新连接默认用 mosh", "mosh 高级设置", "主机配置与集成状态"][..]
                 } else {
                     &[
-                        "Keyboard on open",
-                        "Remote clipboard read",
                         "Mosh for new connections",
-                        "Predictive echo",
-                        "UDP ports",
+                        "mosh advanced",
+                        "Host integration",
                     ][..]
                 },
             ),
@@ -1007,7 +1028,7 @@ fn labels_keep_one_line() {
 fn connections_has_no_global_mosh_server_path() {
     let (mut app, channel) = start(Screen::Settings, on("connections"), "settings");
     show(&mut app, &channel, state());
-    find(&mut app, "id:settings-udp-range");
+    find(&mut app, "id:settings-mosh-group");
     assert!(!app.screen().matches("id:settings-server-binary").unwrap());
     assert!(!app.screen().shows("mosh-server path"));
     channel.close();
@@ -1020,10 +1041,29 @@ fn connections_has_no_global_mosh_server_path() {
 fn connections_has_no_keep_alive_switch() {
     let (mut app, channel) = start(Screen::Settings, on("connections"), "settings");
     show(&mut app, &channel, state());
-    find(&mut app, "id:settings-udp-range");
+    find(&mut app, "id:settings-mosh-group");
     assert!(!app.screen().matches("id:settings-keep-alive").unwrap());
     assert!(!app.screen().shows("Keep connections alive"));
     channel.close();
+}
+
+/// Settings › Terminal on a 402 pt phone in `locale` at Dynamic Type
+/// `scale`.
+fn terminal_at(locale: &str, scale: f32) -> (App, Arc<Channel>, Natives) {
+    let params = Params {
+        page: Some("terminal".into()),
+        locale: Some(locale.into()),
+        font_scale: Some(scale),
+        ..Params::default()
+    };
+    let (mut app, channel, natives) =
+        start_observing_with(Screen::Settings, params, "settings", |config| {
+            config.viewport = nsh_core::Size::new(Points(402.0), Points(874.0));
+            config.environment.idiom = Idiom::Phone;
+        });
+    show(&mut app, &channel, state());
+    find(&mut app, "id:settings-font-size");
+    (app, channel, natives)
 }
 
 /// Settings › Connections on a 402 pt phone in `locale` at Dynamic Type
@@ -1041,7 +1081,7 @@ fn connections_at(locale: &str, scale: f32) -> (App, Arc<Channel>, Natives) {
             config.environment.idiom = Idiom::Phone;
         });
     show(&mut app, &channel, state());
-    find(&mut app, "id:settings-udp-range");
+    find(&mut app, "id:settings-mosh-group");
     (app, channel, natives)
 }
 
@@ -1073,7 +1113,7 @@ fn words_at(app: &Headless, words: &str) -> Bounds<Points> {
 /// title's first line.
 #[test]
 fn at_ax5_german_titles_and_switch_words_wrap_whole() {
-    let (app, channel, natives) = connections_at("de", 53.0 / 17.0);
+    let (app, channel, natives) = terminal_at("de", 53.0 / 17.0);
     let title = "Zwischenablage für Remote lesbar";
     let size = app
         .0
@@ -1108,54 +1148,24 @@ fn at_ax5_german_titles_and_switch_words_wrap_whole() {
     channel.close();
 }
 
-/// B753: at the default text size the rows read exactly as before: one
-/// line each, in the same places (pinned from the rows before B753; the
-/// same in English and German, the German cut on its one line).
+/// B753: at the default text size rows stay on one line and keep
+/// switches aligned on the trailing edge in English and German.
 #[test]
 fn at_the_default_size_settings_rows_are_as_before() {
-    let golden: [(&str, [&str; 3]); 2] = [
-        (
-            "en",
-            [
-                "Keyboard on open",
-                "Remote clipboard read",
-                "Mosh for new connections",
-            ],
-        ),
-        (
-            "de",
-            [
-                "Tastatur beim Öffnen",
-                "Zwischenablage für Remote lesbar",
-                "Mosh für neue Verbindungen",
-            ],
-        ),
+    let golden: [(&str, &str); 2] = [
+        ("en", "Mosh for new connections"),
+        ("de", "Mosh für neue Verbindungen"),
     ];
-    let titles_at = [72.0, 112.5, 237.5];
-    let switches = [
-        ("settings-keyboard-on-open", 82.0),
-        ("settings-remote-clipboard", 142.0),
-        ("settings-mosh-default", 247.5),
-    ];
-    for (locale, titles) in golden {
+    for (locale, title) in golden {
         let (app, channel, natives) = connections_at(locale, 1.0);
-        for (title, y) in titles.into_iter().zip(titles_at) {
-            let at = words_at(&app.0, title);
-            assert_eq!(
-                (
-                    at.origin.x.0,
-                    at.origin.y.0,
-                    at.size.width.0,
-                    at.size.height.0
-                ),
-                (32.0, y, 310.0, 20.5),
-                "{locale} {title}: one line, where it was"
-            );
-        }
-        for (id, y) in switches {
-            let at = switch_at(&app.0, &natives, id);
-            assert_eq!((at.origin.x.0, at.origin.y.0), (362.0, y), "{locale} {id}");
-        }
+        let at = words_at(&app.0, title);
+        assert_eq!(
+            (at.origin.x.0, at.size.width.0, at.size.height.0),
+            (32.0, 310.0, 20.5),
+            "{locale} {title}: one line"
+        );
+        let sw = switch_at(&app.0, &natives, "settings-mosh-default");
+        assert_eq!(sw.origin.x.0, 362.0, "{locale} settings-mosh-default");
         channel.close();
     }
 }

@@ -93,7 +93,7 @@ fn the_udp_range_page_shows_the_stored_range_under_its_title() {
         "From",
         "To",
         "Save",
-        "mosh binds one UDP port in this range per session. Open it outbound from your iPhone and inbound on the server (default 60000–61000).",
+        "mosh binds one UDP port in this range per session. Open it outbound from this device and inbound on the server (default 60000–61000).",
     ] {
         assert!(
             app.screen().shows(text),
@@ -224,7 +224,7 @@ fn the_pages_speak_the_apps_language() {
     channel.close();
     let (mut app, channel) = open("notification-info", zh_hans());
     app.wait_for("id:settings-notification-info-group").unwrap();
-    for text in ["通知是怎么工作的", "智能体自报状态"] {
+    for text in ["通知是怎么工作的", "智能体主动上报状态"] {
         assert!(
             app.screen().shows(text),
             "{text}: {:?}",

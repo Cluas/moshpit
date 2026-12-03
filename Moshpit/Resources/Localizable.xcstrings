@@ -26460,13 +26460,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "实时预览下方配置；保存后会出现在「自定义快捷键」分组中。"
+            "value": "实时预览下方配置；保存后会出现在「自定义」分组中。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "即時預覽下方設定；儲存後會出現在「自訂快捷鍵」分組中。"
+            "value": "即時預覽下方設定；儲存後會出現在「自訂」分組中。"
           }
         }
       }
@@ -57598,13 +57598,13 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "自定义快捷键"
+            "value": "自定义"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "自己做的"
+            "value": "自訂"
           }
         }
       }

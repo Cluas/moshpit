@@ -1330,7 +1330,7 @@ fn a_dead_card_says_why_its_host_didnt_answer() {
         ),
         (
             zh_hans(),
-            "跳板主机「bastion」：192.0.2.10 拒绝了端口 2222 上的连接。",
+            "跳板机「bastion」：192.0.2.10 拒绝了端口 2222 上的连接。",
         ),
     ] {
         let mut connections = card("192.0.2.10", Why::Refused, false);
@@ -1878,7 +1878,7 @@ fn only_jump_hosts_still_leaves_the_row_and_reads_in_chinese() {
     show_with_jump_hosts(&mut app, &channel, Vec::new(), 1);
     find(&mut app, "id:home-jump-hosts");
     assert!(
-        app.screen().shows("跳板主机（1）"),
+        app.screen().shows("跳板机（1）"),
         "{:?}",
         app.screen().texts()
     );

@@ -80,7 +80,7 @@ fn each_model_says_its_size_and_what_can_be_done() {
     app.wait_for("id:whisper-model-tiny").unwrap();
     for text in [
         "Model",
-        "Settings",
+        "Voice input",
         "Base",
         "482 MB · Base's summary.",
         "1.1 GB · Large v3 Turbo's summary.",

@@ -4,8 +4,9 @@
 
 mod common;
 
-use common::{hear, next, post, quiet, start, zh_hans};
+use common::{hear, next, post, quiet, start, wait_dialog, zh_hans};
 use moshpit_ui::screen::{Params, Screen};
+use nsh_testing::DialogAnswer;
 use serde_json::{Value, json};
 
 fn prompt(changes: Value) -> String {
@@ -22,6 +23,7 @@ fn prompt(changes: Value) -> String {
 #[test]
 fn a_new_host_shows_its_fingerprint_and_how_to_check_it() {
     let (mut app, channel) = start(Screen::HostKey, Params::default(), "host-key");
+    app.answer_dialogs_myself();
     let heard = hear(&channel);
     post(&mut app, &channel, &prompt(json!({})));
     app.wait_for("id:host-key-fingerprint").unwrap();
@@ -30,7 +32,8 @@ fn a_new_host_shows_its_fingerprint_and_how_to_check_it() {
         "New Host",
         "First connection to build-box:2222. Verify this fingerprint matches the server before you trust it.",
         "SHA256:k3VJxZ2mJ1u4bS9eQq8yF0aJr6w5nTqP7cXo2Lh1dEs",
-        "ssh-keygen -lf \\\n  /etc/ssh/ssh_host_ed25519_key.pub",
+        "for f in /etc/ssh/ssh_host_*_key.pub; do\n  ssh-keygen -lf \"$f\"\ndone",
+        "Copy command",
         "Cancel",
         "Trust",
     ] {
@@ -82,6 +85,7 @@ fn a_key_by_the_older_algorithm_says_so_and_reads_the_rsa_key() {
 #[test]
 fn a_changed_key_shows_both_and_trusting_it_is_destructive() {
     let (mut app, channel) = start(Screen::HostKey, Params::default(), "host-key");
+    app.answer_dialogs_myself();
     let heard = hear(&channel);
     post(
         &mut app,
@@ -125,7 +129,20 @@ fn a_changed_key_shows_both_and_trusting_it_is_destructive() {
     quiet(&heard);
     app.press("id:host-key-decline").unwrap();
     assert_eq!(next(&heard), json!({"ev": "decline"}));
+    // Trusting a changed key asks for a second confirmation first.
     app.press("id:host-key-trust").unwrap();
+    assert!(
+        wait_dialog(&mut app),
+        "changed key must confirm before trusting"
+    );
+    quiet(&heard);
+    app.answer_dialog(DialogAnswer::Press("Cancel".into()))
+        .unwrap();
+    quiet(&heard);
+    app.press("id:host-key-trust").unwrap();
+    assert!(wait_dialog(&mut app));
+    app.answer_dialog(DialogAnswer::Press("Trust New Key".into()))
+        .unwrap();
     assert_eq!(next(&heard), json!({"ev": "trust"}));
 }
 
@@ -181,6 +198,7 @@ fn it_follows_the_system() {
 #[test]
 fn two_stored_keys_are_asked_about_in_their_own_words() {
     let (mut app, channel) = start(Screen::HostKey, Params::default(), "host-key");
+    app.answer_dialogs_myself();
     let heard = hear(&channel);
     post(&mut app, &channel, &prompt(json!({"conflicting": true})));
     app.wait_for("id:host-key-fingerprint").unwrap();
@@ -197,6 +215,12 @@ fn two_stored_keys_are_asked_about_in_their_own_words() {
     assert!(screen.matches("id:host-key-verify").unwrap());
     quiet(&heard);
     app.press("id:host-key-trust").unwrap();
+    assert!(
+        wait_dialog(&mut app),
+        "conflicting key must confirm before trusting"
+    );
+    app.answer_dialog(DialogAnswer::Press("Trust New Key".into()))
+        .unwrap();
     assert_eq!(next(&heard), json!({"ev": "trust"}));
     app.press("id:host-key-decline").unwrap();
     assert_eq!(next(&heard), json!({"ev": "decline"}));
@@ -225,8 +249,9 @@ fn two_stored_keys_are_asked_about_in_their_own_words() {
 /// reads as a first connection. In Chinese too.
 #[test]
 fn a_host_connected_to_before_is_not_called_a_first_connection() {
-    let before = "You've connected to this server before, but its key isn't saved on this iPhone. Compare the fingerprint with the server before trusting it.";
+    let before = "You've connected to this server before, but its key isn't saved on this device. Compare the fingerprint with the server before trusting it.";
     let (mut app, channel) = start(Screen::HostKey, Params::default(), "host-key");
+    app.answer_dialogs_myself();
     let heard = hear(&channel);
     post(
         &mut app,
@@ -259,9 +284,8 @@ fn a_host_connected_to_before_is_not_called_a_first_connection() {
     );
     app.wait_for("id:host-key-fingerprint").unwrap();
     assert!(
-        app.screen().shows(
-            "你以前连过这台服务器，但这台 iPhone 上没存它的密钥。信任之前，先和服务器上的指纹核对一下。"
-        ),
+        app.screen()
+            .shows("你以前连过这台服务器，但这台设备上没存它的密钥。信任前请先和服务器核对指纹。"),
         "{:?}",
         app.screen().texts()
     );

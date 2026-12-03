@@ -109,7 +109,7 @@ fn the_page_speaks_the_apps_language() {
     let (mut app, channel) = start(Screen::AppIcon, zh_hans(), "app-icon");
     post(&mut app, &channel, &icons("default", Some("错误")));
     app.wait_for("id:app-icon-failure").unwrap();
-    assert!(app.screen().shows("应用图标"), "{:?}", app.screen().texts());
+    assert!(app.screen().shows("App 图标"), "{:?}", app.screen().texts());
     assert!(app.screen().shows("设置"));
     assert!(
         app.screen().shows("无法更换图标：错误"),

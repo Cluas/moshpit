@@ -1602,7 +1602,7 @@ fn a_secret_not_on_this_iphone_says_so_in_the_apps_language() {
     find(&mut app, "id:connection-form-password-field-description");
     assert!(
         app.screen()
-            .shows("这台 iPhone 上没有 nas 的密码，请重新输入。"),
+            .shows("这台设备上没有 nas 的密码，请重新输入。"),
         "{:?}",
         app.screen().texts()
     );
@@ -1610,7 +1610,7 @@ fn a_secret_not_on_this_iphone_says_so_in_the_apps_language() {
     find(&mut app, "id:connection-form-pem-missing");
     assert!(
         app.screen()
-            .shows("这台 iPhone 上没有 nas 的私钥，请重新粘贴。"),
+            .shows("这台设备上没有 nas 的私钥，请重新粘贴。"),
         "{:?}",
         app.screen().texts()
     );
@@ -1984,12 +1984,12 @@ fn f1_the_jump_host_in_chinese() {
     show(&mut app, &channel, state);
     find(&mut app, "text:经由");
     for text in [
-        "跳板主机",
+        "跳板机",
         "经由",
         "直接连接",
         "先用那条连接自己的密钥或密码登录，再从那里连到这台主机。",
-        "仅作跳板主机",
-        "不在首页显示，在“经由”里选它。",
+        "仅作跳板机",
+        "不在首页显示，在「经由」里选它。",
     ] {
         assert!(
             app.screen().shows(text),

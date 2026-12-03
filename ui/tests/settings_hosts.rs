@@ -59,7 +59,7 @@ fn two_live_hosts_are_listed_and_the_one_tapped_is_told() {
     shows_all(
         &app,
         &[
-            "Set up a host",
+            "Host integration",
             "gpu-01",
             "dev@192.0.2.10:22",
             "build-box",
@@ -145,6 +145,6 @@ fn the_list_speaks_the_apps_language() {
             {"id":"B2","name":"build-box","user":"ci","host":"192.0.2.20","port":22,"live":false}]}"#,
     );
     app.wait_for("id:settings-hosts-group").unwrap();
-    shows_all(&app, &["配置主机", "已连接", "未连接"]);
+    shows_all(&app, &["主机配置与集成状态", "已连接", "未连接"]);
     channel.close();
 }

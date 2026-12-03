@@ -119,8 +119,9 @@ fn send_waits_while_a_send_is_prepared() {
             .busy
     );
     let _ = app.press("id:feedback-send");
+    // Once preparing finishes, Send stays disabled while the message is blank.
     show(&mut app, &channel, state());
-    assert!(app.screen().enabled("id:feedback-send").unwrap());
+    assert!(!app.screen().enabled("id:feedback-send").unwrap());
     assert!(
         !app.screen()
             .accessibility_state("id:feedback-send")
@@ -128,6 +129,10 @@ fn send_waits_while_a_send_is_prepared() {
             .busy
     );
     quiet(&told);
+    // Typing non-whitespace text enables Send.
+    app.type_text("id:feedback-message", "Scrolling stops at the bottom.")
+        .unwrap();
+    assert!(app.screen().enabled("id:feedback-send").unwrap());
     channel.close();
 }
 

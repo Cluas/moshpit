@@ -286,7 +286,7 @@ fn the_page_speaks_the_apps_language() {
         "主题",
         "设置",
         "内置",
-        "自己做的",
+        "自定义",
         "长按主题可以复制、编辑或删除。",
     ] {
         assert!(
