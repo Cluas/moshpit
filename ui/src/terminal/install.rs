@@ -27,7 +27,7 @@ use crate::{
     face::{self, Design},
     screen::Screen,
     ui::{
-        feedback::{SpinnerSize, spinner},
+        button::{Size, Variant, button},
         icon::{IconSize, Tone, icon},
         tokens::{number, token},
     },
@@ -175,10 +175,10 @@ fn header(tell: Tell) -> AnyElement {
             view()
                 .flex_row()
                 .items_center()
-                .px(px(18.0))
-                // The hairline is in the box here, over it in SwiftUI.
-                .pt(px(14.0))
-                .pb(px(14.0 - 1.0))
+                .min_h(px(44.0))
+                .pl(px(18.0))
+                .pr(px(10.0))
+                .py(px(4.0))
                 .child(
                     one_line(t!("Install on host"), 17.0, FontWeight::SEMIBOLD)
                         .text_color(move || token("foreground"))
@@ -187,11 +187,9 @@ fn header(tell: Tell) -> AnyElement {
                 )
                 .child(view().flex_1().min_w(px(8.0)))
                 .child(
-                    one_line(t!("Done"), 15.0, FontWeight::SEMIBOLD)
-                        .text_color(move || token("primary-text"))
-                        .role(AccessibilityRole::Button)
+                    button(t!("Done"))
+                        .variant(Variant::BarCommit)
                         .test_id("install-done")
-                        .active(|s| s.opacity(0.4))
                         .on_press(move || tell(json!({"ev": "done"}))),
                 ),
         )
@@ -313,7 +311,8 @@ fn command_block(command: &str, install: &Install, tell: Tell) -> AnyElement {
         .into_element()
 }
 
-/// A half-width action: filled in the accent (Run), or its tint.
+/// A half-width action: filled in the accent (Run), or secondary (Copy),
+/// using `ui::button` for a full 44 pt touch target.
 fn action_button(
     title: String,
     symbol: &'static str,
@@ -321,93 +320,40 @@ fn action_button(
     test_id: &'static str,
     on_press: impl Fn() + 'static,
 ) -> AnyElement {
-    let (fill, words, edge, tone) = if filled {
-        (
-            "primary",
-            "primary-foreground",
-            "primary-active",
-            Tone::OnPrimary,
-        )
-    } else {
-        (
-            "primary-soft",
-            "primary-text",
-            "primary-soft",
-            Tone::Primary,
-        )
-    };
     view()
         .flex_1()
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .gap(px(6.0))
-        // The border is in the box here, over it in SwiftUI.
-        .py(px(11.0 - 1.0))
-        .rounded(px(number("radius")))
-        .border_curve(BorderCurve::Continuous)
-        .bg(move || token(fill))
-        .border(px(1.0))
-        .border_color(move || token(edge))
-        .role(AccessibilityRole::Button)
-        .label(title.clone())
-        .test_id(test_id)
-        .active(|s| s.opacity(0.6))
-        .on_press(on_press)
-        .child(icon(symbol).size(IconSize::Sm).tone(tone))
         .child(
-            one_line(title, 13.0, FontWeight::SEMIBOLD)
-                .text_color(move || token(words))
-                .accessibility_elements_hidden(true),
+            button(title)
+                .variant(if filled {
+                    Variant::Primary
+                } else {
+                    Variant::Secondary
+                })
+                .size(Size::Md)
+                .icon(symbol)
+                .test_id(test_id)
+                .on_press(on_press),
         )
         .into_element()
 }
 
-/// Re-check: the spinner and Re-checking… while it runs (and it can't be
-/// pressed again).
+/// Re-check: disabled with Re-checking… while it runs (and 44 pt tall).
 fn recheck_button(rechecking: bool, tell: Tell) -> AnyElement {
     let title = if rechecking {
         t!("Re-checking…")
     } else {
         t!("Re-check")
     };
-    let mark = if rechecking {
-        spinner(SpinnerSize::Sm)
-    } else {
-        icon("arrow.clockwise")
-            .size(IconSize::Sm)
-            .tone(Tone::Primary)
-            .into_element()
-    };
-    view()
-        .w_full()
-        .flex_row()
-        .items_center()
-        .justify_center()
-        .gap(px(6.0))
-        .py(px(10.0 - 1.0))
-        .rounded(px(number("radius")))
-        .border_curve(BorderCurve::Continuous)
-        .bg(move || token("primary-soft"))
-        .border(px(1.0))
-        .border_color(move || token("primary-soft"))
-        .role(AccessibilityRole::Button)
-        .label(title.clone())
-        .accessibility_state(AccessibilityState {
-            disabled: rechecking,
-            ..AccessibilityState::default()
-        })
-        .disabled(rechecking)
+    let mut btn = button(title)
+        .variant(Variant::Secondary)
+        .size(Size::Md)
+        .disabled(move || rechecking)
         .test_id("install-recheck")
-        .active(|s| s.opacity(0.6))
-        .on_press(move || tell(json!({"ev": "recheck"})))
-        .child(mark)
-        .child(
-            one_line(title, 13.0, FontWeight::SEMIBOLD)
-                .text_color(move || token("primary-text"))
-                .accessibility_elements_hidden(true),
-        )
-        .into_element()
+        .on_press(move || tell(json!({"ev": "recheck"})));
+    if !rechecking {
+        btn = btn.icon("arrow.clockwise");
+    }
+    btn.into_element()
 }
 
 /// What the Re-check found, and Reconnect where reconnecting helps.
@@ -458,25 +404,13 @@ fn result_row(result: Recheck, tell: Tell) -> AnyElement {
     }
 }
 
-/// Reconnect: filled in the accent, the card's rounding.
+/// Reconnect: filled in the accent, full 44 pt touch target.
 fn reconnect(test_id: &'static str, tell: Tell) -> AnyElement {
-    view()
-        .w_full()
-        .items_center()
-        .py(px(11.0))
-        .rounded(px(number("radius-lg")))
-        .border_curve(BorderCurve::Continuous)
-        .bg(move || token("primary"))
-        .role(AccessibilityRole::Button)
-        .label(t!("Reconnect"))
+    button(t!("Reconnect"))
+        .variant(Variant::Primary)
+        .size(Size::Md)
         .test_id(test_id)
-        .active(|s| s.opacity(0.6))
         .on_press(move || tell(json!({"ev": "reconnect"})))
-        .child(
-            one_line(t!("Reconnect"), 14.0, FontWeight::SEMIBOLD)
-                .text_color(move || token("primary-foreground"))
-                .accessibility_elements_hidden(true),
-        )
         .into_element()
 }
 

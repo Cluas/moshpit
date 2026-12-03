@@ -56,7 +56,6 @@ use crate::{
     channel::{self, Channel},
     face::{self, TextStyle},
     screen::Screen,
-    theme,
 };
 pub use model::{Attachment, Bar, Chrome, Counters, Diagnostics, Dictation, Preview, Switcher};
 
@@ -363,6 +362,32 @@ pub enum Intent {
     KillPane(String),
     /// Ask the host's text prompt (`prompt::event`'s message).
     Prompt(serde_json::Value),
+    /// Trigger an immediate reconnect from the offline veil or health card.
+    Reconnect,
+    /// Open cross-host quick switcher (long-press back button).
+    SwitchHost,
+    /// Open Host Setup from the connection health card.
+    HostSetup,
+    /// Jump terminal scrollback to bottom.
+    ScrollToBottom,
+    /// Open terminal find bar.
+    Find,
+    /// Send literal text (e.g. from quick symbol pop-up menu).
+    SendText(String),
+    /// User edited the dictation transcript in-panel.
+    DictationEdit(String),
+    /// User switched voice engine/language from the panel badge menu.
+    DictationEngine(String),
+    /// One-shot Apple speech fallback from the missing-model failure card.
+    DictationFallbackApple,
+    /// Jump to Whisper model downloads from the missing-model failure card.
+    DictationOpenModels,
+    /// Resume recording from the paused review state.
+    DictationResume,
+    /// Send Return after a B676 voice Send -> Insert safety downgrade.
+    VoiceSendReturn,
+    /// Dismiss the B676 voice safety notice.
+    VoiceNoticeDismiss,
 }
 
 impl Intent {
@@ -424,6 +449,19 @@ impl Intent {
             }
             Intent::KillPane(id) => json!({"ev": "kill-pane", "id": id}),
             Intent::Prompt(event) => event.clone(),
+            Intent::Reconnect => ev("reconnect"),
+            Intent::SwitchHost => ev("switch-host"),
+            Intent::HostSetup => ev("host-setup"),
+            Intent::ScrollToBottom => ev("scroll-to-bottom"),
+            Intent::Find => ev("find"),
+            Intent::SendText(text) => json!({"ev": "send-text", "text": text}),
+            Intent::DictationEdit(text) => json!({"ev": "dictation-edit", "text": text}),
+            Intent::DictationEngine(id) => json!({"ev": "dictation-engine", "id": id}),
+            Intent::DictationFallbackApple => ev("dictation-fallback-apple"),
+            Intent::DictationOpenModels => ev("dictation-open-models"),
+            Intent::DictationResume => ev("dictation-resume"),
+            Intent::VoiceSendReturn => ev("voice-send-return"),
+            Intent::VoiceNoticeDismiss => ev("voice-notice-dismiss"),
         }
     }
 }
@@ -545,18 +583,6 @@ pub(crate) fn line(
         .number_of_lines(1u32)
         .h(move || px(frame()))
         .pt(move || px(slack()))
-}
-
-/// An SF Symbol at a fixed size (`.font(.system(size:weight:))`), in
-/// `color` (a theme's color is read when the symbol is made: callers in a
-/// `dynamic` follow a theme change).
-pub(crate) fn symbol(name: &str, points: f32, weight: &'static str, color: Rgba) -> NativeView {
-    native("moshpit/symbol")
-        .flex_shrink_0()
-        .prop("name", json!(name))
-        .prop("pointSize", json!(points))
-        .prop("weight", json!(weight))
-        .prop("color", json!(theme::hex_string(color)))
 }
 
 /// The terminal page's tokens (B496): its ground (`terminal-bg`) the
@@ -704,8 +730,16 @@ pub fn TerminalScreen(props: ScreenProps) -> impl IntoElement {
                 // starts, moving with it in the commit that hears it.
                 .mb_keyboard()
                 .child(bar::top_bar(ctx.clone()))
-                .child(cover::pane_area(ctx.clone(), order))
-                .child(panels::panels(ctx.clone()))
+                // Panels float absolutely over the bottom of the pane slot so
+                // opening or growing a panel never resizes the terminal or
+                // triggers SIGWINCH (P0-4).
+                .child(
+                    view()
+                        .flex_1()
+                        .relative()
+                        .child(cover::pane_area(ctx.clone(), order))
+                        .child(panels::panels(ctx.clone())),
+                )
                 .child(keys::shortcut_bar(ctx.clone())),
         )
         .child(chrome::over_pane(ctx.clone(), order))

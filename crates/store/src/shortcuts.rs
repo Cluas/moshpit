@@ -793,8 +793,8 @@ impl ShortcutStore {
         }
     }
 
-    /// The shipped set, each with a fresh id: the toolbar esc, tab, ^C,
-    /// paste, the joystick, mic, img, files; the rest available.
+    /// The shipped set, each with a fresh id: the toolbar esc, tab, ctrl, ^C,
+    /// ⇧Tab, /, the joystick, mic, paste, img, files; the rest available.
     pub fn builtins() -> Vec<TerminalShortcut> {
         use ShortcutModifier::{Ctrl, Shift};
         fn base(kind: ShortcutKind, chip: &str, summary: &str, in_bar: bool) -> TerminalShortcut {
@@ -820,37 +820,41 @@ impl ShortcutStore {
             sc.repeat_on_hold = repeats;
             sc
         }
-        fn text(chip: &str, summary: &str, payload: &str) -> TerminalShortcut {
-            let mut sc = base(ShortcutKind::Text, chip, summary, false);
+        fn text(chip: &str, summary: &str, payload: &str, in_bar: bool) -> TerminalShortcut {
+            let mut sc = base(ShortcutKind::Text, chip, summary, in_bar);
             sc.payload = payload.to_owned();
             sc
         }
         vec![
             combo("esc", "Escape", &[], "esc", false, true),
             combo("tab", "Tab", &[], "tab", false, true),
+            base(ShortcutKind::Ctrl, "ctrl", "Control", true),
             combo("^C", "Interrupt (SIGINT)", &[Ctrl], "c", false, true),
-            combo("^L", "Clear screen", &[Ctrl], "l", false, false),
-            base(ShortcutKind::Paste, "paste", "Paste clipboard", true),
-            base(ShortcutKind::Dpad, "✛", "Arrow keys", true),
-            base(ShortcutKind::Arrows, "←↑↓→", "Tap arrows", false),
-            base(ShortcutKind::Ctrl, "ctrl", "Control", false),
-            base(ShortcutKind::Scroll, "⇅", "Scroll history", false),
-            base(ShortcutKind::Mic, "mic", "Voice input", true),
-            base(ShortcutKind::Image, "img", "Attach image", true),
-            base(ShortcutKind::Files, "files", "Browse files", true),
-            combo("⏎", "Return", &[], "return", false, false),
-            text("⇥⏎", "Accept suggestion and send", "\\t\\r"),
-            combo("^D", "End of file", &[Ctrl], "d", false, false),
-            combo("^R", "Reverse search", &[Ctrl], "r", false, false),
-            combo("⌃End", "Jump to end", &[Ctrl], "end", false, false),
             combo(
                 "⇧Tab",
                 "Back-tab / toggle mode",
                 &[Shift],
                 "tab",
                 false,
-                false,
+                true,
             ),
+            text("/", "Slash", "/", true),
+            base(ShortcutKind::Dpad, "✛", "Arrow keys", true),
+            base(ShortcutKind::Mic, "mic", "Voice input", true),
+            base(ShortcutKind::Paste, "paste", "Paste clipboard", true),
+            base(ShortcutKind::Image, "img", "Attach image", true),
+            base(ShortcutKind::Files, "files", "Browse files", true),
+            combo("^L", "Clear screen", &[Ctrl], "l", false, false),
+            base(ShortcutKind::Arrows, "←↑↓→", "Tap arrows", false),
+            base(ShortcutKind::Scroll, "⇅", "Scroll history", false),
+            text("|", "Pipe", "|", false),
+            text("-", "Dash", "-", false),
+            text("~", "Tilde", "~", false),
+            combo("⏎", "Return", &[], "return", false, false),
+            text("⇥⏎", "Accept suggestion and send", "\\t\\r", false),
+            combo("^D", "End of file", &[Ctrl], "d", false, false),
+            combo("^R", "Reverse search", &[Ctrl], "r", false, false),
+            combo("⌃End", "Jump to end", &[Ctrl], "end", false, false),
             combo("↑", "History prev", &[], "up", true, false),
             combo("↓", "History next", &[], "down", true, false),
             combo("←", "Cursor left", &[], "left", true, false),
@@ -1028,20 +1032,18 @@ mod tests {
             .collect();
         assert_eq!(
             labels,
-            ["esc", "tab", "^C", "paste", "✛", "mic", "img", "files"]
+            [
+                "esc", "tab", "ctrl", "^C", "⇧Tab", "/", "✛", "mic", "paste", "img", "files"
+            ]
         );
-        assert!(
-            store
-                .available()
-                .iter()
-                .any(|s| s.kind == ShortcutKind::Ctrl)
-        );
+        assert!(store.toolbar().iter().any(|s| s.kind == ShortcutKind::Ctrl));
         assert!(
             store
                 .available()
                 .iter()
                 .any(|s| s.kind == ShortcutKind::Scroll)
         );
+        assert!(store.available().iter().any(|s| s.chip_label == "|"));
         assert!(store.available().iter().all(|s| s.is_builtin));
         let arrows = store
             .shortcuts()
@@ -1263,6 +1265,30 @@ mod tests {
                 .any(|s| s.summary == "Page down")
         );
 
+        let without_scroll: Vec<TerminalShortcut> = ShortcutStore::builtins()
+            .into_iter()
+            .filter(|s| s.kind != ShortcutKind::Scroll)
+            .collect();
+        defaults.set(
+            ShortcutStore::STORAGE_KEY,
+            Some(Plist::Data(
+                TerminalShortcut::encode_list(&without_scroll).into_bytes(),
+            )),
+        );
+        let migrated = ShortcutStore::new(defaults.clone(), Readiness::Always);
+        assert!(
+            migrated
+                .available()
+                .iter()
+                .any(|s| s.kind == ShortcutKind::Scroll)
+        );
+        assert!(
+            !migrated
+                .toolbar()
+                .iter()
+                .any(|s| s.kind == ShortcutKind::Scroll)
+        );
+
         let without_ctrl: Vec<TerminalShortcut> = ShortcutStore::builtins()
             .into_iter()
             .filter(|s| s.kind != ShortcutKind::Ctrl)
@@ -1276,12 +1302,6 @@ mod tests {
         let migrated = ShortcutStore::new(defaults, Readiness::Always);
         assert!(
             migrated
-                .available()
-                .iter()
-                .any(|s| s.kind == ShortcutKind::Ctrl)
-        );
-        assert!(
-            !migrated
                 .toolbar()
                 .iter()
                 .any(|s| s.kind == ShortcutKind::Ctrl)

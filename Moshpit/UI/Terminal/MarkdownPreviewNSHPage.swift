@@ -16,9 +16,17 @@ struct MarkdownPreviewNSHPage: View {
         if failed {
             NSHSheetFailed { failed = false }
         } else {
+            let fileURL = url
             NSHPage(
                 screen: .markdownPreview,
-                attach: { $0.post(json: Self.message(for: url)) },
+                attach: { surface in
+                    Task.detached(priority: .userInitiated) {
+                        let json = Self.message(for: fileURL)
+                        await MainActor.run { [weak surface] in
+                            surface?.post(json: json)
+                        }
+                    }
+                },
                 onMessage: handle,
                 onFailure: { failed = true })
                 .ignoresSafeArea(.all)

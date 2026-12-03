@@ -26,6 +26,7 @@ use super::{
 };
 use crate::connection_form::JumpRoute;
 use crate::ui::{
+    button::{IconButtonSize, IconVariant, Size, Variant, button, icon_button},
     icon::{IconSize, Tone, icon},
     motion::{Duration, ENTER, LEAVE, distance},
     notice::{BannerTone, banner},
@@ -456,6 +457,143 @@ pub(crate) fn link_chip(ctx: Ctx) -> AnyElement {
                     },
                 )
                 .into_element()
+            })
+        }))
+        .into_element()
+}
+
+/// Floating bottom-right pill while reading scrollback (`↓` jump to bottom +
+/// `🔍` find), both full 44×44 pt touch targets (P1-1). Hidden while a
+/// bottom panel is up so it never overlaps voice/image panels.
+pub(crate) fn scrollback_pill(ctx: Ctx) -> AnyElement {
+    let shown = {
+        let ctx = ctx.clone();
+        computed(move || {
+            ctx.chrome.with(|c| c.scrolled_up)
+                && ctx.dictation.with(Option::is_none)
+                && ctx.attachment.with(Option::is_none)
+                && ctx.preview.with(Option::is_none)
+        })
+    };
+    when(
+        move || shown.get(),
+        move || {
+            view()
+                .absolute()
+                .right(px(12.0))
+                .bottom(px(10.0))
+                .flex_row()
+                .items_center()
+                .rounded_full()
+                .border_curve(BorderCurve::Continuous)
+                .backdrop_blur(px(24.0))
+                .bg(move || token("chrome"))
+                .border(px(0.5))
+                .border_color(move || token("border-strong"))
+                .shadow([BoxShadow {
+                    offset_x: px(0.0),
+                    offset_y: px(SHADOW_LG.y),
+                    blur: px(SHADOW_LG.blur),
+                    spread: px(0.0),
+                    color: color(token("shadow-lg")).into(),
+                    inset: false,
+                }])
+                .test_id("terminal-scrollback-pill")
+                .child(
+                    icon_button("magnifyingglass", t!("Find"))
+                        .variant(IconVariant::Ghost)
+                        .size(IconButtonSize::Md)
+                        .test_id("terminal-scrollback-find")
+                        .on_press(ctx.asking(Intent::Find)),
+                )
+                .child(
+                    view()
+                        .w(px(0.5))
+                        .h(px(20.0))
+                        .bg(move || token("border"))
+                        .accessibility_elements_hidden(true),
+                )
+                .child(
+                    icon_button("arrow.down.to.line", t!("Jump to bottom"))
+                        .variant(IconVariant::Ghost)
+                        .size(IconButtonSize::Md)
+                        .tone(Tone::Primary)
+                        .test_id("terminal-scrollback-bottom")
+                        .on_press(ctx.asking(Intent::ScrollToBottom)),
+                )
+                .into_element()
+        },
+    )
+    .into_element()
+}
+
+/// Explicit 2.5 s notice shown when B676 safety guard downgrades voice Send
+/// to Insert (P1-2), offering a one-tap `Send ⏎` button.
+pub(crate) fn voice_notice(ctx: Ctx) -> AnyElement {
+    let notice = {
+        let ctx = ctx.clone();
+        computed(move || ctx.chrome.with(|c| c.voice_notice.clone()))
+    };
+    view()
+        .absolute()
+        .left(px(number("space-page")))
+        .right(px(number("space-page")))
+        .bottom(px(ABOVE_BAR))
+        .pointer_events(PointerEvents::BoxNone)
+        .child(dynamic(move || {
+            let text_msg = notice.get();
+            let ctx = ctx.clone();
+            untracked(move || {
+                let Some(text_msg) = text_msg else {
+                    return view().into_element();
+                };
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .pl(px(12.0))
+                    .pr(px(8.0))
+                    .py(px(8.0))
+                    .rounded(px(number("radius-lg")))
+                    .border_curve(BorderCurve::Continuous)
+                    .bg(move || token("popover"))
+                    .border(px(0.5))
+                    .border_color(move || token("border-strong"))
+                    .shadow([BoxShadow {
+                        offset_x: px(0.0),
+                        offset_y: px(SHADOW_LG.y),
+                        blur: px(SHADOW_LG.blur),
+                        spread: px(0.0),
+                        color: color(token("shadow-lg")).into(),
+                        inset: false,
+                    }])
+                    .test_id("terminal-voice-notice")
+                    .child(
+                        icon("info.circle.fill")
+                            .size(IconSize::Sm)
+                            .tone(Tone::Warning),
+                    )
+                    .child(
+                        chrome_text(TextToken::Caption, text_msg)
+                            .flex_1()
+                            .text_color(move || token("popover-foreground")),
+                    )
+                    .child(
+                        button(t!("Send"))
+                            .variant(Variant::Primary)
+                            .size(Size::Sm)
+                            .icon("return")
+                            .test_id("voice-notice-send")
+                            .on_press(ctx.asking(Intent::VoiceSendReturn)),
+                    )
+                    .child(
+                        icon_button("xmark", t!("Dismiss"))
+                            .variant(IconVariant::Ghost)
+                            .size(IconButtonSize::Sm)
+                            .test_id("voice-notice-dismiss")
+                            .on_press(ctx.asking(Intent::VoiceNoticeDismiss)),
+                    )
+                    .into_element()
             })
         }))
         .into_element()

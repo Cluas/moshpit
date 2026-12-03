@@ -394,6 +394,20 @@ pub struct Chrome {
     /// shows at its edges (herdr paints its own). The page's ground, the
     /// bar's strip and the panels take it, as the terminal's margins do.
     pub ground: Option<String>,
+    /// Another host has an agent waiting (`Needs you`): lights an amber
+    /// badge on the back button.
+    pub other_attention: bool,
+    /// When set by the host, tapping the transport pill opens the unified
+    /// connection health & actions card instead of jumping straight to the
+    /// protocol switch sheet.
+    pub health_card: bool,
+    /// The terminal is scrolled up into scrollback: show floating jump-to-
+    /// bottom and find actions above the shortcut bar.
+    pub scrolled_up: bool,
+    /// Transient voice safety notice (e.g. when Send was downgraded to
+    /// Insert because the transcript finalized differently): offers a
+    /// quick Send Return button.
+    pub voice_notice: Option<String>,
 }
 
 /// A chip of the shortcut bar, from the shortcut store.
@@ -479,6 +493,9 @@ pub enum DictationPhase {
     },
     Loading,
     Listening,
+    /// Recording stopped on the user's tap: transcript stays in the panel
+    /// for review or lightweight edits before Insert / Send.
+    Paused,
     Finishing,
     Interrupted,
     /// It failed: what to tell the person, and whether Settings can fix it
@@ -488,6 +505,15 @@ pub enum DictationPhase {
         #[serde(default)]
         settings: bool,
     },
+}
+
+/// One engine or language option in the dictation header's quick-switch menu.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase", default)]
+pub struct DictationOption {
+    pub id: String,
+    pub title: String,
+    pub selected: bool,
 }
 
 /// `{"op": "dictation", …}`: the voice panel (`DictationOverlayView`); a
@@ -505,6 +531,12 @@ pub struct Dictation {
     pub volatile: String,
     /// Insert and Send are offered.
     pub insertable: bool,
+    /// Quick-switch options for the engine/language badge menu.
+    pub engines: Vec<DictationOption>,
+    /// Failure was caused by a missing Whisper model: offer Download model
+    /// and optional one-shot Apple fallback.
+    pub no_model: bool,
+    pub can_fallback_apple: bool,
 }
 
 /// The image panel's phase (`ImageAttachmentController.Phase`).
@@ -595,13 +627,42 @@ pub struct Counters {
     pub held: bool,
 }
 
-/// `{"op": "diagnostics", …}`: the counters' popover, hung from the pill
-/// while the host shows it (`counters` null: nothing came in yet).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+/// `{"op": "diagnostics", …}`: the connection health & diagnostics popover,
+/// hung from the pill while the host shows it (`counters` null: nothing
+/// came in yet).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase", default)]
 pub struct Diagnostics {
     pub shown: bool,
     pub counters: Option<Counters>,
+    /// Whether the session uses mosh (defaults to true so older diagnostic
+    /// messages without this field still render the mosh counters header).
+    #[serde(default = "yes")]
+    pub mosh: bool,
+    pub state: LinkState,
+    pub pill: PillKind,
+    /// Smoothed round-trip time in milliseconds, when known.
+    pub srtt: Option<u32>,
+    /// Whether the unified health card actions should be offered.
+    pub can_switch: bool,
+    pub can_setup: bool,
+    pub can_reconnect: bool,
+}
+
+impl Default for Diagnostics {
+    fn default() -> Self {
+        Self {
+            shown: false,
+            counters: None,
+            mosh: true,
+            state: LinkState::Live,
+            pill: PillKind::Ssh,
+            srtt: None,
+            can_switch: false,
+            can_setup: false,
+            can_reconnect: false,
+        }
+    }
 }
 
 #[cfg(test)]

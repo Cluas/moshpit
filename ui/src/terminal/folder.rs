@@ -49,7 +49,6 @@ use crate::{
     face,
     nav_bar::{self, BarMetrics},
     screen::Screen,
-    theme::hex_string,
     ui::{
         alert::{AlertDialogOptions, alert_dialog, delete_title},
         button::{Variant, button},
@@ -450,6 +449,8 @@ fn title_menu(
                 .child(
                     view()
                         .relative()
+                        .h(px(bar.height.max(44.0)))
+                        .px(px(8.0))
                         .flex_row()
                         .items_start()
                         .gap(px(8.0))
@@ -480,11 +481,9 @@ fn title_menu(
                                         .items_center()
                                         .justify_center()
                                         .child(
-                                            native("moshpit/symbol")
-                                                .prop("name", json!("chevron.down"))
-                                                .prop("pointSize", json!(8.0))
-                                                .prop("weight", json!("bold"))
-                                                .prop("color", || hex("muted-foreground")),
+                                            icon("chevron.down")
+                                                .size(IconSize::Sm)
+                                                .tone(Tone::Muted),
                                         ),
                                 ),
                         )
@@ -689,8 +688,9 @@ fn tile(entry: Entry, side: f32, tell: Tell) -> AnyElement {
         )
     };
     if entry.video {
-        square = square
-            .child(on_picture(super::symbol("play.fill", 10.0, "bold", ON_MEDIA)).left(px(6.0)));
+        square = square.child(
+            on_picture(icon("play.fill").size(IconSize::Sm).tone(Tone::OnPrimary)).left(px(6.0)),
+        );
     }
     if let Some(duration) = &entry.duration {
         square = square.child(
@@ -885,11 +885,6 @@ fn say_failures(folder: &Folder, saying: &Rc<RefCell<Said>>, tell: &Tell) {
             tell(json!({"ev": "dismiss", "failure": "edit"}));
         }));
     }
-}
-
-/// `name` as the host's props take a color: `#RRGGBB(AA)`.
-fn hex(name: &'static str) -> serde_json::Value {
-    json!(hex_string(Rgba::from(color(token(name)))))
 }
 
 #[cfg(test)]

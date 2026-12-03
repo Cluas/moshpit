@@ -69,6 +69,9 @@ pub(crate) fn pane_area(ctx: Ctx, order: Memo<super::switcher::Order>) -> AnyEle
         computed(move || ctx.chrome.with(|c| c.content))
     };
     let veil = computed(move || cover.with(|c| c.kind == CoverKind::Veil));
+    let veil_interactive = computed(move || {
+        cover.with(|c| c.kind == CoverKind::Veil && (c.state == LinkState::Offline || c.ended))
+    });
     let follow = computed(move || cover.with(|c| c.kind == CoverKind::Follow));
     let pane_follow = computed(move || cover.with(|c| c.kind == CoverKind::PaneFollow));
     let still = {
@@ -98,7 +101,13 @@ pub(crate) fn pane_area(ctx: Ctx, order: Memo<super::switcher::Order>) -> AnyEle
         .child(fading(
             move || veil.get(),
             move || still.get(),
-            || PointerEvents::None,
+            move || {
+                if veil_interactive.get() {
+                    PointerEvents::BoxNone
+                } else {
+                    PointerEvents::None
+                }
+            },
             (Duration::Base, Duration::Base),
             {
                 let ctx = ctx.clone();
@@ -126,7 +135,9 @@ pub(crate) fn pane_area(ctx: Ctx, order: Memo<super::switcher::Order>) -> AnyEle
             },
         ))
         .child(super::switcher::hint(ctx.clone(), order))
-        .child(super::chrome::link_chip(ctx))
+        .child(super::chrome::link_chip(ctx.clone()))
+        .child(super::chrome::scrollback_pill(ctx.clone()))
+        .child(super::chrome::voice_notice(ctx))
         .into_element()
 }
 
@@ -359,13 +370,55 @@ fn veil_view(ctx: Ctx) -> AnyElement {
                 .values(MotionChannel::TranslateY, [-distance::SLIDE, 0.0]);
         capsule = capsule.bind_motion(&motion().entering(drop_in));
     }
+    let can_act = computed(move || {
+        let (state, ended) = said.get();
+        state == LinkState::Offline || ended
+    });
+    let can_switch_ssh = {
+        let ctx = ctx.clone();
+        computed(move || ctx.chrome.with(|c| c.mosh && !c.jump))
+    };
+    let actions = {
+        let ctx = ctx.clone();
+        when(
+            move || can_act.get(),
+            move || {
+                let mut row = view()
+                    .mt(px(12.0))
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .pointer_events(PointerEvents::Auto)
+                    .child(
+                        button(t!("Reconnect now"))
+                            .variant(Variant::Primary)
+                            .size(Size::Md)
+                            .icon("arrow.clockwise")
+                            .test_id("terminal-veil-reconnect")
+                            .on_press(ctx.asking(Intent::Reconnect)),
+                    );
+                if can_switch_ssh.get_untracked() {
+                    row = row.child(
+                        button(t!("Use SSH"))
+                            .variant(Variant::Secondary)
+                            .size(Size::Md)
+                            .test_id("terminal-veil-ssh")
+                            .on_press(ctx.asking(Intent::Transport)),
+                    );
+                }
+                row.into_element()
+            },
+        )
+    };
     view()
         .absolute()
         .inset_0()
         .items_center()
         .bg(veil_scrim)
+        .pointer_events(PointerEvents::BoxNone)
         .test_id("terminal-reconnect-veil")
         .child(capsule)
+        .child(actions)
         .into_element()
 }
 

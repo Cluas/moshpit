@@ -28,8 +28,13 @@ final class CoreTermGestureState {
     enum Axis { case vertical, horizontal }
     var axis: Axis?
     var pinchBase: CGFloat = 9
+    var pinchSnapped: CGFloat = 9
+    weak var pan: UIPanGestureRecognizer?
     weak var tap: UITapGestureRecognizer?
     weak var longPress: UILongPressGestureRecognizer?
+    /// Transient pill HUD shown while pinching to resize font ("11 pt · 64×38").
+    var zoomHUD: UILabel?
+    var zoomHUDHide: DispatchWorkItem?
     /// A selection is showing (the core has one).
     var selecting = false
     /// A handle is being dragged (the selection keeps its other end).
@@ -103,6 +108,7 @@ extension CoreTerminalView: UIGestureRecognizerDelegate, UIEditMenuInteractionDe
         pan.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
         pan.delegate = self
         addGestureRecognizer(pan)
+        gestures.pan = pan
 
         let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
         pinch.cancelsTouchesInView = false
@@ -157,7 +163,9 @@ extension CoreTerminalView: UIGestureRecognizerDelegate, UIEditMenuInteractionDe
         case .changed:
             let t = g.translation(in: self)
             if gestures.axis == nil, abs(t.x) >= 12 || abs(t.y) >= 12 {
-                gestures.axis = abs(t.x) > abs(t.y) ? .horizontal : .vertical
+                // Tighten horizontal pane-swipe lock to ~32° so diagonal
+                // scrolling never triggers accidental pane switches (P1-1).
+                gestures.axis = abs(t.x) > abs(t.y) * 1.6 ? .horizontal : .vertical
             }
             if gestures.axis == .horizontal { return trackSwipe(g) }
             guard gestures.axis == .vertical else { return }
@@ -243,14 +251,78 @@ extension CoreTerminalView: UIGestureRecognizerDelegate, UIEditMenuInteractionDe
         switch g.state {
         case .began:
             gestures.pinchBase = font.pointSize
+            gestures.pinchSnapped = font.pointSize.rounded()
+            deferSizeNotify = true
+            showZoomHUD(points: Int(gestures.pinchSnapped))
         case .changed:
-            let target = min(max(gestures.pinchBase * g.scale, 8), 32)
-            if abs(target - font.pointSize) >= 0.5 { apply(font: font.withSize(target)) }
+            let raw = min(max(gestures.pinchBase * g.scale, 8), 32)
+            let snapped = raw.rounded()
+            if snapped != gestures.pinchSnapped {
+                gestures.pinchSnapped = snapped
+                apply(font: font.withSize(snapped))
+                if snapped == 9 {
+                    Haptics.tap(.medium)
+                } else {
+                    Haptics.select()
+                }
+                showZoomHUD(points: Int(snapped))
+            }
         case .ended, .cancelled, .failed:
+            commitDeferredSize()
             surfaceDelegate?.surface(self, fontSizeCommitted: Double(font.pointSize))
+            scheduleHideZoomHUD()
         default:
             break
         }
+    }
+
+    private func showZoomHUD(points: Int) {
+        gestures.zoomHUDHide?.cancel()
+        gestures.zoomHUDHide = nil
+        let hud: UILabel
+        if let existing = gestures.zoomHUD {
+            hud = existing
+        } else {
+            let label = UILabel()
+            label.font = .monospacedSystemFont(ofSize: 13, weight: .semibold)
+            label.textColor = .label
+            label.backgroundColor = UIColor.secondarySystemBackground.withAlphaComponent(0.92)
+            label.textAlignment = .center
+            label.layer.cornerRadius = 14
+            label.layer.cornerCurve = .continuous
+            label.layer.masksToBounds = true
+            label.layer.borderWidth = 0.5
+            label.layer.borderColor = UIColor.separator.cgColor
+            label.isUserInteractionEnabled = false
+            label.alpha = 0
+            addSubview(label)
+            gestures.zoomHUD = label
+            hud = label
+        }
+        hud.text = "  \(points) pt · \(cols)×\(gridRows)  "
+        hud.sizeToFit()
+        let width = max(hud.bounds.width + 16, 112)
+        let height: CGFloat = 28
+        hud.frame = CGRect(x: (bounds.width - width) / 2, y: 14, width: width, height: height)
+        bringSubviewToFront(hud)
+        if hud.alpha < 1 {
+            UIView.animate(withDuration: 0.14) { hud.alpha = 1 }
+        }
+    }
+
+    private func scheduleHideZoomHUD() {
+        gestures.zoomHUDHide?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, let hud = self.gestures.zoomHUD else { return }
+            UIView.animate(withDuration: 0.22, animations: { hud.alpha = 0 }) { _ in
+                if hud.alpha == 0 {
+                    hud.removeFromSuperview()
+                    if self.gestures.zoomHUD === hud { self.gestures.zoomHUD = nil }
+                }
+            }
+        }
+        gestures.zoomHUDHide = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.65, execute: work)
     }
 
     // MARK: Taps
@@ -544,6 +616,8 @@ extension CoreTerminalView: UIGestureRecognizerDelegate, UIEditMenuInteractionDe
     }
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        // Never fight the system's interactive edge-back swipe.
+        if other is UIScreenEdgePanGestureRecognizer || g is UIScreenEdgePanGestureRecognizer { return false }
         // A held-then-lifted finger is a tap too: it must not dismiss what
         // the long press just selected.
         if g is UITapGestureRecognizer, other is UILongPressGestureRecognizer { return false }

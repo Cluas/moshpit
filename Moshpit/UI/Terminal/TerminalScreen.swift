@@ -125,6 +125,20 @@ struct TerminalScreen: View {
     /// Minted on mic tap (not at screen init) so idle terminals never touch
     /// audio plumbing.
     @State private var dictation: VoiceDictationController?
+    /// Remembered keyboard intent before starting dictation, so collapsing
+    /// the keyboard during voice input restores the prior typing state when
+    /// dictation finishes or cancels (P0-4).
+    @State private var keyboardBeforeDictation: KeyboardIntent?
+    /// Explicit 2.5 s notice shown when B676 downgrades voice Send to Insert
+    /// so the user knows why Return wasn't pressed and can send in one tap.
+    @State private var voiceNotice: String?
+    @State private var voiceNoticeDismiss: Task<Void, Never>?
+    /// Cross-host quick switcher (long-press back button), Host Setup sheet
+    /// (from Connection Health card), and Whisper Model download sheet (from
+    /// `.noWhisperModel` failure card).
+    @State private var showHostSwitcher = false
+    @State private var showHostSetup = false
+    @State private var showWhisperModels = false
     /// Live image-attachment flow; non-nil while its overlay is up. Minted
     /// when the picker returns (not on chip tap) so cancelling the picker
     /// leaves no state behind.
@@ -140,6 +154,7 @@ struct TerminalScreen: View {
     /// `.live`, so it fades out over a painted terminal instead of over the
     /// black not-yet-attached pane. See the `.onChange(of: connState)`.
     @State private var settleGrace = false
+    @State private var settleGraceTask: Task<Void, Never>?
     /// Whether this screen's session has ever been `.live` — the difference
     /// between a first connect (nothing to cover: no cover, B657) and a
     /// reconnect (a frame worth keeping on screen is right there). Reset when the session object changes,
@@ -447,6 +462,7 @@ struct TerminalScreen: View {
     /// 状态").
     private var anySheetOpen: Bool {
         showWindowsSheet || showSessionsSheet || showPaneSheet || showCamera || nshOverviewOpen
+            || showHostSetup || showWhisperModels || showHostSwitcher || dictation != nil
             || quickLookURL != nil || remoteFolder != nil || remoteVideoOpen
     }
 
@@ -529,29 +545,26 @@ struct TerminalScreen: View {
         .onReceive(NotificationCenter.default.publisher(
             for: UIPasteboard.changedNotification)) { _ in pasteboardChanged() }
         .onAppear {
-            clipboardHasImage = UIPasteboard.general.hasImages
+            nshModel.dictationEngines = { dictationEngineOptions() }
+            refreshClipboardHasImage()
             HardwareKeys.shared.install(owner: hardwareKeyOwner, hardwareKeyCommands)
         }
         // The change notification doesn't fire for copies made while we were
         // backgrounded — one metadata check per foreground return covers it.
-        // Deliberately NOT read per-render: `hasImages` is a synchronous XPC
-        // to pasteboardd, and doing it in the bar's render path while Claude
-        // Code streams output starved the scrollback swipe of touch events
-        // (the reported "can't scroll history" jank).
+        // Always dispatched off main thread so pasteboardd XPC never blocks
+        // UI layout or touch delivery (P1-6).
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
-                clipboardHasImage = UIPasteboard.general.hasImages
+                refreshClipboardHasImage()
                 // Foreground return can land with stale keyboard-avoidance
                 // geometry (an IME was up when the app left; iOS restores the
                 // scene before the keyboard story settles) — reported on
                 // device as the terminal missing its bottom chunk. Re-run
-                // layout against the CURRENT bounds once things settle. Cheap
-                // and idempotent when nothing is stale. No repaint of our own:
-                // SwiftTerm redraws the whole view on its way back to the
-                // foreground (its pixels may have been dropped) and when a
-                // layout changes its size (fork patch 26).
+                // layout against the CURRENT bounds for both plain SSH and
+                // active tmux panes once things settle (P1-6).
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
                     active?.coordinator.hostContainer?.setNeedsLayout()
+                    typingCoordinator?.hostContainer?.setNeedsLayout()
                 }
             }
         }
@@ -568,15 +581,14 @@ struct TerminalScreen: View {
             // Tapping the terminal raises the keyboard directly — treat that as
             // "I want to type" so the toggle state can't fight it: with the flag
             // stale, the next snapshot-driven re-render force-resigned the
-            // keyboard mid-word.
-            keyboardIntent = .up
+            // keyboard mid-word. Ignore while dictation owns an in-panel editor.
+            if dictation == nil {
+                keyboardIntent = .up
+            }
         }
-        // The page draws its own bar; only a page that failed shows the
-        // system's, for its back button. No `preferredColorScheme`: the
-        // terminal takes its colour scheme's appearance on its own surface
-        // (R12, `Screen::Terminal`), not the window's, so Home under the
-        // back swipe keeps the app's.
-        .navigationBarHidden(!nshFailed)
+        // Navigation bar hiding is handled inside TerminalNSHPage via
+        // `.toolbar(.hidden, for: .navigationBar)` so UIKit's native
+        // interactive pop gesture stays enabled on iPhone (P1-1).
         .onGeometryChange(for: Bool.self) { proxy in
             UIDevice.current.userInterfaceIdiom == .pad
                 && proxy.size.width > proxy.size.height
@@ -653,10 +665,16 @@ struct TerminalScreen: View {
             if state == .live {
                 wasEverLive = true
                 settleGrace = true
-                Task {
+                settleGraceTask?.cancel()
+                settleGraceTask = Task {
                     try? await Task.sleep(for: .milliseconds(500))
+                    guard !Task.isCancelled else { return }
                     withAnimation(stillSwitch ? nil : .easeOut(duration: 0.28)) { settleGrace = false }
                 }
+            } else {
+                settleGraceTask?.cancel()
+                settleGraceTask = nil
+                settleGrace = false
             }
         }
     }
@@ -746,6 +764,30 @@ struct TerminalScreen: View {
         }
         .appSheet(item: $remoteFolder, onDismiss: { dismissRemotePreview() }) { target in
             RemoteFolderNSHSheet(folder: target.folder, files: target.files)
+        }
+        .appSheet(isPresented: $showHostSetup) {
+            HostSetupPage(connection: connection, testPane: active?.tmuxControl?.snapshot.activePaneId)
+        }
+        .appSheet(isPresented: $showWhisperModels) {
+            NavigationStack {
+                WhisperModelNSHPage()
+            }
+        }
+        .confirmationDialog(
+            String(localized: "Switch host"),
+            isPresented: $showHostSwitcher,
+            titleVisibility: .visible
+        ) {
+            ForEach(quickSwitchHosts, id: \.connection.id) { entry in
+                Button(entry.label) {
+                    Haptics.select()
+                    router.request(connectionId: entry.connection.id, paneId: entry.attentionPaneId)
+                }
+            }
+            Button(String(localized: "All hosts")) {
+                leave()
+            }
+            Button(String(localized: "Cancel"), role: .cancel) {}
         }
         .onChange(of: active?.remotePreview?.phase) { _, phase in
             switch phase {
@@ -857,29 +899,43 @@ struct TerminalScreen: View {
         carried
     }
 
-    /// The alert's buttons. A session the server ended — its shell exited,
-    /// or mosh-server sent its shutdown — is not an error: it used to
-    /// arrive as "Connection Error", whose only button left the screen. It
-    /// says what happened, and offers the reconnect nothing automatic will
-    /// make.
+    /// The alert's buttons (P0-3: non-destructive recovery). Errors no longer
+    /// kick the user straight back to Home on a single OK tap: offer Retry +
+    /// Stay here (dropping into the interactive offline veil) and only include
+    /// Back to Home on a never-connected first connect or server-ended session.
     @ViewBuilder
     private var errorActions: some View {
         if active?.viewModel.endedByServer == true {
-            Button("Done", role: .cancel) {
-                showError = false
-                active?.viewModel.errorMessage = nil
-                leave()
-            }
-            Button("Reconnect") {
+            Button(String(localized: "Reconnect")) {
                 showError = false
                 active?.viewModel.errorMessage = nil
                 reconnect()
             }
-        } else {
-            Button("OK") {
+            Button(String(localized: "Stay here"), role: .cancel) {
+                showError = false
+                active?.viewModel.errorMessage = nil
+            }
+            Button(String(localized: "Back to Home"), role: .destructive) {
                 showError = false
                 active?.viewModel.errorMessage = nil
                 leave()
+            }
+        } else {
+            Button(String(localized: "Retry")) {
+                showError = false
+                active?.viewModel.errorMessage = nil
+                reconnect()
+            }
+            Button(String(localized: "Stay here"), role: .cancel) {
+                showError = false
+                active?.viewModel.errorMessage = nil
+            }
+            if !wasEverLive {
+                Button(String(localized: "Back to Home"), role: .destructive) {
+                    showError = false
+                    active?.viewModel.errorMessage = nil
+                    leave()
+                }
             }
         }
     }
@@ -1267,8 +1323,17 @@ struct TerminalScreen: View {
     /// to offer. A method of its own: inline in `body`'s modifier chain,
     /// Xcode 26's type checker gave up on it ("unable to type-check this
     /// expression in reasonable time").
+    private func refreshClipboardHasImage() {
+        Task.detached(priority: .utility) {
+            let hasImages = UIPasteboard.general.hasImages
+            await MainActor.run {
+                clipboardHasImage = hasImages
+            }
+        }
+    }
+
     private func pasteboardChanged() {
-        clipboardHasImage = UIPasteboard.general.hasImages
+        refreshClipboardHasImage()
         Task { () async -> Void in await detectCopiedURL() }
     }
 
@@ -1582,25 +1647,154 @@ struct TerminalScreen: View {
         imageAttachment = nil
     }
 
-    /// Mic key: no session → start one; session live → stop-and-insert (the
-    /// natural "I'm done talking" gesture); session failed/preparing → treat
-    /// the tap as dismissal.
+    /// Mic key: no session → collapse soft keyboard (under geometryHold to
+    /// prevent SIGWINCH, expanding terminal viewport 2x) and start listening;
+    /// session listening → stop recording and stay in the panel for preview /
+    /// lightweight edits (P1-2); session paused/failed/preparing → dismiss.
     private func toggleDictation() {
         disarmStickyCtrlIfNeeded()
         if let dictation {
             if dictation.isListening {
-                finishDictation()
+                Haptics.select()
+                Task { await dictation.stopAndReview() }
             } else {
                 cancelDictation()
             }
             return
         }
+        startDictationSession(request: settings.dictationRequest)
+    }
+
+    private func startDictationSession(request baseRequest: DictationRequest) {
         Haptics.tap()
-        let controller = VoiceDictationController()
-        dictation = controller
+        clearVoiceNotice()
+        if keyboardBeforeDictation == nil {
+            keyboardBeforeDictation = keyboardIntent
+        }
+        presentSheet {
+            if keyboardIntent == .up { keyboardIntent = .down }
+            let controller = VoiceDictationController()
+            dictation = controller
+            var request = baseRequest
+            request.hotwords = DictationHotwords.harvest(activePaneFacts)
+            Task { await controller.start(request) }
+        }
+    }
+
+    private func resumeDictation() {
+        guard let dictation, dictation.phase == .paused else { return }
+        Haptics.tap()
         var request = settings.dictationRequest
         request.hotwords = DictationHotwords.harvest(activePaneFacts)
-        Task { await controller.start(request) }
+        Task { await dictation.resume(request) }
+    }
+
+    private func startDictationWithAppleOnce() {
+        dictation?.cancel()
+        dictation = nil
+        var request = settings.dictationRequest
+        request.engine = .apple
+        startDictationSession(request: request)
+    }
+
+    /// Options shown in the dictation header's engine/language dropdown menu.
+    private func dictationEngineOptions() -> [[String: Any]] {
+        let currentEngine = settings.voiceEngine
+        let currentLang = currentEngine == .whisper ? settings.whisperLanguage : settings.voiceInputLocaleId
+        var items: [[String: Any]] = [
+            [
+                "id": "engine:apple",
+                "title": VoiceEngineKind.apple.displayName,
+                "selected": currentEngine == .apple,
+            ],
+            [
+                "id": "engine:whisper",
+                "title": VoiceEngineKind.whisper.displayName,
+                "selected": currentEngine == .whisper,
+            ],
+        ]
+        let languages: [(code: String, apple: String, title: String)] = [
+            ("", "", String(localized: "Automatic")),
+            ("zh", "zh-CN", "中文"),
+            ("en", "en-US", "English"),
+            ("ja", "ja-JP", "日本語"),
+        ]
+        for lang in languages {
+            let match = currentEngine == .whisper
+                ? currentLang == lang.code
+                : (lang.apple.isEmpty ? currentLang.isEmpty : currentLang.hasPrefix(lang.code))
+            items.append([
+                "id": "lang:\(lang.code.isEmpty ? "auto" : lang.code)",
+                "title": lang.title,
+                "selected": match,
+            ])
+        }
+        return items
+    }
+
+    private func applyDictationEngineOption(_ id: String) {
+        switch id {
+        case "engine:apple":
+            settings.voiceEngine = .apple
+        case "engine:whisper":
+            settings.voiceEngine = .whisper
+        case "lang:auto":
+            if settings.voiceEngine == .whisper {
+                settings.whisperLanguage = ""
+            } else {
+                settings.voiceInputLocaleId = ""
+            }
+        case "lang:zh":
+            if settings.voiceEngine == .whisper {
+                settings.whisperLanguage = "zh"
+            } else {
+                settings.voiceInputLocaleId = "zh-CN"
+            }
+        case "lang:en":
+            if settings.voiceEngine == .whisper {
+                settings.whisperLanguage = "en"
+            } else {
+                settings.voiceInputLocaleId = "en-US"
+            }
+        case "lang:ja":
+            if settings.voiceEngine == .whisper {
+                settings.whisperLanguage = "ja"
+            } else {
+                settings.voiceInputLocaleId = "ja-JP"
+            }
+        default:
+            return
+        }
+        Haptics.select()
+        dictation?.cancel()
+        dictation = nil
+        startDictationSession(request: settings.dictationRequest)
+    }
+
+    private func showVoiceDowngradeNotice() {
+        Haptics.tap(.light)
+        voiceNotice = String(localized: "Inserted for review — tap Send to run")
+        voiceNoticeDismiss?.cancel()
+        voiceNoticeDismiss = Task {
+            try? await Task.sleep(for: .milliseconds(2500))
+            guard !Task.isCancelled else { return }
+            voiceNotice = nil
+        }
+    }
+
+    private func clearVoiceNotice() {
+        voiceNoticeDismiss?.cancel()
+        voiceNoticeDismiss = nil
+        voiceNotice = nil
+    }
+
+    private func restoreKeyboardAfterDictation() {
+        if let saved = keyboardBeforeDictation {
+            keyboardBeforeDictation = nil
+            if saved == .up {
+                keyboardIntent = .up
+            }
+        }
     }
 
     /// What the pane being typed into is about, for the recognizer's
@@ -1653,19 +1847,30 @@ struct TerminalScreen: View {
                     // literal text, so a CR in there would be inserted as a
                     // newline instead of submitting.
                     active?.sendInput(Data([0x0D]))
+                    Haptics.success()
+                } else if commit.downgraded {
+                    // B676 safety guard downgraded Send -> Insert because the
+                    // finalized transcript differed from what was shown: give
+                    // explicit haptic + 2.5 s notice with one-tap Send ⏎.
+                    showVoiceDowngradeNotice()
+                } else {
+                    Haptics.success()
                 }
-                Haptics.success()
             }
             // Only this session's panel: Cancel while the engine finished and
             // the mic key straight after start a new session, which this
             // late return must not take off the screen with its mic still on.
-            if self.dictation === dictation { self.dictation = nil }
+            if self.dictation === dictation {
+                self.dictation = nil
+                restoreKeyboardAfterDictation()
+            }
         }
     }
 
     private func cancelDictation() {
         dictation?.cancel()
         dictation = nil
+        restoreKeyboardAfterDictation()
     }
 }
 
@@ -1697,10 +1902,76 @@ struct Sparkline: Shape {
 /// is not drawn stays the screen's: the session, the keyboard intent, the
 /// presentations, the lifecycle above.
 extension TerminalScreen {
-    /// mosh's counters while the page shows them (`{"op": "diagnostics"}`).
+    /// Unified connection health & mosh diagnostics card (`{"op": "diagnostics"}`).
     private var nshDiagnostics: TerminalNSHDiagnostics {
-        TerminalNSHDiagnostics(shown: showMoshDiagnostics && connection.dialsMosh,
-                               counters: metrics?.moshDiagnostics)
+        TerminalNSHDiagnostics(
+            shown: showMoshDiagnostics,
+            counters: connection.dialsMosh ? metrics?.moshDiagnostics : nil,
+            mosh: connection.dialsMosh,
+            state: connState,
+            pill: transportKind,
+            srtt: metrics?.srttMs.map { Int($0.rounded()) },
+            canSwitch: true,
+            canSetup: active != nil,
+            canReconnect: true)
+    }
+
+    private struct QuickSwitchHost {
+        let connection: ServerConnection
+        let label: String
+        let attentionPaneId: String?
+        let priority: Int
+    }
+
+    /// Whether any OTHER connected host currently has an agent waiting (`Needs you`).
+    private var hasOtherHostAttention: Bool {
+        hub.sessions.contains { id, session in
+            guard id != connection.id else { return false }
+            return Self.attentionPane(in: session) != nil
+        }
+    }
+
+    /// Other hosts sorted with `Needs you` pinned first, then live hosts, then saved hosts.
+    private var quickSwitchHosts: [QuickSwitchHost] {
+        connectionHolder.store.connections
+            .filter { $0.id != connection.id }
+            .map { host in
+                let session = hub.sessions[host.id]
+                let attnPane = session.flatMap(Self.attentionPane(in:))
+                let priority: Int
+                let label: String
+                if attnPane != nil {
+                    priority = 0
+                    label = "● \(host.displayName) · \(String(localized: "Needs you"))"
+                } else if session != nil {
+                    priority = 1
+                    label = "○ \(host.displayName)"
+                } else {
+                    priority = 2
+                    label = host.displayName
+                }
+                return QuickSwitchHost(
+                    connection: host,
+                    label: label,
+                    attentionPaneId: attnPane,
+                    priority: priority)
+            }
+            .sorted { a, b in
+                if a.priority != b.priority { return a.priority < b.priority }
+                return a.connection.displayName.localizedCaseInsensitiveCompare(b.connection.displayName) == .orderedAscending
+            }
+    }
+
+    private static func attentionPane(in session: SessionHub.ActiveSession) -> String? {
+        if let tmux = session.tmuxControl,
+           let entry = tmux.agentHooks.first(where: { $0.value.dot(herdr: false) == .attention }) {
+            return entry.key
+        }
+        if let herdr = session.herdrControl,
+           let entry = herdr.agentHooks.first(where: { $0.value.dot(herdr: true) == .attention }) {
+            return entry.key
+        }
+        return nil
     }
 
     private var nshPage: some View {
@@ -1716,7 +1987,7 @@ extension TerminalScreen {
             snapshots: (active?.tmuxControl as (any PaneSnapshotting)?) ?? active?.herdrControl,
             target: nshTarget,
             focus: focusPolicy,
-            geometryHeld: geometryHold,
+            geometryHeld: geometryHold || dictation != nil || imageAttachment != nil || active?.remotePreview?.showsHUD == true,
             appearance: TerminalNSHStage.Appearance(
                 theme: theme, fontSize: settings.fontSize, fontName: settings.fontName,
                 cursorShape: settings.cursorShape, cursorColorId: effectiveCursorColorId,
@@ -1834,6 +2105,10 @@ extension TerminalScreen {
         chrome.compact = compactChrome
         // The page's ground follows the grid's (B496).
         chrome.ground = nshModel.ground.map { String(format: "#%06X", $0) }
+        chrome.otherAttention = hasOtherHostAttention
+        chrome.healthCard = true
+        chrome.scrolledUp = nshModel.scrolledUp
+        chrome.voiceNotice = voiceNotice
         return chrome
     }
 
@@ -1928,16 +2203,27 @@ extension TerminalScreen {
     private var nshAnchors: some View {
         let anchors = nshModel.anchors
         let crumb = anchors.breadcrumb ?? CGRect(x: 0, y: 0, width: 1, height: 1)
+        let openOverview: () -> Void = {
+            _ = nshModel.post(["op": "overview", "open": true])
+        }
         Color.clear
             .frame(width: crumb.width, height: crumb.height)
             .adaptivePresentation(isPresented: $showWindowsSheet) {
-                if let c = active?.tmuxControl { MuxPickerNSHPage(controller: c, kind: .windows) } else if let h = active?.herdrControl { MuxPickerNSHPage(controller: h, kind: .windows) }
+                if let c = active?.tmuxControl {
+                    MuxPickerNSHPage(controller: c, kind: .windows, onOpenOverview: openOverview)
+                } else if let h = active?.herdrControl {
+                    MuxPickerNSHPage(controller: h, kind: .windows, onOpenOverview: openOverview)
+                }
             }
             .adaptivePresentation(isPresented: $showSessionsSheet) {
                 if let c = active?.tmuxControl { MuxPickerNSHPage(controller: c, kind: .sessions) } else if let h = active?.herdrControl { MuxPickerNSHPage(controller: h, kind: .sessions) }
             }
             .adaptivePresentation(isPresented: $showPaneSheet) {
-                if let c = active?.tmuxControl { MuxPickerNSHPage(controller: c, kind: .panes) } else if let h = active?.herdrControl { MuxPickerNSHPage(controller: h, kind: .panes) }
+                if let c = active?.tmuxControl {
+                    MuxPickerNSHPage(controller: c, kind: .panes, onOpenOverview: openOverview)
+                } else if let h = active?.herdrControl {
+                    MuxPickerNSHPage(controller: h, kind: .panes, onOpenOverview: openOverview)
+                }
             }
             .position(x: crumb.midX, y: crumb.midY)
             .allowsHitTesting(false)
@@ -1955,7 +2241,7 @@ extension TerminalScreen {
             // Confirmed on the page's own action sheet.
             switchProtocol()
         case .diagnostics:
-            if connection.dialsMosh { showMoshDiagnostics = true }
+            showMoshDiagnostics = true
         case .diagnosticsDismiss:
             showMoshDiagnostics = false
         case .repaint:
@@ -1968,7 +2254,16 @@ extension TerminalScreen {
             switch crumb {
             case .session: presentSheet { showSessionsSheet = true }
             case .window: presentSheet { showWindowsSheet = true }
-            case .pane: presentSheet { showPaneSheet = true }
+            case .pane:
+                // P0-2: tapping the pane crumb on iPhone jumps straight to the
+                // visual pane overview (`overview.rs`); iPad keeps its popover
+                // (with the toolbar grid button to open overview).
+                if UIDevice.current.userInterfaceIdiom != .pad,
+                   nshModel.post(["op": "overview", "open": true]) {
+                    Haptics.select()
+                } else {
+                    presentSheet { showPaneSheet = true }
+                }
             }
         case .window(let number):
             selectWindow(number: number)
@@ -2076,6 +2371,41 @@ extension TerminalScreen {
                 active?.remotePreview?.confirm()
             default: break
             }
+        case .reconnect:
+            Haptics.tap()
+            reconnect()
+        case .switchHost:
+            Haptics.select()
+            presentSheet { showHostSwitcher = true }
+        case .hostSetup:
+            presentSheet { showHostSetup = true }
+        case .scrollToBottom:
+            Haptics.select()
+            nshModel.stage.scrollToBottom()
+        case .find:
+            Haptics.select()
+            nshModel.stage.presentFind()
+        case .sendText(let text):
+            disarmStickyCtrlIfNeeded()
+            active?.sendInput(Data(text.utf8))
+            Haptics.tap(.light)
+        case .dictationEdit(let text):
+            dictation?.overrideTranscript(text)
+        case .dictationEngine(let id):
+            applyDictationEngineOption(id)
+        case .dictationFallbackApple:
+            startDictationWithAppleOnce()
+        case .dictationOpenModels:
+            cancelDictation()
+            presentSheet { showWhisperModels = true }
+        case .dictationResume:
+            resumeDictation()
+        case .voiceSendReturn:
+            active?.sendInput(Data([0x0D]))
+            Haptics.success()
+            clearVoiceNotice()
+        case .voiceNoticeDismiss:
+            clearVoiceNotice()
         }
     }
 }

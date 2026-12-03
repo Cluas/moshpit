@@ -22,14 +22,15 @@ use super::{
     model::{
         Attachment, AttachmentPhase, Dictation, DictationPhase, Preview, PreviewPhase, Thumbnail,
     },
-    symbol,
 };
 use crate::{
     face,
     ui::{
-        button::{Size, Variant, button},
+        button::{IconButtonSize, IconVariant, Size, Variant, button, icon_button},
         feedback::{self, SpinnerSize, spinner},
+        field::{FieldLayout, field, text_input},
         icon::{IconSize, Tone, icon},
+        menu::{MenuEntry, menu},
         motion::{Duration, ENTER, LEAVE, distance, scale},
         status::{BadgeVariant, badge},
         tokens::{SHADOW_LG, number, token},
@@ -40,15 +41,43 @@ use crate::{
 /// A thumbnail's side in the image panel.
 const THUMBNAIL: f32 = 56.0;
 
-/// The panels, stacked above the shortcut bar.
+/// The panels, floating over the bottom of the pane area above the shortcut
+/// bar so opening or growing a panel never resizes the terminal (P0-4).
 pub(crate) fn panels(ctx: Ctx) -> AnyElement {
     let level = ctx.level;
+    let editing = signal(false);
+    let draft = signal(None::<String>);
+    {
+        let dictation = ctx.dictation;
+        effect(move || {
+            let allow_edit = dictation.with(|d| {
+                d.as_ref().is_some_and(|d| {
+                    d.insertable
+                        && matches!(
+                            d.phase,
+                            DictationPhase::Paused | DictationPhase::Interrupted
+                        )
+                })
+            });
+            if !allow_edit {
+                if editing.get_untracked() {
+                    editing.set(false);
+                }
+                if draft.with_untracked(Option::is_some) {
+                    draft.set(None);
+                }
+            }
+        });
+    }
     view()
-        .w_full()
-        .flex_shrink_0()
+        .absolute()
+        .left(px(0.0))
+        .right(px(0.0))
+        .bottom(px(0.0))
+        .pointer_events(PointerEvents::BoxNone)
         .child(panel(ctx.dictation, "dictation-overlay", {
             let ctx = ctx.clone();
-            move |d: Dictation| dictation_body(&d, level, ctx.clone())
+            move |d: Dictation| dictation_body(&d, level, editing, draft, ctx.clone())
         }))
         .child(panel(ctx.attachment, "image-attachment-overlay", {
             let ctx = ctx.clone();
@@ -183,6 +212,7 @@ fn card(id: &'static str) -> View {
             color: color(token("shadow-lg")).into(),
             inset: false,
         }])
+        .pointer_events(PointerEvents::Auto)
         .test_id(id)
 }
 
@@ -252,18 +282,25 @@ fn quantity(content: String) -> Text {
 
 // --- Voice -----------------------------------------------------------------------
 
-/// The voice panel: what the engine is doing, which engine, what it heard
-/// (the settled words, then its live guess, quieter), and Insert / Send.
-fn dictation_body(d: &Dictation, level: Signal<f32>, ctx: Ctx) -> AnyElement {
+/// The voice panel: what the engine is doing, which engine (tappable to
+/// switch), what it heard (the settled words, then its live guess, quieter,
+/// or editable in place when paused), and Insert / Send.
+fn dictation_body(
+    d: &Dictation,
+    level: Signal<f32>,
+    editing: Signal<bool>,
+    draft: Signal<Option<String>>,
+    ctx: Ctx,
+) -> AnyElement {
     view()
         .gap(px(12.0))
-        .child(dictation_header(d, level))
-        .child(dictation_content(d))
-        .child(dictation_actions(d, ctx))
+        .child(dictation_header(d, level, ctx.clone()))
+        .child(dictation_content(d, editing, draft, ctx.clone()))
+        .child(dictation_actions(d, editing, ctx))
         .into_element()
 }
 
-fn dictation_header(d: &Dictation, level: Signal<f32>) -> AnyElement {
+fn dictation_header(d: &Dictation, level: Signal<f32>, ctx: Ctx) -> AnyElement {
     let (mark, word) = match &d.phase {
         DictationPhase::Starting => (
             spinner(SpinnerSize::Sm),
@@ -287,6 +324,10 @@ fn dictation_header(d: &Dictation, level: Signal<f32>) -> AnyElement {
             mark("mic.fill", Tone::Primary),
             status(t!("LISTENING"), "primary-text"),
         ),
+        DictationPhase::Paused => (
+            mark("checkmark.circle.fill", Tone::Primary),
+            status(t!("READY TO SEND"), "primary-text"),
+        ),
         DictationPhase::Finishing => (
             spinner(SpinnerSize::Sm),
             status(t!("FINISHING…"), "muted-foreground"),
@@ -305,13 +346,43 @@ fn dictation_header(d: &Dictation, level: Signal<f32>) -> AnyElement {
         row = row.child(level_meter(level));
     }
     if !d.engine.is_empty() && !matches!(d.phase, DictationPhase::Failed { .. }) {
-        row = row.child(
-            view()
-                .flex_shrink(1.0)
-                .min_w(px(0.0))
-                .test_id("dictation-engine-label")
-                .child(badge(d.engine.clone()).variant(BadgeVariant::Neutral)),
-        );
+        let mut badge_slot = view()
+            .relative()
+            .flex_row()
+            .items_center()
+            .gap(px(4.0))
+            .flex_shrink(1.0)
+            .min_w(px(0.0))
+            .test_id("dictation-engine-label")
+            .child(badge(d.engine.clone()).variant(BadgeVariant::Neutral));
+        if !d.engines.is_empty() {
+            let entries: Vec<MenuEntry> = d
+                .engines
+                .iter()
+                .map(|opt| {
+                    let entry = MenuEntry::new(opt.id.clone(), opt.title.clone());
+                    if opt.selected {
+                        entry.symbol("checkmark")
+                    } else {
+                        entry
+                    }
+                })
+                .collect();
+            let engine_label = d.engine.clone();
+            badge_slot = badge_slot
+                .child(
+                    icon("chevron.up.chevron.down")
+                        .size(IconSize::Sm)
+                        .tone(Tone::Muted),
+                )
+                .child(menu(
+                    entries,
+                    Some("dictation-engine-menu"),
+                    move || engine_label.clone(),
+                    move |id| ctx.ask(Intent::DictationEngine(id)),
+                ));
+        }
+        row = row.child(badge_slot);
     }
     row.into_element()
 }
@@ -343,11 +414,16 @@ fn level_meter(level: Signal<f32>) -> AnyElement {
         .into_element()
 }
 
-fn dictation_content(d: &Dictation) -> AnyElement {
+fn dictation_content(
+    d: &Dictation,
+    editing: Signal<bool>,
+    draft: Signal<Option<String>>,
+    ctx: Ctx,
+) -> AnyElement {
     if let DictationPhase::Failed { message, .. } = &d.phase {
         return paragraph(message.clone(), "foreground").into_element();
     }
-    if d.finalized.is_empty() && d.volatile.is_empty() {
+    if d.finalized.is_empty() && d.volatile.is_empty() && draft.with_untracked(Option::is_none) {
         let content = if d.phase == DictationPhase::Interrupted {
             t!("Another app took the microphone before anything was heard.")
         } else {
@@ -357,34 +433,100 @@ fn dictation_content(d: &Dictation) -> AnyElement {
         };
         return paragraph(content, "muted-foreground").into_element();
     }
-    // The settled words, then the engine's guess, quieter; hugging the text
-    // up to about six lines, then scrolling, pinned to the newest words.
-    // Side by side as they come: the guess carries the space the host's
-    // join puts before it, so this is what Insert types (B673) — a space
-    // added here showed "帮我把这个 PR" for an inserted "帮我把这个PR".
-    let spoken = words("", TextToken::Subhead, "foreground")
-        .child(text(d.finalized.clone()).text_color(move || token("foreground")))
-        .child(text(d.volatile.clone()).text_color(move || token("muted-foreground")));
-    scroll()
-        .max_h(px(132.0))
-        .scrollbar(false)
-        .test_id("dictation-transcript")
-        .child(spoken)
-        .into_element()
+    let finalized = d.finalized.clone();
+    let volatile = d.volatile.clone();
+    dynamic(move || {
+        let is_editing = editing.get();
+        let finalized = finalized.clone();
+        let volatile = volatile.clone();
+        let ctx = ctx.clone();
+        untracked(move || {
+            if is_editing {
+                let start = draft
+                    .get_untracked()
+                    .unwrap_or_else(|| format!("{finalized}{volatile}"));
+                return view()
+                    .w_full()
+                    .rounded(px(number("radius-sm")))
+                    .border_curve(BorderCurve::Continuous)
+                    .bg(move || token("muted"))
+                    .child(
+                        field(
+                            t!("Transcript"),
+                            text_input()
+                                .default_value(move || start.clone())
+                                .multiline(2, 5)
+                                .auto_focus()
+                                .on_change(move |text| {
+                                    draft.set(Some(text.clone()));
+                                    ctx.ask(Intent::DictationEdit(text));
+                                }),
+                        )
+                        .layout(FieldLayout::Stacked)
+                        .test_id("dictation-editor"),
+                    )
+                    .into_element();
+            }
+            // The settled words, then the engine's guess, quieter; hugging the text
+            // up to about six lines, then scrolling, pinned to the newest words.
+            // Side by side as they come: the guess carries the space the host's
+            // join puts before it, so this is what Insert types (B673) — a space
+            // added here showed "帮我把这个 PR" for an inserted "帮我把这个PR".
+            let spoken = if let Some(edited) = draft.get_untracked() {
+                words("", TextToken::Subhead, "foreground")
+                    .child(text(edited).text_color(move || token("foreground")))
+            } else {
+                words("", TextToken::Subhead, "foreground")
+                    .child(text(finalized).text_color(move || token("foreground")))
+                    .child(text(volatile).text_color(move || token("muted-foreground")))
+            };
+            scroll()
+                .max_h(px(132.0))
+                .scrollbar(false)
+                .test_id("dictation-transcript")
+                .child(spoken)
+                .into_element()
+        })
+    })
+    .into_element()
 }
 
-fn dictation_actions(d: &Dictation, ctx: Ctx) -> AnyElement {
+fn dictation_actions(d: &Dictation, editing: Signal<bool>, ctx: Ctx) -> AnyElement {
     let ask = |action: PanelAction| {
         let ctx = ctx.clone();
-        move || ctx.ask(Intent::Dictation(action))
+        move || {
+            editing.set(false);
+            ctx.ask(Intent::Dictation(action));
+        }
     };
     if let DictationPhase::Failed { settings, .. } = &d.phase {
-        let mut row = actions().child(view().flex_1()).child(
+        let mut row = actions().child(
             button(t!("Dismiss"))
                 .variant(Variant::Ghost)
                 .size(Size::Sm)
                 .on_press(ask(PanelAction::Cancel)),
         );
+        row = row.child(view().flex_1());
+        if d.no_model {
+            if d.can_fallback_apple {
+                row = row.child(
+                    button(t!("Use Apple"))
+                        .variant(Variant::Secondary)
+                        .size(Size::Sm)
+                        .test_id("dictation-fallback-apple")
+                        .on_press(ctx.asking(Intent::DictationFallbackApple)),
+                );
+            }
+            row = row.child(
+                button(t!("Download model"))
+                    .variant(Variant::Primary)
+                    .size(Size::Sm)
+                    .icon("arrow.down.circle")
+                    .test_id("dictation-open-models")
+                    .on_press(ctx.asking(Intent::DictationOpenModels)),
+            );
+            return row.into_element();
+        }
         if *settings {
             row = row.child(
                 button(t!("Open Settings"))
@@ -396,14 +538,59 @@ fn dictation_actions(d: &Dictation, ctx: Ctx) -> AnyElement {
         return row.into_element();
     }
     let idle = !d.insertable;
-    actions()
-        .child(
-            button(t!("Cancel"))
-                .variant(Variant::Ghost)
-                .size(Size::Sm)
-                .on_press(ask(PanelAction::Cancel)),
-        )
-        .child(view().flex_1())
+    let can_edit = d.insertable
+        && matches!(
+            d.phase,
+            DictationPhase::Paused | DictationPhase::Interrupted
+        );
+    let mut row = actions().child(
+        button(t!("Cancel"))
+            .variant(Variant::Ghost)
+            .size(Size::Sm)
+            .on_press(ask(PanelAction::Cancel)),
+    );
+    if d.phase == DictationPhase::Paused {
+        row = row.child(
+            icon_button("mic", t!("Resume recording"))
+                .variant(IconVariant::Ghost)
+                .size(IconButtonSize::Sm)
+                .tone(Tone::Primary)
+                .test_id("dictation-resume")
+                .on_press({
+                    let ctx = ctx.clone();
+                    move || {
+                        editing.set(false);
+                        ctx.ask(Intent::DictationResume);
+                    }
+                }),
+        );
+    }
+    if can_edit {
+        row = row.child(dynamic(move || {
+            let is_editing = editing.get();
+            untracked(move || {
+                icon_button(
+                    if is_editing { "checkmark" } else { "pencil" },
+                    if is_editing {
+                        t!("Done editing")
+                    } else {
+                        t!("Edit transcript")
+                    },
+                )
+                .variant(IconVariant::Ghost)
+                .size(IconButtonSize::Sm)
+                .tone(if is_editing {
+                    Tone::Primary
+                } else {
+                    Tone::Muted
+                })
+                .test_id("dictation-edit-toggle")
+                .on_press(move || editing.update(|v| *v = !*v))
+                .into_element()
+            })
+        }));
+    }
+    row.child(view().flex_1())
         .child(
             button(t!("Insert"))
                 .variant(Variant::Secondary)
@@ -634,25 +821,14 @@ fn preview_body(p: &Preview, ctx: Ctx) -> AnyElement {
     {
         top = top.child(quantity(size.clone()));
     }
-    let kind = p.symbol.clone();
     let file = view()
         .flex_row()
         .items_center()
         .gap(px(10.0))
         .child(
-            view()
-                .w(move || px(IconSize::Md.points_now()))
-                .items_center()
-                .flex_shrink_0()
-                .accessibility_elements_hidden(true)
-                .child(dynamic(move || {
-                    let tint = Rgba::from(color(token("muted-foreground")));
-                    let kind = kind.clone();
-                    let points = IconSize::Md.points_now();
-                    untracked(move || {
-                        symbol(&kind, points, IconSize::Md.weight(), tint).into_element()
-                    })
-                })),
+            icon(super::folder::symbol(&p.symbol))
+                .size(IconSize::Md)
+                .tone(Tone::Muted),
         )
         .child(
             words(p.name.clone(), TextToken::Subhead, "foreground")

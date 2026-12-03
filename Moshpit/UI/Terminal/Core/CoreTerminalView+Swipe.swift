@@ -9,8 +9,33 @@ import UIKit
 // instead.
 
 extension CoreTerminalView {
-    /// The strip along the leading edge the system's back gesture owns.
+    /// The strip along the leading edge yielded to UIKit's interactive pop
+    /// gesture when a back stack is actually present.
     static let backEdge: CGFloat = 20
+
+    /// Wires `require(toFail:)` against the enclosing navigation controller's
+    /// interactive pop gesture recognizer so edge-back swipes resolve cleanly
+    /// without a dead zone when there is no back stack.
+    func coordinateInteractivePop() {
+        guard let pan = gestures.pan, let pop = interactivePopGesture else { return }
+        pan.require(toFail: pop)
+    }
+
+    /// The enclosing navigation controller's interactive pop gesture when a
+    /// back stack exists (more than one view controller).
+    private var interactivePopGesture: UIGestureRecognizer? {
+        var responder: UIResponder? = next
+        while let current = responder {
+            if let nav = current as? UINavigationController {
+                guard nav.viewControllers.count > 1,
+                      let pop = nav.interactivePopGestureRecognizer,
+                      pop.isEnabled else { return nil }
+                return pop
+            }
+            responder = current.next
+        }
+        return nil
+    }
 
     /// One move of a sideways drag (`handlePan`'s `.changed` once the axis
     /// locked sideways).
@@ -18,13 +43,15 @@ extension CoreTerminalView {
         guard let delegate = surfaceDelegate, delegate.surfaceTracksSwipe, !gestures.swipeRefused else { return }
         let t = g.translation(in: self)
         if !gestures.swiping {
-            let ltr = effectiveUserInterfaceLayoutDirection == .leftToRight
-            let start = g.location(in: self).x - t.x
-            let fromEdge = ltr ? start < Self.backEdge : start > bounds.width - Self.backEdge
-            let towardTrailing = ltr ? t.x > 0 : t.x < 0
-            if fromEdge, towardTrailing {
-                gestures.swipeRefused = true
-                return
+            if interactivePopGesture != nil {
+                let ltr = effectiveUserInterfaceLayoutDirection == .leftToRight
+                let start = g.location(in: self).x - t.x
+                let fromEdge = ltr ? start < Self.backEdge : start > bounds.width - Self.backEdge
+                let towardTrailing = ltr ? t.x > 0 : t.x < 0
+                if fromEdge, towardTrailing {
+                    gestures.swipeRefused = true
+                    return
+                }
             }
             gestures.swiping = true
             delegate.surface(self, swipe: .began)

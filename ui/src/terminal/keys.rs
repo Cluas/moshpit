@@ -51,14 +51,21 @@ const FADE: f32 = 20.0;
 /// The keys' spacing, and the row's inset from the bar's leading edge.
 const GAP: f32 = 6.0;
 const INSET: f32 = 8.0;
-/// One arrow of the cluster: the default bar's third slot fits a 375 pt
-/// phone with four of them.
-const ARROW_WIDTH: f32 = 32.0;
+/// One arrow of the cluster: full 44 pt touch target width (P0-6).
+const ARROW_WIDTH: f32 = 44.0;
 
-/// The bar's height above the home indicator's inset: a key (36) and 8 pt
-/// over and under it, 38 in iPad landscape (`compact`, today's trim).
-pub(crate) fn height(compact: bool) -> f32 {
-    if compact { 38.0 } else { KEY_HEIGHT + 16.0 }
+/// The bar's height above the home indicator's inset: 52 pt at rest (a 36 pt
+/// key and 8 pt around it), 44 pt when the soft keyboard is up (preserving
+/// vertical terminal lines while keeping the 44 pt touch target), 38 pt in
+/// iPad landscape (`compact`).
+pub(crate) fn height(compact: bool, keyboard_up: bool) -> f32 {
+    if compact {
+        38.0
+    } else if keyboard_up {
+        touch_target()
+    } else {
+        KEY_HEIGHT + 16.0
+    }
 }
 
 /// The bar's fill: `chrome` over the terminal's background, opaque. The
@@ -124,7 +131,7 @@ pub(crate) fn shortcut_bar(ctx: Ctx) -> AnyElement {
         .test_id("terminal-shortcut-bar")
         .child(
             view()
-                .h(move || px(height(compact.get())))
+                .h(move || px(height(compact.get(), keyboard_height() > px(0.0))))
                 .flex_row()
                 .items_center()
                 .test_id("terminal-shortcut-keys")
@@ -360,8 +367,52 @@ fn key_chip(chip: &Chip, ctx: Ctx) -> AnyElement {
         .into_element()
 }
 
-/// Text, a sequence, paste, files: one send per tap.
+/// Text, a sequence, paste, files: one send per tap. The `/` symbol chip
+/// also offers a long-press menu of high-frequency shell symbols (`|`, `-`,
+/// `~`, `\`, `` ` ``).
 fn button_chip(chip: &Chip, ctx: Ctx) -> AnyElement {
+    if chip.kind == ChipKind::Text && chip.label == "/" {
+        let items = vec![
+            json!({"id": "|", "title": format!("|  {}", t!("Pipe"))}),
+            json!({"id": "-", "title": format!("-  {}", t!("Dash"))}),
+            json!({"id": "~", "title": format!("~  {}", t!("Tilde"))}),
+            json!({"id": "\\", "title": format!("\\  {}", t!("Backslash"))}),
+            json!({"id": "`", "title": format!("`  {}", t!("Backtick"))}),
+        ];
+        let id = chip.id.clone();
+        let tell = ctx.clone();
+        return view()
+            .relative()
+            .h(px(touch_target()))
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .test_id(&chip_test_id(chip))
+            .child(
+                view()
+                    .pointer_events(PointerEvents::None)
+                    .accessibility_elements_hidden(true)
+                    .child(key("/")),
+            )
+            .child(
+                native("moshpit/press-menu")
+                    .absolute()
+                    .inset_0()
+                    .prop("items", json!(items))
+                    .prop("identifier", json!("shortcut-slash"))
+                    .prop("label", json!("/"))
+                    .on_native_event(move |event: &NativeEvent| match &*event.name {
+                        "press" => tell.ask(Intent::Chip(id.clone())),
+                        "select" => {
+                            if let Some(sym) = event.data.as_str() {
+                                tell.ask(Intent::SendText(sym.to_owned()));
+                            }
+                        }
+                        _ => {}
+                    }),
+            )
+            .into_element();
+    }
     let cap = match chip.kind {
         ChipKind::Paste => symbol_key("doc.on.clipboard", t!("Paste")),
         ChipKind::Files => symbol_key("folder", t!("Browse files")),
@@ -448,7 +499,8 @@ fn image_chip(ctx: Ctx, bar: &Bar) -> AnyElement {
         }));
     }
     let tell = ctx.clone();
-    view()
+    let has_clipboard = bar.image.clipboard;
+    let mut chip = view()
         .relative()
         .h(px(touch_target()))
         .flex_shrink_0()
@@ -462,30 +514,47 @@ fn image_chip(ctx: Ctx, bar: &Bar) -> AnyElement {
                 .pointer_events(PointerEvents::None)
                 .accessibility_elements_hidden(true)
                 .child(symbol_key("photo", t!("Attach image"))),
-        )
-        .child(
-            native("moshpit/press-menu")
+        );
+    if has_clipboard {
+        chip = chip.child(
+            view()
                 .absolute()
-                .inset_0()
-                .prop("items", json!(items))
-                .prop("identifier", json!("attach-image"))
-                .prop("label", json!(t!("Attach image")))
-                .on_native_event(move |event: &NativeEvent| match &*event.name {
-                    "press" => tell.ask(Intent::Image),
-                    "select" => match event.data.as_str() {
-                        Some("paste") => tell.ask(Intent::ImagePaste),
-                        Some("camera") => tell.ask(Intent::ImageCamera),
-                        Some(id) => {
-                            if let Some(id) = id.strip_prefix("sent:") {
-                                tell.ask(Intent::ImageSent(id.to_owned()));
-                            }
+                .top(px(5.0))
+                .right(px(3.0))
+                .w(px(7.0))
+                .h(px(7.0))
+                .rounded_full()
+                .bg(move || token("primary"))
+                .border(px(1.5))
+                .border_color(bar_fill)
+                .pointer_events(PointerEvents::None)
+                .accessibility_elements_hidden(true)
+                .test_id("shortcut-image-clipboard-dot"),
+        );
+    }
+    chip.child(
+        native("moshpit/press-menu")
+            .absolute()
+            .inset_0()
+            .prop("items", json!(items))
+            .prop("identifier", json!("attach-image"))
+            .prop("label", json!(t!("Attach image")))
+            .on_native_event(move |event: &NativeEvent| match &*event.name {
+                "press" => tell.ask(Intent::Image),
+                "select" => match event.data.as_str() {
+                    Some("paste") => tell.ask(Intent::ImagePaste),
+                    Some("camera") => tell.ask(Intent::ImageCamera),
+                    Some(id) => {
+                        if let Some(id) = id.strip_prefix("sent:") {
+                            tell.ask(Intent::ImageSent(id.to_owned()));
                         }
-                        None => {}
-                    },
-                    _ => {}
-                }),
-        )
-        .into_element()
+                    }
+                    None => {}
+                },
+                _ => {}
+            }),
+    )
+    .into_element()
 }
 
 /// A keycap's look alone, under keys drawn here (the arrows, the

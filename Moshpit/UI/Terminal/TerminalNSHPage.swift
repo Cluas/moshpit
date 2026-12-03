@@ -123,6 +123,10 @@ final class TerminalNSHModel {
     /// The shown terminal's ground, when it isn't the theme's background
     /// (B496): the chrome sends it to the page.
     private(set) var ground: UInt32?
+    /// Whether the active terminal is scrolled up into scrollback history.
+    private(set) var scrolledUp = false
+    /// Provides engine/language menu entries for the voice panel badge.
+    @ObservationIgnored var dictationEngines: () -> [[String: Any]] = { [] }
 
     /// The swipe's one-time hint was shown on this device
     /// (``TerminalNSHSwitcher/hintSeenKey``).
@@ -130,6 +134,7 @@ final class TerminalNSHModel {
 
     init() {
         stage.onGround = { [weak self] ground in self?.ground = ground }
+        stage.onScrollbackChanged = { [weak self] scrolled in self?.scrolledUp = scrolled }
         stage.onSwiping = { [weak self] active in self?.surface?.post(["op": "swipe", "active": active]) }
         stage.onShowAll = { [weak self] in self?.surface?.post(["op": "overview", "open": true]) }
         stage.peekRows = { [weak self] pane in self?.swipeRows[pane] }
@@ -267,12 +272,20 @@ final class TerminalNSHModel {
     private func observeDictation(_ id: Int) {
         guard chains["dictation"] == id else { return }
         guard let controller = dictation else { return show("dictation", nil) }
+        let engines = dictationEngines()
         let panel = withObservationTracking {
-            TerminalNSHPanel.dictation(controller)
+            TerminalNSHPanel.dictation(controller, engines: engines)
         } onChange: { [weak self] in
             DispatchQueue.main.async { self?.observeDictation(id) }
         }
         show("dictation", panel)
+    }
+
+    /// Re-posts the dictation panel (e.g. after switching engine/language in
+    /// settings) without tearing down the observation chain.
+    func refreshDictation() {
+        guard let id = chains["dictation"] else { return }
+        observeDictation(id)
     }
 
     private func observeLevel(_ id: Int) {
@@ -522,6 +535,12 @@ enum TerminalNSHIntent: Equatable {
     case dictation(Panel)
     case attachment(Panel)
     case preview(Panel)
+    case reconnect, switchHost, hostSetup, scrollToBottom, find
+    case sendText(String)
+    case dictationEdit(String)
+    case dictationEngine(String)
+    case dictationFallbackApple, dictationOpenModels, dictationResume
+    case voiceSendReturn, voiceNoticeDismiss
 
     init?(_ message: [String: Any]) {
         guard let ev = message["ev"] as? String else { return nil }
@@ -585,6 +604,25 @@ enum TerminalNSHIntent: Equatable {
         case "rename-window":
             guard let id = message["id"] as? String, let name = message["name"] as? String else { return nil }
             self = .renameWindow(id, name)
+        case "reconnect": self = .reconnect
+        case "switch-host": self = .switchHost
+        case "host-setup": self = .hostSetup
+        case "scroll-to-bottom": self = .scrollToBottom
+        case "find": self = .find
+        case "send-text":
+            guard let text = message["text"] as? String else { return nil }
+            self = .sendText(text)
+        case "dictation-edit":
+            guard let text = message["text"] as? String else { return nil }
+            self = .dictationEdit(text)
+        case "dictation-engine":
+            guard let id = message["id"] as? String else { return nil }
+            self = .dictationEngine(id)
+        case "dictation-fallback-apple": self = .dictationFallbackApple
+        case "dictation-open-models": self = .dictationOpenModels
+        case "dictation-resume": self = .dictationResume
+        case "voice-send-return": self = .voiceSendReturn
+        case "voice-notice-dismiss": self = .voiceNoticeDismiss
         default: return nil
         }
     }
@@ -622,15 +660,29 @@ struct TerminalNSHSwitcher: Equatable {
 
 // MARK: - mosh's counters
 
-/// mosh's live counters while the page shows them, hung from the pill
-/// (`ui/src/terminal/model.rs`'s `Diagnostics`): `{"op": "diagnostics", …}`.
+/// Connection health & mosh live counters while the page shows them, hung
+/// from the pill (`ui/src/terminal/model.rs`'s `Diagnostics`).
 struct TerminalNSHDiagnostics: Equatable {
     var shown = false
     var counters: MoshDiagnostics?
+    var mosh = true
+    var state: TransportConnState = .live
+    var pill: TransportPillKind = .ssh
+    var srtt: Int? = nil
+    var canSwitch = false
+    var canSetup = false
+    var canReconnect = false
 
     var message: [String: Any] {
         var message: [String: Any] = ["op": "diagnostics", "shown": shown]
         guard shown else { return message }
+        message["mosh"] = mosh
+        message["state"] = TerminalNSHChrome.state(state)
+        message["pill"] = TerminalNSHChrome.pill(pill)
+        if let srtt { message["srtt"] = srtt }
+        message["canSwitch"] = canSwitch
+        message["canSetup"] = canSetup
+        message["canReconnect"] = canReconnect
         if let d = counters {
             message["counters"] = [
                 "datagrams": d.datagramsReceived,
@@ -695,6 +747,14 @@ struct TerminalNSHChrome: Equatable {
     /// theme's background, `#RRGGBB` (B496): the page's ground and bar
     /// strip take it, as the margins do (B495).
     var ground: String?
+    /// Another host has an agent waiting (`Needs you`).
+    var otherAttention = false
+    /// Tapping the transport pill opens the unified connection health card.
+    var healthCard = false
+    /// The terminal is scrolled up into scrollback history.
+    var scrolledUp = false
+    /// Transient voice safety notice (B676 Send -> Insert downgrade).
+    var voiceNotice: String?
 
     struct Crumbs: Equatable {
         var plan: BreadcrumbPlan
@@ -763,8 +823,12 @@ struct TerminalNSHChrome: Equatable {
             "content": content.rawValue,
             "compact": compact,
             "still": still,
+            "otherAttention": otherAttention,
+            "healthCard": healthCard,
+            "scrolledUp": scrolledUp,
         ]
         if let ground { message["ground"] = ground }
+        if let voiceNotice { message["voiceNotice"] = voiceNotice }
         if let crumbs { message["crumbs"] = Self.json(crumbs) }
         if let empty {
             let words = empty.mux.words

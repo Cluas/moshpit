@@ -15,8 +15,20 @@ use std::time::Duration;
 
 use nsh_core::prelude::*;
 
-use super::{Ctx, Intent, model::Counters, styled};
-use crate::{face::Design, ui::tokens::token};
+use super::{
+    Ctx, Intent,
+    model::{Counters, Diagnostics, LinkState, PillKind},
+};
+use crate::{
+    face::Design,
+    ui::{
+        button::{Size, Variant, button},
+        icon::{IconSize, Tone, icon},
+        status::{Status, status_dot},
+        tokens::token,
+        typography::TextToken,
+    },
+};
 
 /// UIKit's popover: its corner radius, its arrow's height and base, the
 /// room it keeps from the screen's edges, and its fade.
@@ -99,16 +111,17 @@ fn shown_popover(ctx: Ctx, shown: Memo<bool>, opacity: AnimatedValue) -> AnyElem
             )
         })
     };
-    let counters = {
+    let diag = {
         let ctx = ctx.clone();
-        computed(move || ctx.diagnostics.with(|d| d.counters.clone()))
+        computed(move || ctx.diagnostics.get())
     };
+    let details_open = signal(false);
     let content = {
         let ctx = ctx.clone();
         dynamic(move || {
-            let counters = counters.get();
+            let diag = diag.get();
             let ctx = ctx.clone();
-            untracked(move || body(counters, ctx))
+            untracked(move || body(diag, details_open, ctx))
         })
     };
     view()
@@ -194,18 +207,226 @@ fn mono(content: String, weight: FontWeight, color: &'static str) -> Text {
     super::line(content, Design::Monospaced, 12.0, weight).text_color(move || token(color))
 }
 
-/// The counters and the Repaint button.
-fn body(counters: Option<Counters>, ctx: Ctx) -> AnyElement {
-    let mut rows = view().gap(px(6.0)).p(px(14.0)).child(
-        super::line(
-            t!("MOSH DIAGNOSTICS"),
-            Design::Monospaced,
-            10.0,
-            FontWeight::BOLD,
+/// Plain-language health summary for the connection card.
+fn health_summary(diag: &Diagnostics) -> (Status, String, Option<String>) {
+    let proto = if diag.mosh { "Mosh" } else { "SSH" };
+    match diag.state {
+        LinkState::Live if diag.pill == PillKind::MoshRoaming => (
+            Status::Attention,
+            t!("Network changed"),
+            Some(match diag.srtt {
+                Some(ms) => t!(
+                    "Mosh is roaming to a new path · %lld ms",
+                    arg1 = ms.to_string()
+                ),
+                None => t!("Mosh is roaming to a new network path."),
+            }),
+        ),
+        LinkState::Live => (
+            Status::Live,
+            match diag.srtt {
+                Some(ms) => t!(
+                    "Connected via %@ · %lld ms",
+                    arg1 = proto,
+                    arg2 = ms.to_string()
+                ),
+                None => t!("Connected via %@", arg1 = proto),
+            },
+            None,
+        ),
+        LinkState::Connecting => (
+            Status::Connecting,
+            t!("Connecting via %@…", arg1 = proto),
+            None,
+        ),
+        LinkState::Reconnecting => (
+            Status::Connecting,
+            t!("Reconnecting…"),
+            Some(t!("Keeping your last screen while the link recovers.")),
+        ),
+        LinkState::Offline => (
+            Status::Offline,
+            t!("Connection offline"),
+            Some(t!("Reconnect manually or switch transport below.")),
+        ),
+    }
+}
+
+/// The unified connection health & actions card, with raw mosh counters
+/// folded under a disclosure toggle in health-card mode (and expanded by
+/// default in legacy counters-only diagnostics mode).
+fn body(diag: Diagnostics, details_open: Signal<bool>, ctx: Ctx) -> AnyElement {
+    let health_mode = diag.can_reconnect || diag.can_switch || diag.can_setup;
+    let mut column = view().min_w(px(248.0)).max_w(px(320.0));
+
+    if health_mode {
+        let (status, headline, detail) = health_summary(&diag);
+        let mut header = view()
+            .gap(px(4.0))
+            .px(px(14.0))
+            .pt(px(14.0))
+            .pb(px(10.0))
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(status_dot(status))
+                    .child(
+                        TextToken::Subhead
+                            .apply(text(headline))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(move || token("foreground"))
+                            .flex_shrink(1.0),
+                    ),
+            );
+        if let Some(detail) = detail {
+            header = header.child(
+                TextToken::Caption
+                    .apply(text(detail))
+                    .text_color(move || token("muted-foreground")),
+            );
+        }
+        column = column.child(header);
+
+        let mut actions = view().gap(px(8.0)).px(px(14.0)).pb(px(12.0));
+        if diag.can_reconnect {
+            let ctx = ctx.clone();
+            actions = actions.child(
+                button(t!("Reconnect now"))
+                    .variant(if diag.state == LinkState::Offline {
+                        Variant::Primary
+                    } else {
+                        Variant::Secondary
+                    })
+                    .size(Size::Md)
+                    .icon("arrow.clockwise")
+                    .test_id("health-reconnect")
+                    .on_press(move || {
+                        ctx.ask(Intent::DiagnosticsDismiss);
+                        ctx.ask(Intent::Reconnect);
+                    }),
+            );
+        }
+        if diag.can_switch {
+            let ctx = ctx.clone();
+            let switch_label = if diag.mosh {
+                t!("Switch to SSH")
+            } else {
+                t!("Switch to Mosh")
+            };
+            actions = actions.child(
+                button(switch_label)
+                    .variant(Variant::Secondary)
+                    .size(Size::Md)
+                    .icon("arrow.left.arrow.right")
+                    .test_id("health-switch-transport")
+                    .on_press(move || {
+                        ctx.ask(Intent::DiagnosticsDismiss);
+                        super::bar::confirm_switch(&ctx);
+                    }),
+            );
+        }
+        if diag.mosh {
+            actions = actions.child(repaint_button(ctx.clone()));
+        }
+        if diag.can_setup {
+            let ctx = ctx.clone();
+            actions = actions.child(
+                button(t!("Host setup"))
+                    .variant(Variant::Ghost)
+                    .size(Size::Md)
+                    .icon("wrench.and.screwdriver")
+                    .test_id("health-host-setup")
+                    .on_press(move || {
+                        ctx.ask(Intent::DiagnosticsDismiss);
+                        ctx.ask(Intent::HostSetup);
+                    }),
+            );
+        }
+        column = column.child(actions);
+
+        if diag.mosh {
+            let counters = diag.counters.clone();
+            column = column
+                .child(
+                    view()
+                        .h(px(0.5))
+                        .w_full()
+                        .bg(move || token("border"))
+                        .accessibility_elements_hidden(true),
+                )
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .min_h(px(44.0))
+                        .px(px(14.0))
+                        .role(AccessibilityRole::Button)
+                        .test_id("mosh-diagnostics-toggle")
+                        .active(|s| s.opacity(0.6))
+                        .on_press(move || details_open.update(|v| *v = !*v))
+                        .child(
+                            super::line(
+                                t!("MOSH DIAGNOSTICS"),
+                                Design::Monospaced,
+                                10.0,
+                                FontWeight::BOLD,
+                            )
+                            .letter_spacing(px(0.6))
+                            .text_color(move || token("muted-foreground")),
+                        )
+                        .child(view().flex_1())
+                        .child(dynamic(move || {
+                            let open = details_open.get();
+                            untracked(move || {
+                                icon(if open { "chevron.up" } else { "chevron.down" })
+                                    .size(IconSize::Sm)
+                                    .tone(Tone::Muted)
+                                    .into_element()
+                            })
+                        })),
+                )
+                .child(when(
+                    move || details_open.get(),
+                    move || counters_rows(counters.clone(), false),
+                ));
+        }
+        return column.into_element();
+    }
+
+    column
+        .child(counters_rows(diag.counters, true))
+        .child(
+            view()
+                .px(px(14.0))
+                .pt(px(4.0))
+                .pb(px(12.0))
+                .child(repaint_button(ctx)),
         )
-        .letter_spacing(px(0.6))
-        .text_color(move || token("muted-foreground")),
-    );
+        .into_element()
+}
+
+/// The raw mosh counters list; `with_header` includes the top "MOSH DIAGNOSTICS"
+/// title used by legacy counter popovers.
+fn counters_rows(counters: Option<Counters>, with_header: bool) -> AnyElement {
+    let mut rows = view()
+        .gap(px(6.0))
+        .px(px(14.0))
+        .pt(px(if with_header { 14.0 } else { 0.0 }))
+        .pb(px(14.0));
+    if with_header {
+        rows = rows.child(
+            super::line(
+                t!("MOSH DIAGNOSTICS"),
+                Design::Monospaced,
+                10.0,
+                FontWeight::BOLD,
+            )
+            .letter_spacing(px(0.6))
+            .text_color(move || token("muted-foreground")),
+        );
+    }
     match counters {
         Some(c) => {
             for (label, value) in [
@@ -241,37 +462,16 @@ fn body(counters: Option<Counters>, ctx: Ctx) -> AnyElement {
             ));
         }
     }
-    view().child(rows).child(repaint(ctx)).into_element()
+    rows.into_element()
 }
 
-/// Repaint screen: the server rediffs from blank (a complete redraw).
-fn repaint(ctx: Ctx) -> AnyElement {
-    // `.safeAreaInset(edge: .bottom)`'s spacing above it: the system's 8.
-    view()
-        .px(px(14.0))
-        .pt(px(8.0))
-        .pb(px(12.0))
-        .child(
-            view()
-                .w_full()
-                .items_center()
-                .py(px(8.0))
-                .rounded(px(8.0))
-                .border_curve(BorderCurve::Continuous)
-                .bg(move || token("primary-soft"))
-                .role(AccessibilityRole::Button)
-                .test_id("mosh-diagnostics-repaint")
-                .active(|s| s.opacity(0.6))
-                .on_press(ctx.asking(Intent::Repaint))
-                .child(
-                    styled(
-                        text(t!("Repaint screen")),
-                        Design::Monospaced,
-                        12.0,
-                        FontWeight::BOLD,
-                    )
-                    .text_color(move || token("primary-text")),
-                ),
-        )
+/// Repaint screen: the server rediffs from blank (a complete redraw), at 44 pt.
+fn repaint_button(ctx: Ctx) -> AnyElement {
+    button(t!("Repaint screen"))
+        .variant(Variant::Secondary)
+        .size(Size::Md)
+        .icon("sparkles")
+        .test_id("mosh-diagnostics-repaint")
+        .on_press(ctx.asking(Intent::Repaint))
         .into_element()
 }

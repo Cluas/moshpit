@@ -164,6 +164,9 @@ final class TerminalNSHStage {
     var onGround: ((UInt32?) -> Void)?
     /// The last colour said through ``onGround``.
     private var saidGround: UInt32??
+    /// Fires when the shown terminal enters or leaves scrollback history.
+    var onScrollbackChanged: ((Bool) -> Void)?
+    private var saidScrolledUp: Bool?
 
     /// Says the shown terminal's ground if it changed (B496).
     private func sayGround() {
@@ -171,6 +174,26 @@ final class TerminalNSHStage {
         guard saidGround != .some(ground) else { return }
         saidGround = .some(ground)
         onGround?(ground)
+    }
+
+    private func sayScrollback() {
+        let scrolled = hosted.flatMap { $0.owns ? $0.surface.isReadingScrollback : false } ?? false
+        guard saidScrolledUp != scrolled else { return }
+        saidScrolledUp = scrolled
+        onScrollbackChanged?(scrolled)
+    }
+
+    /// Scrolls the active terminal back to the live bottom.
+    func scrollToBottom() {
+        guard let hosted, hosted.owns else { return }
+        hosted.surface.scrollToBottom()
+        sayScrollback()
+    }
+
+    /// Opens the system find bar on the active terminal.
+    func presentFind() {
+        guard let hosted, hosted.owns else { return }
+        hosted.surface.presentFind()
     }
 
     /// How long transitions run: a pane switch (the controller's
@@ -582,6 +605,7 @@ final class TerminalNSHStage {
             }
             hosted = nil
             sayGround()
+            sayScrollback()
             return
         }
         if let hosted, hosted.key == target.key, hosted.owns, current(target) === hosted.terminal {
@@ -599,6 +623,7 @@ final class TerminalNSHStage {
         let old = hosted
         hosted = next
         sayGround()
+        sayScrollback()
         guard let old else {
             applyFocus()
             return
@@ -703,6 +728,10 @@ final class TerminalNSHStage {
         coordinator?.onGround = { [weak self, weak hosted] in
             guard let self, let hosted, self.hosted === hosted else { return }
             self.sayGround()
+        }
+        surface.onScrollbackChanged = { [weak self, weak hosted] _ in
+            guard let self, let hosted, self.hosted === hosted else { return }
+            self.sayScrollback()
         }
         hosted.container.host(surface)
         coordinator?.hostContainer = hosted.container

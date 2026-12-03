@@ -156,11 +156,17 @@ fn anchored(view: View, ctx: Ctx, name: &'static str, target: ElementRef) -> Vie
 
 /// Back, or the iPad's sidebar toggle: a circle of the capsules' height
 /// ([`PIECE`]) on their surface, its symbol their words' size, its target
-/// the system's 44 pt (the button's own slop).
+/// the system's 44 pt (the button's own slop). When another host has an
+/// agent waiting (`other_attention`), an amber badge lights on the back
+/// button and a long press opens the cross-host quick switcher.
 fn leading_button(ctx: Ctx) -> AnyElement {
     let sidebar = {
         let ctx = ctx.clone();
         computed(move || ctx.chrome.with(|c| c.sidebar))
+    };
+    let attention = {
+        let ctx = ctx.clone();
+        computed(move || ctx.chrome.with(|c| !c.sidebar && c.other_attention))
     };
     dynamic(move || {
         let sidebar = sidebar.get();
@@ -176,12 +182,36 @@ fn leading_button(ctx: Ctx) -> AnyElement {
             } else {
                 ("chevron.left", t!("Back"), "terminal-back", Intent::Back)
             };
-            icon_button(symbol, label)
+            let btn = icon_button(symbol, label)
                 .variant(IconVariant::Capsule)
                 .size(IconButtonSize::Chrome)
                 .test_id(id)
-                .on_press(ctx.asking(intent))
-                .into_element()
+                .on_press(ctx.asking(intent));
+            let mut slot = view().relative().flex_shrink_0().child(btn);
+            if !sidebar {
+                slot = slot
+                    .on_long_press(ctx.asking(Intent::SwitchHost))
+                    .child(when(
+                        move || attention.get(),
+                        move || {
+                            view()
+                                .absolute()
+                                .top(px(1.0))
+                                .right(px(1.0))
+                                .w(px(8.0))
+                                .h(px(8.0))
+                                .rounded_full()
+                                .bg(move || token("warning"))
+                                .border(px(1.5))
+                                .border_color(move || token("chrome"))
+                                .pointer_events(PointerEvents::None)
+                                .accessibility_elements_hidden(true)
+                                .test_id("terminal-back-attention")
+                                .into_element()
+                        },
+                    ));
+            }
+            slot.into_element()
         })
     })
     .into_element()
@@ -208,13 +238,15 @@ fn pill_status(kind: PillKind, state: LinkState) -> Status {
 }
 
 /// How long a dropped state must stand before the capsule's word says so:
-/// a reconnect that lasts under a second never shoves the bar.
-const LABEL_DEBOUNCE: Duration = Duration::from_millis(800);
+/// 500 ms lets transient handshakes stay calm while giving 0.5 s status
+/// clarity on real stalls or drops.
+const LABEL_DEBOUNCE: Duration = Duration::from_millis(500);
 
 /// The transport capsule (`TransportPill`, StatusCapsule): the dot follows
-/// the link at once; the word changes only for `offline`, and only once it
-/// has stood for a beat. A press asks to switch SSH ⇄ mosh; held, mosh's
-/// live counters.
+/// the link at once; the word and surface tint distinguish live, roaming /
+/// reconnecting, and offline within 500 ms. A press opens the unified
+/// connection health card when enabled (or asks to switch SSH ⇄ mosh);
+/// held, opens diagnostics.
 fn pill(ctx: Ctx) -> AnyElement {
     let kind = {
         let ctx = ctx.clone();
@@ -241,11 +273,16 @@ fn pill(ctx: Ctx) -> AnyElement {
     });
     let word = computed(move || match shown.get() {
         LinkState::Offline => t!("offline"),
+        LinkState::Reconnecting => t!("reconnecting"),
         _ => pill_word(kind.get()).to_owned(),
     });
     let mosh = {
         let ctx = ctx.clone();
         computed(move || ctx.chrome.with(|c| c.mosh))
+    };
+    let health_card = {
+        let ctx = ctx.clone();
+        computed(move || ctx.chrome.with(|c| c.health_card))
     };
     let dot = dynamic(move || {
         let status = pill_status(kind.get(), state.get());
@@ -261,6 +298,18 @@ fn pill(ctx: Ctx) -> AnyElement {
         })
     });
     capsule(view())
+        .bg(move || match (state.get(), kind.get()) {
+            (LinkState::Offline, _) => token("destructive-soft"),
+            (LinkState::Reconnecting | LinkState::Connecting, _)
+            | (LinkState::Live, PillKind::MoshRoaming) => token("warning-soft"),
+            (LinkState::Live, _) => token("chrome"),
+        })
+        .border_color(move || match (state.get(), kind.get()) {
+            (LinkState::Offline, _) => token("destructive-text"),
+            (LinkState::Reconnecting | LinkState::Connecting, _)
+            | (LinkState::Live, PillKind::MoshRoaming) => token("warning-text"),
+            (LinkState::Live, _) => token("border-strong"),
+        })
         .flex_shrink_0()
         .hit_slop(EdgeInsets {
             top: Points((TARGET - PIECE) / 2.0),
@@ -277,12 +326,18 @@ fn pill(ctx: Ctx) -> AnyElement {
         .active(|s| s.opacity(CAPSULE_PRESSED))
         .on_press({
             let ctx = ctx.clone();
-            move || confirm_switch(&ctx)
+            move || {
+                if health_card.get_untracked() {
+                    ctx.ask(Intent::Diagnostics);
+                } else {
+                    confirm_switch(&ctx);
+                }
+            }
         })
         .on_long_press({
             let ctx = ctx.clone();
             move || {
-                if mosh.get_untracked() {
+                if mosh.get_untracked() || health_card.get_untracked() {
                     ctx.ask(Intent::Diagnostics)
                 }
             }
@@ -295,7 +350,12 @@ fn pill(ctx: Ctx) -> AnyElement {
                 13.0,
                 FontWeight::NORMAL,
             )
-            .text_color(move || token("foreground"))
+            .text_color(move || match (state.get(), kind.get()) {
+                (LinkState::Offline, _) => token("destructive-text"),
+                (LinkState::Reconnecting | LinkState::Connecting, _)
+                | (LinkState::Live, PillKind::MoshRoaming) => token("warning-text"),
+                (LinkState::Live, _) => token("foreground"),
+            })
             .flex_shrink_0(),
         )
         .into_element()
