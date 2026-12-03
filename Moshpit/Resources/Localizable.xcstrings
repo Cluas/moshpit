@@ -42,7 +42,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "“%@” 有未提交的改动"
+            "value": "「%@」 有未提交的改动"
           }
         },
         "zh-Hant": {
@@ -1498,7 +1498,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "%1$@ · 键入 \"%2$@\""
+            "value": "%@ · 输入「%@」"
           }
         },
         "zh-Hant": {
@@ -3878,7 +3878,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "智能体的提问要等 30 秒还没人答，手机才会收到通知。在电脑前顺手答掉，手机就不会响。所有等你的智能体合成一张摘要卡，只有第一条会响铃。完成通知会带上它刚做完的那条提示词，跑满三分钟的才有提示音。闲着的智能体不发通知。"
+            "value": "• 提问等待 30 秒无人应答才推给手机，在电脑前答掉则不打扰。\n• 多个等你的智能体合并为一张摘要卡，仅首条响铃。\n• 任务完成会附上提示词，耗时满 3 分钟才响铃；闲置状态保持静音。"
           }
         },
         "zh-Hant": {
@@ -5386,7 +5386,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "智能体自报状态"
+            "value": "智能体主动上报状态"
           }
         },
         "zh-Hant": {
@@ -6374,7 +6374,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "应用图标"
+            "value": "App 图标"
           }
         },
         "zh-Hant": {
@@ -6478,7 +6478,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "追加 Return"
+            "value": "自动回车"
           }
         },
         "zh-Hant": {
@@ -7518,7 +7518,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "可以加的"
+            "value": "可用快捷键"
           }
         },
         "zh-Hant": {
@@ -7629,6 +7629,58 @@
           "stringUnit": {
             "state": "translated",
             "value": "六角恐龍"
+          }
+        }
+      }
+    },
+    "BEHAVIOR": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "VERHALTEN"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "COMPORTAMIENTO"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "COMPORTEMENT"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "動作"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "동작"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "COMPORTAMENTO"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "行为"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "行為"
           }
         }
       }
@@ -8201,6 +8253,58 @@
           "stringUnit": {
             "state": "translated",
             "value": "中英混著說最準，還會留意螢幕上的檔名和分支名稱。"
+          }
+        }
+      }
+    },
+    "Biometric authentication failed": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Biometrische Authentifizierung fehlgeschlagen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Error de autenticación biométrica"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Échec de l’authentification biométrique"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "生体認証に失敗しました"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "생체 인증에 실패했습니다"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Falha na autenticação biométrica"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "生物识别验证失败"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "生物辨識驗證失敗"
           }
         }
       }
@@ -9089,6 +9193,58 @@
         }
       }
     },
+    "Browse presets": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vorlagen durchsuchen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Explorar preajustes"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Parcourir les préréglages"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プリセットから選ぶ"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "프리셋 둘러보기"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Explorar predefinições"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从预设中挑选"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "從預設中挑選"
+          }
+        }
+      }
+    },
     "Build": {
       "localizations": {
         "de": {
@@ -9702,7 +9858,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "不能以 “.lock” 结尾"
+            "value": "不能以 「.lock」 结尾"
           }
         },
         "zh-Hant": {
@@ -9858,7 +10014,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "不能以 “-” 或 “/” 开头，也不能以 “/” 结尾"
+            "value": "不能以 「-」 或 「/」 开头，也不能以 「/」 结尾"
           }
         },
         "zh-Hant": {
@@ -10905,6 +11061,58 @@
           "stringUnit": {
             "state": "translated",
             "value": "指令"
+          }
+        }
+      }
+    },
+    "Command copied": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Befehl kopiert"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comando copiado"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Commande copiée"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "コマンドをコピーしました"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "명령어가 복사됨"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Comando copiado"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已复制命令"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已拷貝指令"
           }
         }
       }
@@ -12431,6 +12639,58 @@
         }
       }
     },
+    "Copy message": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nachricht kopieren"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copiar mensaje"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copier le message"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本文をコピー"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "메시지 복사"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copiar mensagem"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制反馈内容"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拷貝意見內容"
+          }
+        }
+      }
+    },
     "Could not save": {
       "localizations": {
         "de": {
@@ -12479,6 +12739,58 @@
           "stringUnit": {
             "state": "translated",
             "value": "無法儲存"
+          }
+        }
+      }
+    },
+    "Couldn't access the selected file.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auf die ausgewählte Datei konnte nicht zugegriffen werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo acceder al archivo seleccionado."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossible d’accéder au fichier sélectionné."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択したファイルにアクセスできませんでした。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "선택한 파일에 접근할 수 없습니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível acessar o arquivo selecionado."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法读取选中的文件。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法讀取選取的檔案。"
           }
         }
       }
@@ -14511,6 +14823,58 @@
         }
       }
     },
+    "Custom escape sequence": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eigene Escape-Sequenz"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Secuencia de escape personalizada"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Séquence d’échappement personnalisée"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "カスタムエスケープシーケンス"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "사용자 지정 이스케이프 시퀀스"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sequência de escape personalizada"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自定义转义序列"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自訂逸出序列"
+          }
+        }
+      }
+    },
     "Cyan": {
       "localizations": {
         "de": {
@@ -14767,6 +15131,58 @@
           "stringUnit": {
             "state": "translated",
             "value": "深色"
+          }
+        }
+      }
+    },
+    "Dash": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bindestrich"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guion"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tiret"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ハイフン"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "하이픈"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hífen"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "连字符"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "連字號"
           }
         }
       }
@@ -16799,6 +17215,58 @@
         }
       }
     },
+    "ECDSA keys can be imported, not generated here.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ECDSA-Schlüssel können importiert, aber hier nicht erzeugt werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Las claves ECDSA se pueden importar, pero no generar aquí."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les clés ECDSA peuvent être importées, mais pas générées ici."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ECDSA 鍵はインポートのみ対応しており、ここでは生成できません。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ECDSA 키는 가져오기만 가능하며 여기서는 생성할 수 없습니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chaves ECDSA podem ser importadas, mas não geradas aqui."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ECDSA 密钥仅支持导入，不支持在这里生成。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ECDSA 金鑰僅支援匯入，不支援在此產生。"
+          }
+        }
+      }
+    },
     "ED25519 recommended: 32-byte keys, fast signatures, no practical break to date.": {
       "localizations": {
         "de": {
@@ -16840,7 +17308,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "推荐 ED25519：32 字节密钥，签名快，目前未被实战攻破。"
+            "value": "推荐 ED25519：密钥短、签名快且安全。"
           }
         },
         "zh-Hant": {
@@ -17048,7 +17516,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "编辑跳板主机"
+            "value": "编辑跳板机"
           }
         },
         "zh-Hant": {
@@ -17204,7 +17672,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "编辑跳板主机…"
+            "value": "编辑跳板机…"
           }
         },
         "zh-Hant": {
@@ -17256,7 +17724,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "编辑“%@”"
+            "value": "编辑「%@」"
           }
         },
         "zh-Hant": {
@@ -18563,6 +19031,58 @@
           "stringUnit": {
             "state": "translated",
             "value": "檔案…"
+          }
+        }
+      }
+    },
+    "Filter log": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Protokoll filtern"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Filtrar registro"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Filtrer le journal"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ログを絞り込む"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "로그 필터링"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Filtrar registro"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按分类或关键词筛选日志"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "依分類或關鍵字篩選日誌"
           }
         }
       }
@@ -19919,6 +20439,58 @@
         }
       }
     },
+    "Hardware-backed keys cannot be exported; Face ID protects signing when enabled.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hardware-gestützte Schlüssel können nicht exportiert werden; bei Aktivierung schützt Face ID jede Signatur."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Las claves protegidas por hardware no se pueden exportar; si se activa, Face ID protege cada firma."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les clés matérielles ne peuvent pas être exportées ; lorsqu’il est activé, Face ID protège la signature."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ハードウェア保護された鍵は書き出せません。有効にすると署名時に Face ID で確認します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "하드웨어 기반 키는 내보낼 수 없으며, 활성화하면 서명 시 Face ID로 보호합니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chaves protegidas por hardware não podem ser exportadas; quando ativado, o Face ID protege a assinatura."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "硬件密钥存在安全芯片里，无法导出；开启 Face ID 后每次签名均需验证。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "硬體金鑰存放於安全晶片內，無法匯出；啟用 Face ID 後每次簽章皆需驗證。"
+          }
+        }
+      }
+    },
     "Hardware-backed keys cannot be exported; every signature triggers Face ID.": {
       "localizations": {
         "de": {
@@ -20695,6 +21267,58 @@
           "stringUnit": {
             "state": "translated",
             "value": "主機金鑰已變更"
+          }
+        }
+      }
+    },
+    "Host integration": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Host-Integration"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Integración del host"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Intégration de l’hôte"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ホスト連携"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "호스트 연동"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Integração do host"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主机配置与集成状态"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主機設定與整合狀態"
           }
         }
       }
@@ -21832,7 +22456,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "「按键组合」模式下，内容就是发给 PTY 的转义序列，会按传输方式的转写规则处理。"
+            "value": "按键组合会直接发送对应的终端控制序列（高级用户可自定义转义码）。"
           }
         },
         "zh-Hant": {
@@ -22099,6 +22723,58 @@
           "stringUnit": {
             "state": "translated",
             "value": "插入"
+          }
+        }
+      }
+    },
+    "Inspect or remove automatic host setup": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatische Host-Einrichtung prüfen oder entfernen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inspecciona o quita la configuración automática del host"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vérifier ou supprimer la configuration automatique de l’hôte"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自動設定されたホスト連携を確認・削除します"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "자동 구성된 호스트 설정을 확인하거나 제거합니다"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inspecione ou remova a configuração automática do host"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看或移除自动安装的主机配置"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "檢視或移除自動安裝的主機設定"
           }
         }
       }
@@ -23340,7 +24016,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "跳板主机"
+            "value": "跳板机"
           }
         },
         "zh-Hant": {
@@ -23444,7 +24120,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "跳板主机已删除"
+            "value": "跳板机已删除"
           }
         },
         "zh-Hant": {
@@ -23496,7 +24172,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "仅作跳板主机"
+            "value": "仅作跳板机"
           }
         },
         "zh-Hant": {
@@ -23548,7 +24224,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "跳板主机「%1$@」：%2$@"
+            "value": "跳板机「%1$@」：%2$@"
           }
         },
         "zh-Hant": {
@@ -23600,7 +24276,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "跳板主机（%lld）"
+            "value": "跳板机（%lld）"
           }
         },
         "zh-Hant": {
@@ -24079,6 +24755,58 @@
         }
       }
     },
+    "Key generation failed: %@": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Schlüsselerzeugung fehlgeschlagen: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Error al generar la clave: %@"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Échec de la génération de la clé : %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "鍵の生成に失敗しました: %@"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "키 생성 실패: %@"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Falha ao gerar a chave: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "生成密钥失败：%@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "產生金鑰失敗：%@"
+          }
+        }
+      }
+    },
     "Key in use": {
       "localizations": {
         "de": {
@@ -24179,6 +24907,266 @@
           "stringUnit": {
             "state": "translated",
             "value": "打開終端機時顯示鍵盤"
+          }
+        }
+      }
+    },
+    "Keychain data was invalid": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ungültige Schlüsselbunddaten"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los datos del llavero no son válidos"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Données du trousseau invalides"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "キーチェーンのデータが無効です"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "키체인 데이터가 올바르지 않습니다"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Os dados das Chaves são inválidos"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "钥匙串数据无效"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "鑰匙圈資料無效"
+          }
+        }
+      }
+    },
+    "Keychain error: %@": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Schlüsselbundfehler: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Error del llavero: %@"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Erreur du trousseau : %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "キーチェーンエラー: %@"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "키체인 오류: %@"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Erro nas Chaves: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "钥匙串错误：%@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "鑰匙圈錯誤：%@"
+          }
+        }
+      }
+    },
+    "Keychain interaction not allowed": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zugriff auf den Schlüsselbund derzeit nicht erlaubt"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se permite el acceso al llavero en este momento"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Accès au trousseau non autorisé pour le moment"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "現在キーチェーンにアクセスできません"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "현재 키체인에 접근할 수 없습니다"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Acesso às Chaves não permitido no momento"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前无法访问钥匙串"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前無法存取鑰匙圈"
+          }
+        }
+      }
+    },
+    "Keychain item already exists": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Schlüsselbundeintrag existiert bereits"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El elemento ya existe en el llavero"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cet élément existe déjà dans le trousseau"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "キーチェーン項目はすでに存在します"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "키체인 항목이 이미 존재함"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O item já existe nas Chaves"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "钥匙串项目已存在"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "鑰匙圈項目已存在"
+          }
+        }
+      }
+    },
+    "Keychain item not found": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Schlüsselbundeintrag nicht gefunden"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se encontró el elemento del llavero"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Élément introuvable dans le trousseau"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "キーチェーン項目が見つかりません"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "키체인 항목을 찾을 수 없음"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Item das Chaves não encontrado"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到钥匙串项目"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找不到鑰匙圈項目"
           }
         }
       }
@@ -25431,6 +26419,58 @@
         }
       }
     },
+    "Live preview of your input below. Saved shortcuts appear under Yours.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Live-Vorschau deiner Eingabe unten. Gespeicherte Kurzbefehle erscheinen unter „Eigene“."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vista previa en vivo de tu configuración. Los atajos guardados aparecen en «Tuyos»."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aperçu en direct de votre saisie ci-dessous. Les raccourcis enregistrés apparaissent dans « Vos raccourcis »."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "下の入力内容がここにプレビューされます。保存すると「カスタム」に表示されます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "아래 입력 내용이 실시간으로 표시됩니다. 저장한 단축키는 ‘내 단축키’에 나타납니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prévia ao vivo da sua entrada abaixo. Atalhos salvos aparecem em “Seus”."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "实时预览下方配置；保存后会出现在「自定义快捷键」分组中。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "即時預覽下方設定；儲存後會出現在「自訂快捷鍵」分組中。"
+          }
+        }
+      }
+    },
     "Live preview of your input below. Saved shortcuts land in the Custom group of the Shortcuts toolbar.": {
       "localizations": {
         "de": {
@@ -25583,6 +26623,58 @@
           "stringUnit": {
             "state": "translated",
             "value": "本機模型"
+          }
+        }
+      }
+    },
+    "Logs stay on this device. You can also attach them in Send feedback.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Protokolle bleiben auf diesem Gerät. Du kannst sie auch unter „Feedback senden“ anhängen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los registros permanecen en este dispositivo. También puedes adjuntarlos en Enviar comentarios."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les journaux restent sur cet appareil. Vous pouvez aussi les joindre depuis Envoyer un retour."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ログはこのデバイスにのみ保存されます。「フィードバックを送る」から添付することもできます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "로그는 이 기기에만 보관됩니다. ‘피드백 보내기’에서 함께 첨부할 수도 있습니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Os registros ficam neste dispositivo. Você também pode anexá-los em Enviar feedback."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "日志仅保存在这台设备上，也可以在「反馈问题」里一键附上。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "日誌僅儲存在此裝置上，也可以在「回報問題」中一鍵附上。"
           }
         }
       }
@@ -26825,6 +27917,58 @@
         }
       }
     },
+    "Message copied": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nachricht kopiert"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mensaje copiado"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Message copié"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本文をコピーしました"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "메시지가 복사됨"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mensagem copiada"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已复制反馈内容"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已拷貝意見內容"
+          }
+        }
+      }
+    },
     "Microphone access is off. Enable it in Settings → Privacy → Microphone.": {
       "localizations": {
         "de": {
@@ -27698,7 +28842,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Moshpit 会把状态脚本装到 ~/.moshpit，并登记到 Claude Code 的设置里，智能体在等你时就能通知到你。这些都可以在「主机设置」里移除。"
+            "value": "Moshpit 会把状态脚本装到 ~/.moshpit，并登记到 Claude Code 的设置里，智能体在等你时就能通知到你。这些都可以在「主机配置与集成状态」里移除。"
           }
         },
         "zh-Hant": {
@@ -28433,6 +29577,58 @@
           "stringUnit": {
             "state": "translated",
             "value": "移動"
+          }
+        }
+      }
+    },
+    "NOT ON THIS DEVICE": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NICHT AUF DIESEM GERÄT"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NO ESTÁ EN ESTE DISPOSITIVO"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ABSENTE DE CET APPAREIL"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このデバイスにありません"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 기기에 없음"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NÃO ESTÁ NESTE DISPOSITIVO"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不在这台设备上"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不在此裝置上"
           }
         }
       }
@@ -29362,7 +30558,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "新建跳板主机"
+            "value": "新建跳板机"
           }
         },
         "zh-Hant": {
@@ -30298,7 +31494,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "下一步：%@"
+            "value": "下一阶段：%@"
           }
         },
         "zh-Hant": {
@@ -31297,6 +32493,58 @@
         }
       }
     },
+    "No matching log entries": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keine passenden Einträge"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No hay entradas coincidentes"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aucune entrée correspondante"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "一致するログはありません"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "일치하는 로그 항목이 없습니다"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nenhuma entrada correspondente"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有匹配的日志"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "沒有相符的日誌"
+          }
+        }
+      }
+    },
     "No readable images were provided.": {
       "localizations": {
         "de": {
@@ -31650,7 +32898,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "分支名不能含 “..”"
+            "value": "分支名不能含 「..」"
           }
         },
         "zh-Hant": {
@@ -32118,7 +33366,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "不在首页显示，在“经由”里选它。"
+            "value": "不在首页显示，在「经由」里选它。"
           }
         },
         "zh-Hant": {
@@ -32534,7 +33782,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "OSC 52；关闭时回给远端空内容"
+            "value": "允许远端程序经 OSC 52 读取剪贴板；关闭时始终返回空"
           }
         },
         "zh-Hant": {
@@ -33113,6 +34361,58 @@
           "stringUnit": {
             "state": "translated",
             "value": "上線"
+          }
+        }
+      }
+    },
+    "Only continue if you know %@:%@ was reinstalled or rekeyed. Otherwise your connection could be intercepted.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fahre nur fort, wenn du weißt, dass %@:%@ neu installiert oder mit einem neuen Schlüssel versehen wurde. Sonst könnte die Verbindung abgefangen werden."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Continúa solo si sabes que %@:%@ se reinstaló o cambió sus claves. De lo contrario, la conexión podría estar siendo interceptada."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Continuez uniquement si vous savez que %@:%@ a été réinstallé ou que sa clé a été renouvelée. Sinon, votre connexion pourrait être interceptée."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@:%@ が再インストールまたは鍵更新されたと確信できる場合のみ続行してください。そうでなければ通信が傍受されている恐れがあります。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@:%@ 서버가 재설치되었거나 키가 교체된 것을 확실히 아는 경우에만 계속하세요. 그렇지 않으면 연결이 가로채기당하고 있을 수 있습니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Continue apenas se você souber que %@:%@ foi reinstalado ou teve a chave trocada. Caso contrário, sua conexão pode estar sendo interceptada."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只有在确认 %@:%@ 重装过系统或更换过密钥时才继续，否则当前连接可能正被中间人拦截。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "只有在確認 %@:%@ 重裝過系統或更換過金鑰時才繼續，否則目前連線可能正被攔截。"
           }
         }
       }
@@ -35030,7 +36330,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "直接粘贴 PEM…"
+            "value": "手动粘贴私钥…"
           }
         },
         "zh-Hant": {
@@ -35082,7 +36382,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "粘贴从 Moshpit 导出的主题，或任何带 “background”、“foreground” 和八个 ANSI 颜色名（“black”、“red” …）的 JSON 对象。高亮颜色可选。"
+            "value": "粘贴从 Moshpit 导出的主题，或任何带 「background」、「foreground」 和八个 ANSI 颜色名（「black」、「red」 …）的 JSON 对象。高亮颜色可选。"
           }
         },
         "zh-Hant": {
@@ -35921,6 +37221,58 @@
           "stringUnit": {
             "state": "translated",
             "value": "信鴿"
+          }
+        }
+      }
+    },
+    "Pipe": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pipe-Zeichen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Barra vertical"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Barre verticale"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "パイプ"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "파이프"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Barra vertical"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "管道符"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "管線符號"
           }
         }
       }
@@ -36954,7 +38306,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "公钥行（可选）"
+            "value": "公钥内容（可选）"
           }
         },
         "zh-Hant": {
@@ -38514,7 +39866,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "删除 “%@” 的工作树？"
+            "value": "删除 「%@」 的工作树？"
           }
         },
         "zh-Hant": {
@@ -41073,6 +42425,58 @@
         }
       }
     },
+    "Saved under Available": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unter „Verfügbar“ gespeichert"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guardado en Disponibles"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enregistré dans Disponibles"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「追加可能」に保存しました"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "‘사용 가능’에 저장됨"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Salvo em Disponíveis"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已存到「可用快捷键」里"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已存至「可用快捷鍵」"
+          }
+        }
+      }
+    },
     "Scroll down": {
       "localizations": {
         "de": {
@@ -43513,6 +44917,58 @@
           "stringUnit": {
             "state": "translated",
             "value": "天藍"
+          }
+        }
+      }
+    },
+    "Slash": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Schrägstrich"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Barra"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Barre oblique"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "スラッシュ"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "슬래시"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Barra"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "斜杠"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "斜線"
           }
         }
       }
@@ -46106,7 +47562,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "点修饰键切换开关，主键填一个字符。手机键盘会自动发对应的原始扫描码。"
+            "value": "选择修饰键并输入一个主键（如 b），点按时会自动发送组合按键。"
           }
         },
         "zh-Hant": {
@@ -46782,7 +48238,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这看起来不是主题 JSON。请粘贴导出的主题，或一个带 “background”、“foreground” 和八个 ANSI 颜色名的对象。"
+            "value": "这看起来不是主题 JSON。请粘贴导出的主题，或一个带 「background」、「foreground」 和八个 ANSI 颜色名的对象。"
           }
         },
         "zh-Hant": {
@@ -47413,6 +48869,58 @@
           "stringUnit": {
             "state": "translated",
             "value": "SOCKS 代理伺服器沒能幫你連上伺服器。確認它是不需要密碼的 SOCKS5 代理伺服器，而且連得到這台伺服器。"
+          }
+        }
+      }
+    },
+    "The Secure Enclave couldn't make a key (%@).": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Secure Enclave konnte keinen Schlüssel erzeugen (%@)."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Secure Enclave no pudo crear una clave (%@)."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La Secure Enclave n’a pas pu créer de clé (%@)."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Secure Enclave で鍵を生成できませんでした（%@）。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Secure Enclave에서 키를 생성할 수 없습니다(%@)."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O Secure Enclave não conseguiu criar uma chave (%@)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安全芯片未能生成密钥（%@）。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安全晶片無法產生金鑰（%@）。"
           }
         }
       }
@@ -48082,7 +49590,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "建工作树的时候主机没了回应，智能体也就没启动。重试之前，先看看有没有叫“%@”的工作区。"
+            "value": "建工作树的时候主机没了回应，智能体也就没启动。重试之前，先看看有没有叫「%@」的工作区。"
           }
         },
         "zh-Hant": {
@@ -48134,7 +49642,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "删除 worktree 的过程中主机不再回应了。"
+            "value": "删除工作树的过程中主机不再回应了。"
           }
         },
         "zh-Hant": {
@@ -48342,7 +49850,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "跳板主机「%@」连不上 %@ 的 %@ 端口。"
+            "value": "跳板机「%@」连不上 %@ 的 %@ 端口。"
           }
         },
         "zh-Hant": {
@@ -48394,7 +49902,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "跳板主机「%@」不转发连接。请在它上面打开 TCP 转发（AllowTcpForwarding）。"
+            "value": "跳板机「%@」不转发连接。请在它上面打开 TCP 转发（AllowTcpForwarding）。"
           }
         },
         "zh-Hant": {
@@ -48446,7 +49954,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "跳板主机「%@」没能及时连上 %@。"
+            "value": "跳板机「%@」没能及时连上 %@。"
           }
         },
         "zh-Hant": {
@@ -48498,7 +50006,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这台 iPhone 上没有 %@ 登录用的密钥。打开「编辑」换一把密钥。"
+            "value": "这台设备上没有 %@ 登录用的密钥。打开「编辑」换一把密钥。"
           }
         },
         "zh-Hant": {
@@ -48810,7 +50318,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "窗格返回的是 \"%@\"，不是测试标记。"
+            "value": "窗格返回的是「%@」，不是测试标记。"
           }
         },
         "zh-Hant": {
@@ -48862,7 +50370,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这台 iPhone 上没有 %@ 的密码，请重新输入。"
+            "value": "这台设备上没有 %@ 的密码，请重新输入。"
           }
         },
         "zh-Hant": {
@@ -49070,7 +50578,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这台 iPhone 上没有 %@ 的私钥，请重新粘贴。"
+            "value": "这台设备上没有 %@ 的私钥，请重新粘贴。"
           }
         },
         "zh-Hant": {
@@ -49226,13 +50734,65 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这台 iPhone 上没有保存的密码或密钥。打开「编辑」重新输入。"
+            "value": "这台设备上没有保存的密码或密钥。打开「编辑」重新输入。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
             "value": "這台 iPhone 上沒有儲存的密碼或金鑰。打開「編輯」重新輸入。"
+          }
+        }
+      }
+    },
+    "The selected file isn't valid UTF-8 text.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die ausgewählte Datei ist kein gültiger UTF-8-Text."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El archivo seleccionado no es un texto UTF-8 válido."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le fichier sélectionné n’est pas un texte UTF-8 valide."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択したファイルは有効な UTF-8 テキストではありません。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "선택한 파일이 올바른 UTF-8 텍스트가 아닙니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O arquivo selecionado não é um texto UTF-8 válido."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选中的文件不是有效的 UTF-8 文本。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選取的檔案不是有效的 UTF-8 文字。"
           }
         }
       }
@@ -50526,7 +52086,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "这条连接是 %@ 的跳板主机，所以它只能直接连接。"
+            "value": "这条连接是 %@ 的跳板机，所以它只能直接连接。"
           }
         },
         "zh-Hant": {
@@ -51369,6 +52929,58 @@
         }
       }
     },
+    "This key isn't on this device": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dieser Schlüssel ist nicht auf diesem Gerät"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esta clave no está en este dispositivo"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cette clé n’est pas sur cet appareil"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この鍵はこのデバイスにありません"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 키는 이 기기에 없습니다"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esta chave não está neste dispositivo"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台设备上没有这把密钥"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此裝置上沒有這把金鑰"
+          }
+        }
+      }
+    },
     "This key isn't on this iPhone": {
       "localizations": {
         "de": {
@@ -52045,6 +53657,58 @@
         }
       }
     },
+    "Tilde": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tilde-Zeichen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Virgulilla"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tilde (~)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "チルダ"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "물결표"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Til"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "波浪号"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "波浪號"
+          }
+        }
+      }
+    },
     "Timed out": {
       "localizations": {
         "de": {
@@ -52509,6 +54173,58 @@
           "stringUnit": {
             "state": "translated",
             "value": "信任新金鑰"
+          }
+        }
+      }
+    },
+    "Trust changed host key?": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Geänderten Host-Schlüssel vertrauen?"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "¿Confiar en la nueva clave del host?"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Faire confiance à la clé d’hôte modifiée ?"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "変更されたホスト鍵を信頼しますか？"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "변경된 호스트 키를 신뢰하시겠습니까?"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Confiar na nova chave do host?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "确认信任变更后的主机密钥？"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "確認信任變更後的主機金鑰？"
           }
         }
       }
@@ -53293,6 +55009,58 @@
         }
       }
     },
+    "Unsupported: %@": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nicht unterstützt: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No compatible: %@"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Non pris en charge : %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未対応: %@"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "지원되지 않음: %@"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não suportado: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂不支持：%@"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暫不支援：%@"
+          }
+        }
+      }
+    },
     "Untitled": {
       "localizations": {
         "de": {
@@ -54073,6 +55841,58 @@
         }
       }
     },
+    "User canceled biometric prompt": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Biometrische Abfrage abgebrochen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Autenticación biométrica cancelada"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Authentification biométrique annulée"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "生体認証がキャンセルされました"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "생체 인증이 취소되었습니다"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Autenticação biométrica cancelada"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已取消生物识别验证"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已取消生物辨識驗證"
+          }
+        }
+      }
+    },
     "VOICE INPUT": {
       "localizations": {
         "de": {
@@ -54530,7 +56350,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "什么坏了，或者想要什么"
+            "value": "遇到了什么问题，或希望加上什么功能？"
           }
         },
         "zh-Hant": {
@@ -55529,6 +57349,58 @@
         }
       }
     },
+    "You've connected to this server before, but its key isn't saved on this device. Compare the fingerprint with the server before trusting it.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Du warst schon einmal mit diesem Server verbunden, aber sein Schlüssel ist nicht auf diesem Gerät gespeichert. Vergleiche den Fingerabdruck mit dem Server, bevor du ihm vertraust."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ya te conectaste antes a este servidor, pero su clave no está guardada en este dispositivo. Compara la huella con el servidor antes de confiar en ella."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vous vous êtes déjà connecté à ce serveur, mais sa clé n’est pas enregistrée sur cet appareil. Comparez l’empreinte avec le serveur avant de lui faire confiance."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以前このサーバーに接続したことがありますが、このデバイスに鍵が保存されていません。信頼する前にサーバーのフィンガープリントと照合してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이전에 이 서버에 연결한 적이 있지만 이 기기에 키가 저장되어 있지 않습니다. 신뢰하기 전에 서버의 지문과 비교하세요."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Você já se conectou a este servidor antes, mas a chave dele não está salva neste dispositivo. Compare a impressão digital com o servidor antes de confiar."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你以前连过这台服务器，但这台设备上没存它的密钥。信任前请先和服务器核对指纹。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你曾連線過這台伺服器，但此裝置上未儲存它的金鑰。信任前請先與伺服器核對指紋。"
+          }
+        }
+      }
+    },
     "You've connected to this server before, but its key isn't saved on this iPhone. Compare the fingerprint with the server before trusting it.": {
       "localizations": {
         "de": {
@@ -55726,7 +57598,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "自己做的"
+            "value": "自定义快捷键"
           }
         },
         "zh-Hant": {
@@ -56309,6 +58181,58 @@
         }
       }
     },
+    "e.g. MacBook Pro": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "z. B. MacBook Pro"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "p. ej., MacBook Pro"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ex. MacBook Pro"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "例: MacBook Pro"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "예: MacBook Pro"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ex.: MacBook Pro"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "例如：MacBook Pro"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "例如：MacBook Pro"
+          }
+        }
+      }
+    },
     "err": {
       "localizations": {
         "de": {
@@ -56454,7 +58378,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "herdr 没说工作树建没建成，智能体也就没启动。重试之前，先看看有没有叫“%@”的工作区。"
+            "value": "herdr 没说工作树建没建成，智能体也就没启动。重试之前，先看看有没有叫「%@」的工作区。"
           }
         },
         "zh-Hant": {
@@ -57033,6 +58957,110 @@
           "stringUnit": {
             "state": "translated",
             "value": "輸入暫緩送出，等伺服器回應"
+          }
+        }
+      }
+    },
+    "mosh advanced": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Erweitert (mosh)"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Opciones avanzadas de mosh"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Options avancées mosh"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "mosh 詳細設定"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "mosh 고급 설정"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Avançado do mosh"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "mosh 高级设置"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "mosh 進階設定"
+          }
+        }
+      }
+    },
+    "mosh binds one UDP port in this range per session. Open it outbound from this device and inbound on the server (default 60000–61000).": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "mosh belegt pro Sitzung einen UDP-Port in diesem Bereich. Gib ihn ausgehend auf diesem Gerät und eingehend auf dem Server frei (Standard 60000–61000)."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "mosh usa un puerto UDP de este rango por sesión. Ábrelo de salida en este dispositivo y de entrada en el servidor (predeterminado: 60000–61000)."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "mosh utilise un port UDP de cette plage par session. Ouvrez-le en sortie sur cet appareil et en entrée sur le serveur (par défaut 60000–61000)."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "mosh はセッションごとにこの範囲の UDP ポートを 1 つ使います。この端末の送信とサーバーの受信を許可してください（既定: 60000–61000）。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "mosh는 세션마다 이 범위의 UDP 포트 하나를 사용합니다. 이 기기의 아웃바운드와 서버의 인바운드를 열어 두세요(기본값 60000–61000)."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O mosh usa uma porta UDP dessa faixa por sessão. Libere-a na saída deste dispositivo e na entrada do servidor (padrão 60000–61000)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每个 mosh 会话会占用此范围内的一个 UDP 端口。需放行服务器入站及本机出站（默认 60000–61000）。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每個 mosh 工作階段會佔用此範圍內的一個 UDP 連接埠。需開放伺服器入站與本機出站（預設 60000–61000）。"
           }
         }
       }
@@ -58229,6 +60257,58 @@
           "stringUnit": {
             "state": "translated",
             "value": "tmux 路徑"
+          }
+        }
+      }
+    },
+    "tmux, control, special, arrows and F-keys": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "tmux, Steuerung, Sondertasten, Pfeile und F-Tasten"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "tmux, control, especiales, flechas y teclas F"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "tmux, contrôle, touches spéciales, flèches et touches F"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "tmux・制御・特殊・方向・F キー"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "tmux, 제어, 특수, 방향 및 F 키"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "tmux, controle, especiais, setas e teclas F"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "tmux、控制键、特殊键、方向键与功能键"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "tmux、控制鍵、特殊鍵、方向鍵與功能鍵"
           }
         }
       }

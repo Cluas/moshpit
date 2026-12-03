@@ -42,7 +42,7 @@ use crate::{
         control::switch,
         field::{FieldLayout, field, text_input},
         icon::{IconSize, Tone, icon},
-        notice::{BannerTone, banner},
+        notice::{BannerTone, Toasts, banner, toasts},
         page,
         row::{PADDING_X, RowTone, row},
         section::{Inset, Section, section},
@@ -197,6 +197,8 @@ pub fn FeedbackScreen(props: ScreenProps) -> impl IntoElement {
         move || tell(FeedbackEvent::Cancel.json())
     };
     let preparing = computed(move || read(|s| s.preparing));
+    let can_send = computed(move || message.with(|m| !m.trim().is_empty()));
+    let toasts = toasts();
     let body = {
         let tell = tell.clone();
         move || {
@@ -215,7 +217,7 @@ pub fn FeedbackScreen(props: ScreenProps) -> impl IntoElement {
                     include(read, tell.clone()).into_element(),
                     when(move || read(|s| s.show_address), {
                         let tell = tell.clone();
-                        move || address(state, tell.clone())
+                        move || address(state, message, tell.clone(), toasts)
                     })
                     .into_element(),
                     issue(tell).into_element(),
@@ -252,7 +254,7 @@ pub fn FeedbackScreen(props: ScreenProps) -> impl IntoElement {
                 nav_bar::BarButton {
                     label: t!("Send"),
                     content: nav_bar::BarContent::Text,
-                    enabled: computed(|| true),
+                    enabled: can_send,
                     emphasized: true,
                     test_id: "feedback-send",
                     on_press: Box::new(send),
@@ -263,6 +265,7 @@ pub fn FeedbackScreen(props: ScreenProps) -> impl IntoElement {
             on_back: Box::new(|| {}),
             scrolled,
         }))
+        .child(toasts.host().test_id("feedback-toast"))
 }
 
 /// The message: a stacked field whose text grows from four lines to
@@ -327,11 +330,18 @@ fn include(
 }
 
 /// Mail is missing: an `info` banner with Copy address (Copied once it
-/// is), and the address in mono under it.
-fn address(state: Signal<Option<FeedbackState>>, tell: Tell) -> AnyElement {
+/// is), the address in mono, and a Copy message action so typed feedback isn't
+/// lost when switching to another mail app.
+fn address(
+    state: Signal<Option<FeedbackState>>,
+    message: Signal<String>,
+    tell: Tell,
+    toasts: Toasts,
+) -> AnyElement {
     let copied = computed(move || state.with(|s| s.as_ref().is_some_and(|s| s.copied)));
     let recipient =
         move || state.with(|s| s.as_ref().map(|s| s.recipient.clone()).unwrap_or_default());
+    let has_message = computed(move || message.with(|m| !m.trim().is_empty()));
     view()
         .w_full()
         .gap(px(8.0))
@@ -364,6 +374,25 @@ fn address(state: Signal<Option<FeedbackState>>, tell: Tell) -> AnyElement {
                     .test_id("feedback-address"),
             ),
         )
+        .child(when(
+            move || has_message.get(),
+            move || {
+                section().row(
+                    row(t!("Copy message"))
+                        .leading_icon("doc.on.doc")
+                        .tone(RowTone::Primary)
+                        .on_press(move || {
+                            let text = message.get_untracked();
+                            if !text.trim().is_empty() {
+                                set_clipboard(text);
+                                haptic(Haptic::Selection);
+                                toasts.show(t!("Message copied"));
+                            }
+                        })
+                        .test_id("feedback-copy-message"),
+                )
+            },
+        ))
         .into_element()
 }
 

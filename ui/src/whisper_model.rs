@@ -139,7 +139,7 @@ pub fn WhisperModelScreen(props: ScreenProps) -> impl IntoElement {
     let channel = Channel::find(props.surface.get_untracked());
     let params = channel.as_ref().map(|c| c.params()).unwrap_or_default();
     let bar = BarMetrics::or_standard(params.bar);
-    let back_title = params.back.clone().unwrap_or_else(|| t!("Settings"));
+    let back_title = params.back.clone().unwrap_or_else(|| t!("Voice input"));
     let models = signal(Vec::<Model>::new());
     let failure = signal(None::<String>);
     let storage = signal(None::<String>);

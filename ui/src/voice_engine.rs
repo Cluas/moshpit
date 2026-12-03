@@ -153,7 +153,9 @@ pub struct ScreenProps {
 #[component]
 pub fn VoiceEngineScreen(props: ScreenProps) -> impl IntoElement {
     let channel = Channel::find(props.surface.get_untracked());
-    let bar = BarMetrics::or_standard(channel.as_ref().and_then(|c| c.params().bar));
+    let params = channel.as_ref().map(|c| c.params()).unwrap_or_default();
+    let bar = BarMetrics::or_standard(params.bar);
+    let back_title = params.back.clone().unwrap_or_else(|| t!("Voice input"));
     // None until the host's first post: no engine ticked yet.
     let engine = signal(None::<Engine>);
     let needs_model = signal(false);
@@ -232,7 +234,7 @@ pub fn VoiceEngineScreen(props: ScreenProps) -> impl IntoElement {
         ))
         .child(nav_bar::nav_bar(nav_bar::NavBar {
             metrics: bar,
-            back_title: t!("Settings"),
+            back_title,
             title: nav_bar::fixed(t!("Recognition")),
             leading: None,
             trailing: Vec::new(),

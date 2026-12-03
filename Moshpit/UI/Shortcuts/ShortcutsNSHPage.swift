@@ -328,7 +328,7 @@ extension View {
     /// and how to put it on the bar. `done` runs once it is read (the
     /// editor goes).
     func savedOffToolbarAlert(isPresented: Binding<Bool>, done: @escaping () -> Void) -> some View {
-        alert("Saved under AVAILABLE", isPresented: isPresented) {
+        alert("Saved under Available", isPresented: isPresented) {
             Button("OK") { done() }
         } message: {
             Text("The toolbar is full: it holds \(ShortcutStore.toolbarLimit) shortcuts. Take one off with −, then add this one with ＋.")

@@ -53,8 +53,7 @@ enum SSHKeyImportError: Error, Equatable, LocalizedError {
         case .unsupportedEncryption(let scheme):
             return String(localized: "This key is encrypted with \(scheme), which Moshpit can't unlock. Re-encrypt it with “ssh-keygen -p” and import it again.")
         case .failed(let why):
-            // Not something a person can act on, as SSHKeyFactory.KeyError.
-            return "Key generation failed: \(why)"
+            return String(localized: "Key generation failed: \(why)")
         }
     }
 }
@@ -108,13 +107,30 @@ enum SSHKeyFactory {
     }
 
     enum KeyError: LocalizedError {
+        case fileAccessDenied
+        case invalidUTF8
+        case securityKeyUnsupported
+        case ecdsaNotGenerated
+        case enclaveGenerationFailed(String)
         case unsupported(String)
         case generationFailed(String)
 
         var errorDescription: String? {
             switch self {
-            case .unsupported(let what): return "Unsupported: \(what)"
-            case .generationFailed(let why): return "Key generation failed: \(why)"
+            case .fileAccessDenied:
+                return String(localized: "Couldn't access the selected file.")
+            case .invalidUTF8:
+                return String(localized: "The selected file isn't valid UTF-8 text.")
+            case .securityKeyUnsupported:
+                return String(localized: "Security keys (sk keys), such as a YubiKey's, aren't supported yet.")
+            case .ecdsaNotGenerated:
+                return String(localized: "ECDSA keys can be imported, not generated here.")
+            case .enclaveGenerationFailed(let why):
+                return String(localized: "The Secure Enclave couldn't make a key (\(why)).")
+            case .unsupported(let what):
+                return String(localized: "Unsupported: \(what)")
+            case .generationFailed(let why):
+                return String(localized: "Key generation failed: \(why)")
             }
         }
     }
@@ -126,7 +142,7 @@ enum SSHKeyFactory {
     /// handling around it needs a real file on disk and stays in the view.
     static func decodeImportedText(_ data: Data) throws -> String {
         guard let text = String(data: data, encoding: .utf8) else {
-            throw KeyError.unsupported("file is not valid UTF-8 text")
+            throw KeyError.invalidUTF8
         }
         return text
     }
@@ -142,9 +158,9 @@ enum SSHKeyFactory {
         case .seP256:
             return try generateSecureEnclaveP256(comment: comment)
         case .ecdsaSK:
-            throw KeyError.unsupported("security keys (sk keys) aren't supported yet")
+            throw KeyError.securityKeyUnsupported
         case .ecdsa:
-            throw KeyError.unsupported("ECDSA keys are imported, not generated here.")
+            throw KeyError.ecdsaNotGenerated
         }
     }
 
@@ -185,8 +201,7 @@ enum SSHKeyFactory {
             privateBlob = key.dataRepresentation
         } catch {
             guard standIn else {
-                throw KeyError.generationFailed(
-                    "the Secure Enclave couldn't make a key (\(error.localizedDescription))")
+                throw KeyError.enclaveGenerationFailed(error.localizedDescription)
             }
             // The simulator: a software P-256 key, so the flow can be walked.
             let key = P256.Signing.PrivateKey()
