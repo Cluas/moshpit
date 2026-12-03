@@ -11,7 +11,7 @@ use nsh_core::prelude::*;
 
 use crate::ui::{
     motion::{Duration, LEAVE, SETTLE},
-    tokens::{SHADOW_SM, number, token},
+    tokens::{apply_shadow_sm, number, token},
     typography::TextToken,
 };
 
@@ -75,26 +75,20 @@ fn bubble(saying: Signal<Option<(u64, String)>>, n: u64, line: String, tail: Tai
             }
         }));
     }));
-    let mut bubble = view()
-        .relative()
-        .max_w(px(MAX_WIDTH))
-        .px(px(11.0))
-        .py(px(6.0))
-        .rounded(px(number("radius-lg")))
-        .border_curve(BorderCurve::Continuous)
-        .bg(move || token("popover"))
-        .border(px(0.5))
-        .border_color(move || token("border-strong"))
-        .shadow([BoxShadow {
-            offset_x: px(0.0),
-            offset_y: px(SHADOW_SM.y),
-            blur: px(SHADOW_SM.blur),
-            spread: px(0.0),
-            color: color(token("shadow-sm")).into(),
-            inset: false,
-        }])
-        .pointer_events(PointerEvents::None)
-        .accessibility_elements_hidden(true);
+    let mut bubble = apply_shadow_sm(
+        view()
+            .relative()
+            .max_w(px(MAX_WIDTH))
+            .px(px(11.0))
+            .py(px(6.0))
+            .rounded(px(number("radius-lg")))
+            .border_curve(BorderCurve::Continuous)
+            .bg(move || token("popover"))
+            .border(px(0.5))
+            .border_color(move || token("border-strong")),
+    )
+    .pointer_events(PointerEvents::None)
+    .accessibility_elements_hidden(true);
     // It grows from its tail.
     bubble = match tail {
         Tail::Trailing => bubble.origin_right(),

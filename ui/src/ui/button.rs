@@ -311,8 +311,8 @@ impl IntoElement for Button {
                 let disabled = disabled.clone();
                 move || if disabled() { 0.4_f32 } else { 1.0 }
             })
-            .transition_all()
-            .duration(Duration::Fast.ms())
+            .transition()
+            .duration(move || Duration::Fast.ms())
             .ease_bezier(
                 SETTLE_CURVE[0],
                 SETTLE_CURVE[1],
@@ -516,8 +516,8 @@ impl IntoElement for IconButton {
             .items_center()
             .justify_center()
             .opacity(move || if disabled() { 0.4_f32 } else { 1.0 })
-            .transition_all()
-            .duration(Duration::Fast.ms())
+            .transition()
+            .duration(move || Duration::Fast.ms())
             .ease_bezier(
                 SETTLE_CURVE[0],
                 SETTLE_CURVE[1],

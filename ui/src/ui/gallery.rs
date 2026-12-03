@@ -12,7 +12,7 @@ use nsh_core::prelude::*;
 use crate::ui::{
     button::{IconButtonSize, IconVariant, Size, Variant, button, icon_button},
     control::{option, segmented, select, switch},
-    empty::{EmptyVariant, empty, loaded, skeleton_list, skeleton_row},
+    empty::{EmptyVariant, empty, loaded, share_skeleton_pulse, skeleton_list, skeleton_row},
     feedback::{SpinnerSize, separator, spinner},
     field::{
         FieldLayout, SecretShown, field, number_input, search_field, secret_field, text_input,
@@ -301,6 +301,7 @@ pub fn GalleryScreen(props: ScreenProps) -> impl IntoElement {
     let mux = signal(SharedString::from("tmux"));
     let arrived = signal(false);
     let toasts = toasts();
+    share_skeleton_pulse();
     let banner_shown = signal(true);
     let press = move || presses.update(|n| *n += 1);
     let held = signal(0_u32);

@@ -145,7 +145,7 @@ fn edge_tint(screen: Rgba) -> Rgba {
 }
 
 /// The colors of the theme the user picked (`AppTheme`). JSON from the
-/// host: `{"accent": "#6C6BEF", "accentPressed": "#5652D6", "screenBG":
+/// host: `{"accent": "#5E5CE6", "accentPressed": "#4A48C8", "screenBG":
 /// "#06070A", "terminalBG": "#030405"}`; a color it leaves out is Signal
 /// Room's.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize, serde::Serialize)]
@@ -176,8 +176,8 @@ pub struct AppTheme {
 impl AppTheme {
     /// Signal Room, the default theme (`AppThemeCatalog.signalRoom`).
     pub const SIGNAL_ROOM: AppTheme = AppTheme {
-        accent: hex(0x6C6BEF, 1.0),
-        accent_pressed: hex(0x5652D6, 1.0),
+        accent: hex(0x5E5CE6, 1.0),
+        accent_pressed: hex(0x4A48C8, 1.0),
         screen_bg: hex(0x06070A, 1.0),
         terminal_bg: hex(0x030405, 1.0),
     };

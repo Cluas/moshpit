@@ -134,8 +134,8 @@ impl IntoElement for Swatch {
                     }
                 }
             })
-            .transition_all()
-            .duration(Duration::Fast.ms())
+            .transition()
+            .duration(move || Duration::Fast.ms())
             .ease_bezier(
                 SETTLE_CURVE[0],
                 SETTLE_CURVE[1],

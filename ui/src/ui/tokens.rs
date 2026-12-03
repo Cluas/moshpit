@@ -19,15 +19,16 @@
 //!   as `ink-*` ([`crate::theme::tokens`]); screens not yet rebuilt read
 //!   only `primary` and `background` of these, whose dark values are the
 //!   ones they always had (`theme`'s tests hold both).
-//! - Every page is dark today (the host pins it); the light values are
-//!   designed and tested here, and show once the host lets a page follow
-//!   the system (R18).
+//! - Pages follow the app's appearance (Light, Dark, or System via
+//!   `WindowAppearance`, R18), so both sides are live and tested here.
 //!
 //! Owner picks that set a value here are named constants ([`SURFACE`]).
 
 use nsh_core::{
+    BoxShadow,
     color::{Hsla, Rgba},
     element::AdaptiveColor,
+    prelude::{Styled, color, px},
 };
 
 use crate::theme::AppTheme;
@@ -356,6 +357,32 @@ pub const SHADOW_LG: Shadow = Shadow {
 /// A control's thumb: a switch's, a segmented control's selected segment.
 pub const SHADOW_SM: Shadow = Shadow { y: 1.0, blur: 3.0 };
 
+/// Builds a [`BoxShadow`] from a [`Shadow`] geometry and a semantic shadow
+/// color token (`"shadow-lg"`, `"shadow-sm"`), reading the current appearance's
+/// color when evaluated inside [`Styled::style_with`].
+pub fn shadow_box(shadow: Shadow, color_token: &'static str) -> BoxShadow {
+    BoxShadow {
+        offset_x: px(0.0),
+        offset_y: px(shadow.y),
+        blur: px(shadow.blur),
+        spread: px(0.0),
+        color: color(token(color_token)).into(),
+        inset: false,
+    }
+}
+
+/// Applies the large elevation shadow (`SHADOW_LG` / `shadow-lg`) reactively
+/// so the shadow alpha follows Light ↔ Dark appearance changes.
+pub fn apply_shadow_lg<E: Styled>(element: E) -> E {
+    element.style_with(move |s| s.shadow([shadow_box(SHADOW_LG, "shadow-lg")]))
+}
+
+/// Applies the small elevation shadow (`SHADOW_SM` / `shadow-sm`) reactively
+/// so the shadow alpha follows Light ↔ Dark appearance changes.
+pub fn apply_shadow_sm<E: Styled>(element: E) -> E {
+    element.style_with(move |s| s.shadow([shadow_box(SHADOW_SM, "shadow-sm")]))
+}
+
 /// The number tokens (§3): radii, the page's inset, widths, targets.
 pub const NUMBERS: &[(&str, f32)] = &[
     ("radius-xs", 4.0),
@@ -553,7 +580,7 @@ pub fn colors(app: &AppTheme) -> Vec<(&'static str, Rgba, Rgba)> {
         (
             "primary-hover",
             mix(accent, rgb(BLACK), 0.08),
-            mix(accent, rgb(WHITE), 0.08),
+            mix(accent, rgb(WHITE), 0.05),
         ),
         ("primary-active", app.accent_pressed, app.accent_pressed),
         ("primary-foreground", on_accent(accent), on_accent(accent)),
@@ -582,7 +609,12 @@ fn card_edge(dark_card: Rgba) -> ((Rgba, Rgba), (Rgba, Rgba), f32, f32) {
         },
     );
     match SURFACE {
-        Surface::Plain => ((LIGHT_SURFACE, dark_card), (none, none), 0.0, 0.0),
+        Surface::Plain => (
+            (LIGHT_SURFACE, dark_card),
+            (none, alpha(WHITE, 0.09)),
+            0.5,
+            0.0,
+        ),
         Surface::Outline => ((LIGHT_SURFACE, dark_card), strong, 1.0, 0.0),
         Surface::Glass => (glass, strong, 0.5, 24.0),
     }
@@ -843,13 +875,13 @@ mod tests {
             ("thumb", "FFFFFF", "3A3F4A"),
             ("foreground", "16171B", "F2EFE8"),
             ("muted-foreground", "5E5C56", "A7A398"),
-            ("primary", "6C6BEF", "6C6BEF"),
-            ("primary-active", "5652D6", "5652D6"),
-            // Mid-tone: white reads at 4.2:1, black at 5:1 (4.5:1 for labels).
-            ("primary-foreground", "000000", "000000"),
+            ("primary", "5E5CE6", "5E5CE6"),
+            ("primary-active", "4A48C8", "4A48C8"),
+            // Deep enough for pure white at 5.06:1 at rest and 6.88:1 pressed.
+            ("primary-foreground", "FFFFFF", "FFFFFF"),
             // Derived (UI-DESIGN §2.3), as the spec's table has them.
-            ("primary-text", "4E4DEC", "8A89F2"),
-            ("primary-hover", "6362DC", "7877F0"),
+            ("primary-text", "4F4DE4", "8786EC"),
+            ("primary-hover", "5655D4", "6664E7"),
             ("success-text", "177346", "7FDB95"),
             ("destructive-text", "BC262C", "FF7B7B"),
         ] {
@@ -996,12 +1028,42 @@ mod tests {
                 token(&colors, "warning"),
                 READABLE,
             );
-            // A filled button's label (large text).
+            // A filled button's label: 4.5:1 at rest, and at least WCAG AA
+            // large text (3:1) when hovered or pressed across every theme.
             check(
                 "primary-foreground",
                 "primary",
                 token(&colors, "primary"),
                 READABLE,
+            );
+            check(
+                "primary-foreground",
+                "primary-active",
+                token(&colors, "primary-active"),
+                3.0,
+            );
+            check(
+                "primary-foreground",
+                "primary-hover",
+                token(&colors, "primary-hover"),
+                3.0,
+            );
+        }
+        // The flagship default theme (Signal Room) meets full WCAG AA (4.5:1)
+        // in every primary button state: rest, pressed, and light/dark hover.
+        let signal = colors(&AppTheme::SIGNAL_ROOM);
+        let fg = token(&signal, "primary-foreground");
+        for state in ["primary", "primary-active", "primary-hover"] {
+            let bg = token(&signal, state);
+            assert!(
+                contrast(fg.0, bg.0) >= READABLE,
+                "signalRoom {state} light: {:.2}:1",
+                contrast(fg.0, bg.0)
+            );
+            assert!(
+                contrast(fg.1, bg.1) >= READABLE,
+                "signalRoom {state} dark: {:.2}:1",
+                contrast(fg.1, bg.1)
             );
         }
     }
@@ -1017,11 +1079,16 @@ mod tests {
             (ink, ink),
             "Moshpit Classic's teal is pale"
         );
-        // Signal Room's periwinkle is mid-tone: white reads at 4.2:1 and
-        // ink at 4.3:1 on it, black at 5:1.
+        // Signal Room (#5E5CE6) keeps crisp pure white (5.06:1 at rest, 6.88:1 pressed).
         let signal = colors(&AppTheme::SIGNAL_ROOM);
         assert_eq!(
             token(&signal, "primary-foreground"),
+            (rgb(WHITE), rgb(WHITE))
+        );
+        // A mid-tone periwinkle (#6C6BEF: white 4.21:1, ink 4.3:1) falls back to black (4.99:1).
+        let mid_tone = colors(&custom("6C6BEF"));
+        assert_eq!(
+            token(&mid_tone, "primary-foreground"),
             (rgb(BLACK), rgb(BLACK))
         );
         // A deep accent keeps white.
@@ -1114,7 +1181,12 @@ mod tests {
         match SURFACE {
             Surface::Plain => {
                 assert_eq!(fill, token(&colors, "card"));
-                assert_eq!((border.0.a, border.1.a), (0.0, 0.0));
+                assert_eq!(border.0.a, 0.0, "light plain card is borderless");
+                assert_eq!(
+                    border.1,
+                    token(&colors, "border").1,
+                    "dark plain card has a subtle specular hairline"
+                );
             }
             Surface::Outline => assert_eq!(border, token(&colors, "border-strong")),
             Surface::Glass => assert_eq!(fill, token(&colors, "glass")),

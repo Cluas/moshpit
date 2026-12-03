@@ -874,7 +874,7 @@ impl Row {
                 view()
                     .opacity(move || if checked() { 1.0_f32 } else { 0.0 })
                     .transition_opacity()
-                    .duration(Duration::Base.ms())
+                    .duration(move || Duration::Base.ms())
                     .ease_in_out()
                     .child(icon("checkmark").size(IconSize::Sm).tone(Tone::Primary))
                     .into_element(),
@@ -889,7 +889,7 @@ impl Row {
                         })
                     })
                     .transition_transform()
-                    .duration(Duration::Base.ms())
+                    .duration(move || Duration::Base.ms())
                     .ease_in_out()
                     .child(icon("chevron.down").size(IconSize::Sm).tone(Tone::Subtle))
                     .into_element(),
@@ -1012,7 +1012,7 @@ impl Row {
                     .opacity(dim)
                     .bg(fill)
                     .transition_colors()
-                    .duration(Duration::Instant.ms())
+                    .duration(move || Duration::Instant.ms())
                     .active(|s| s.bg(move || token("accent")))
                     .focus_visible(|s| s.bg(move || token("accent")));
                 if let Some(long) = on_long_press {
@@ -1043,7 +1043,7 @@ impl Row {
                     .opacity(dim)
                     .bg(fill)
                     .transition_colors()
-                    .duration(Duration::Instant.ms())
+                    .duration(move || Duration::Instant.ms())
                     .active(|s| s.bg(move || token("accent")))
                     .focus_visible(|s| s.bg(move || token("accent")));
                 if let Some(id) = &test_id {

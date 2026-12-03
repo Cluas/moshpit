@@ -49,7 +49,7 @@ use crate::{
         empty::{EmptyVariant, empty},
         menu::MenuEntry,
         page::page,
-        row::row as list_row,
+        row::{LEADING, row as list_row},
         section::{Inset, Section, section},
         tokens::{number, token},
     },
@@ -400,6 +400,7 @@ fn themes(
         };
         let select = select.clone();
         let row = list_row(palette.name.clone())
+            .leading(terminal_tile(palette))
             .below(strip(&palette.ansi))
             .check(picked)
             .on_press({
@@ -417,6 +418,60 @@ fn themes(
         );
     }
     section
+}
+
+/// A miniature terminal chip in a row's 28 pt leading lane: the theme's true
+/// background, foreground, cursor, and key ANSI hues at a glance so light vs
+/// dark and warm vs cool palettes read immediately without opening each row.
+fn terminal_tile(palette: &Palette) -> AnyElement {
+    let bar = |w: f32, h: f32, paint: Rgba| {
+        view()
+            .w(px(w))
+            .h(px(h))
+            .rounded(px(1.0))
+            .bg(paint)
+            .into_element()
+    };
+    view()
+        .w(px(LEADING))
+        .h(px(LEADING))
+        .flex_shrink_0()
+        .rounded(px(number("radius-sm")))
+        .border_curve(BorderCurve::Continuous)
+        .bg(palette.background)
+        .border(px(1.0))
+        .border_color(move || token("border-strong"))
+        .overflow_hidden()
+        .p(px(4.0))
+        .gap(px(3.0))
+        .justify_center()
+        .accessibility_elements_hidden(true)
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(2.0))
+                .child(bar(4.0, 2.5, palette.ansi[2]))
+                .child(bar(6.0, 2.5, palette.ansi[6]))
+                .child(bar(5.0, 2.5, palette.foreground)),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(2.0))
+                .child(bar(10.0, 2.5, palette.foreground))
+                .child(bar(5.0, 2.5, palette.ansi[4])),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(2.0))
+                .child(bar(4.0, 2.5, palette.ansi[2]))
+                .child(bar(4.0, 4.0, palette.cursor)),
+        )
+        .into_element()
 }
 
 /// The eight base ANSI colors as a strip of small squares (`radius-xs`), a

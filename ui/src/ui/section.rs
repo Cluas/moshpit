@@ -145,6 +145,26 @@ impl IntoElement for Section {
             Item::Other(_, inset) => *inset == Inset::Lead,
         });
         let mut body = view().w_full();
+        let border_width = if matches!(variant, SectionVariant::Grouped | SectionVariant::Card) {
+            number("card-border-width")
+        } else {
+            0.0
+        };
+        if border_width > 0.0 {
+            // Drawn behind the rows so the 0.5 pt dark-mode specular rim never
+            // shrinks row width (NSH-GAPS #17) or intercepts touches (#24).
+            body = body.child(
+                view()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(number("radius-lg")))
+                    .border_curve(BorderCurve::Continuous)
+                    .border(px(border_width))
+                    .border_color(move || token("card-border"))
+                    .pointer_events(PointerEvents::None)
+                    .accessibility_elements_hidden(true),
+            );
+        }
         let mut first = true;
         if let Some(head) = head.filter(|_| variant == SectionVariant::Card) {
             body = body.child(head);
@@ -168,11 +188,10 @@ impl IntoElement for Section {
         let body = match variant {
             SectionVariant::Plain => body,
             SectionVariant::Grouped | SectionVariant::Card => body
+                .relative()
                 .bg(move || token("card-fill"))
                 .rounded(px(number("radius-lg")))
                 .border_curve(BorderCurve::Continuous)
-                .border(px(number("card-border-width")))
-                .border_color(move || token("card-border"))
                 .backdrop_blur(px(number("card-blur")))
                 // A row's press fills it inside the card's corners.
                 .overflow_hidden(),

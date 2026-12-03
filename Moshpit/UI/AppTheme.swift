@@ -77,7 +77,7 @@ struct AppTheme: Identifiable, Equatable {
 enum AppThemeCatalog {
     static let signalRoom = AppTheme(
         id: "signal-room", name: "Signal Room",
-        accentHex: "6C6BEF", accentPressedHex: "5652D6",
+        accentHex: "5E5CE6", accentPressedHex: "4A48C8",
         screenBGHex: "06070A", terminalBGHex: "030405", isBuiltIn: true)
 
     static let moshpitClassic = AppTheme(

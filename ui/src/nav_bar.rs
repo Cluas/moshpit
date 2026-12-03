@@ -51,8 +51,7 @@ use crate::{
         icon::{IconSize, Tone, icon},
         menu::{self, MenuEntry},
         motion::Duration,
-        tokens::token,
-        typography::TextToken,
+        tokens::{number, token},
     },
 };
 
@@ -164,7 +163,10 @@ const BACK_INSET: f32 = 7.0;
 /// without glass: what the bar's edges take off, so the text and the
 /// symbol sit on the margin as UIKit's do.
 const TEXT_PAD: f32 = 8.0;
-const SYMBOL_SLACK: f32 = (44.0 - 22.0) / 2.0;
+
+fn symbol_slack() -> f32 {
+    (44.0 - IconSize::Lg.points()) / 2.0
+}
 
 /// What a trailing button shows.
 pub enum BarContent {
@@ -538,7 +540,7 @@ pub(crate) fn edge_inset(content: &BarContent, glass: bool) -> f32 {
         BarContent::Text | BarContent::Busy(_) | BarContent::Close | BarContent::Confirm => {
             margin() - TEXT_PAD
         }
-        BarContent::Symbol(_) => margin() - SYMBOL_SLACK,
+        BarContent::Symbol(_) => margin() - symbol_slack(),
         BarContent::Circled(_) => margin(),
     }
 }
@@ -584,19 +586,20 @@ fn busy_text(
         .justify_center()
         .min_h(px(44.0))
         .px(px(TEXT_PAD))
+        .rounded(px(number("radius-sm")))
+        .border_curve(BorderCurve::Continuous)
         .opacity(move || if enabled.get() { 1.0_f32 } else { 0.4 })
-        .transition_all()
-        .duration(Duration::Fast.ms())
+        .transition()
+        .duration(move || Duration::Fast.ms())
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || token("ring")))
         .active(|s| s.opacity(0.2))
         .child(
             view()
                 .opacity(move || if busy.get() { 0.0_f32 } else { 1.0 })
                 .child(
-                    TextToken::Body
-                        .apply(text(label))
+                    bar_text(label)
                         .font_weight(weight)
-                        .text_color(move || token(Tone::Primary.token()))
-                        .number_of_lines(1u32),
+                        .text_color(move || token(Tone::Primary.token())),
                 ),
         )
         .child(when(

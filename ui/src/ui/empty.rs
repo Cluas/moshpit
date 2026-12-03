@@ -277,6 +277,37 @@ const PULSE_REST: f32 = 0.8;
 /// appearances (`muted` all but vanished on a dark card, R3's device shots).
 const BAR: &str = "secondary";
 
+/// A page's shared skeleton pulse (mirrors `status::Breath`): every
+/// [`SkeletonRow`] mounted under [`share_skeleton_pulse`] shares one native
+/// animation instead of spawning a separate looped animation per row.
+#[derive(Clone)]
+pub struct SkeletonPulse(AnimatedValue);
+
+/// Provides a shared pulse for every skeleton row on the page being built.
+/// With reduced motion, nothing is provided and every row rests at
+/// [`PULSE_REST`].
+pub fn share_skeleton_pulse() {
+    if reduce_motion() || use_context::<SkeletonPulse>().is_some() {
+        return;
+    }
+    let breath = animated_value(0.0);
+    let breathing = Animation::sequence([
+        Animation::timing(
+            &breath,
+            1.0,
+            Timing::new(SKELETON_MS / 2.0, Easing::EaseInOut),
+        ),
+        Animation::timing(
+            &breath,
+            0.0,
+            Timing::new(SKELETON_MS / 2.0, Easing::EaseInOut),
+        ),
+    ])
+    .looped(None);
+    effect(move || drop(breathing.start()));
+    provide_context(SkeletonPulse(breath));
+}
+
 /// A placeholder row ([`skeleton_row`]).
 pub struct SkeletonRow {
     leading: bool,
@@ -359,8 +390,12 @@ impl IntoElement for SkeletonRow {
         row = row.child(bars);
         row = if reduce_motion() {
             row.opacity(PULSE_REST)
+        } else if let Some(SkeletonPulse(shared)) = use_context::<SkeletonPulse>() {
+            // The page's shared skeleton pulse: one native animation for every
+            // skeleton row on it.
+            row.bind_opacity(&shared.interpolate(&[0.0, 1.0], &[PULSE_FULL, PULSE_LOW]))
         } else {
-            // One breath: full to half and back, on the token's period.
+            // One breath: full to low and back, on the token's period.
             let breath = animated_value(0.0);
             let breathing = Animation::sequence([
                 Animation::timing(

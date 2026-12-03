@@ -20,7 +20,7 @@ use crate::ui::{
     button::{IconButtonSize, Size, Variant, button, icon_button},
     icon::{IconSize, Tone, icon},
     motion::{Duration, ENTER, LEAVE, distance},
-    tokens::{SHADOW_LG, number, token},
+    tokens::{SHADOW_LG, apply_shadow_lg, number, shadow_box, token},
     typography::TextToken,
 };
 
@@ -266,24 +266,14 @@ impl IntoElement for Banner {
                 row = row.child(close);
             }
             let mut banner = if floating {
-                view()
-                    .w_full()
-                    .rounded(px(number("radius")))
-                    .border_curve(BorderCurve::Continuous)
-                    .bg(move || token("popover"))
-                    // Read where it is drawn, as the toast's: the shadow
-                    // follows the appearance it shows in.
-                    .style_with(move |s| {
-                        s.shadow([BoxShadow {
-                            offset_x: px(0.0),
-                            offset_y: px(SHADOW_LG.y),
-                            blur: px(SHADOW_LG.blur),
-                            spread: px(0.0),
-                            color: color(token("shadow-lg")).into(),
-                            inset: false,
-                        }])
-                    })
-                    .child(row)
+                apply_shadow_lg(
+                    view()
+                        .w_full()
+                        .rounded(px(number("radius")))
+                        .border_curve(BorderCurve::Continuous)
+                        .bg(move || token("popover")),
+                )
+                .child(row)
             } else {
                 row
             };
@@ -536,14 +526,7 @@ fn surface(toasts: Toasts, item: ReadSignal<Shown>, test_id: Option<SharedString
         .border_color(move || token("border-strong"))
         .transition()
         .style_with(move |s| {
-            let s = s.shadow([BoxShadow {
-                offset_x: px(0.0),
-                offset_y: px(SHADOW_LG.y),
-                blur: px(SHADOW_LG.blur),
-                spread: px(0.0),
-                color: color(token("shadow-lg")).into(),
-                inset: false,
-            }]);
+            let s = s.shadow([shadow_box(SHADOW_LG, "shadow-lg")]);
             if ending() {
                 s.duration(Duration::Base.ms()).ease_in()
             } else {

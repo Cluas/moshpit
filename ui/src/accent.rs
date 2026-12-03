@@ -36,11 +36,11 @@ use crate::{
     ui::{
         alert::{AlertDialogOptions, alert_dialog, delete_title},
         empty::{EmptyVariant, empty},
-        page::page,
+        page::{content_width, page},
         row::PADDING_X,
         section::{Inset, Section, section},
         swatch::swatch,
-        tokens::{number, token},
+        tokens::token,
     },
 };
 
@@ -141,7 +141,9 @@ pub fn columns(width: f32) -> (usize, f32) {
 #[component]
 pub fn AccentScreen(props: ScreenProps) -> impl IntoElement {
     let channel = Channel::find(props.surface.get_untracked());
-    let bar = BarMetrics::or_standard(channel.as_ref().and_then(|c| c.params().bar));
+    let params = channel.as_ref().map(|c| c.params()).unwrap_or_default();
+    let bar = BarMetrics::or_standard(params.bar);
+    let back_title = params.back.unwrap_or_else(|| t!("Settings"));
     let built_in = signal(Vec::<Accent>::new());
     let custom = signal(Vec::<Accent>::new());
     // None until the host's first post: then a later change of the pick is
@@ -182,9 +184,9 @@ pub fn AccentScreen(props: ScreenProps) -> impl IntoElement {
         let tell = tell.clone();
         move || tell(json!({"ev": "add"}))
     };
-    // The card's content width: the page's, less the page's and the card's
-    // insets on both sides.
-    let width = move || window().width.0 - 2.0 * (number("space-page") + PADDING_X);
+    // The card's content width: the page's centered column (capped at
+    // `content-max-width` on iPad), less the card's horizontal padding.
+    let width = move || (content_width() - 2.0 * PADDING_X).max(0.0);
     let built_in_section = {
         let select = select.clone();
         dynamic(move || {
@@ -227,7 +229,7 @@ pub fn AccentScreen(props: ScreenProps) -> impl IntoElement {
     });
     let nav = nav_bar::nav_bar(nav_bar::NavBar {
         metrics: bar,
-        back_title: t!("Settings"),
+        back_title,
         title: nav_bar::fixed(t!("Accent")),
         leading: None,
         trailing: vec![nav_bar::BarButton {

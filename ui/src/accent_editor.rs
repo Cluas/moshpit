@@ -38,7 +38,9 @@ use crate::{
     screen::Screen,
     theme::{self, AppTheme},
     ui::{
+        button::Size as ButtonSize,
         field::{field, text_input},
+        icon::IconSize,
         notice::{BannerTone, banner},
         page::page,
         row::{GAP, HEIGHT_MD, PADDING_X, row as list_row},
@@ -307,7 +309,7 @@ fn preview(accent: impl Fn() -> Rgba + Copy + 'static) -> AnyElement {
     let dark = move |name: &'static str| move || AdaptiveColor::from(derived(accent())(name).1);
     let light = move |name: &'static str| move || AdaptiveColor::from(derived(accent())(name).0);
     let connect = view()
-        .min_h(px(36.0))
+        .min_h(px(ButtonSize::Md.height()))
         .px(px(16.0))
         .justify_center()
         .rounded(px(number("radius")))
@@ -356,18 +358,27 @@ fn preview(accent: impl Fn() -> Rgba + Copy + 'static) -> AnyElement {
         .child(status(t!("warn"), "warning-text"))
         .child(status(t!("ok"), "success-text"))
         .child(status(t!("err"), "destructive-text"))
-        .child(dynamic(move || {
-            // The check in the accent's own text color, not the app's.
-            let tint = derived(accent())("primary-text").1;
-            untracked(move || {
-                native("moshpit/symbol")
-                    .flex_shrink_0()
-                    .prop("name", json!("checkmark"))
-                    .prop("pointSize", json!(13.0))
-                    .prop("weight", json!("semibold"))
-                    .prop("color", json!(theme::hex_string(tint)))
-            })
-        }));
+        .child(
+            view()
+                .w(move || px(IconSize::Sm.points_now()))
+                .h(move || px(IconSize::Sm.points_now()))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .child(dynamic(move || {
+                    // The check in the draft accent's own text color, sized
+                    // through `IconSize::Sm` (never a hard-coded pointSize).
+                    let tint = derived(accent())("primary-text").1;
+                    let points = IconSize::Sm.points_now();
+                    untracked(move || {
+                        native("moshpit/symbol")
+                            .prop("name", json!("checkmark"))
+                            .prop("pointSize", json!(points))
+                            .prop("weight", json!(IconSize::Sm.weight()))
+                            .prop("color", json!(theme::hex_string(tint)))
+                    })
+                })),
+        );
     let card = view()
         .w_full()
         .pt(px(PADDING_X))
@@ -393,12 +404,14 @@ fn preview(accent: impl Fn() -> Rgba + Copy + 'static) -> AnyElement {
         .child(sample(
             t!("Dark"),
             dark("card"),
+            dark("muted-foreground"),
             dark("primary-text"),
             "accent-editor-dark-text",
         ))
         .child(sample(
             t!("Light"),
             light("card"),
+            light("muted-foreground"),
             light("primary-text"),
             "accent-editor-light-text",
         ));
@@ -422,10 +435,12 @@ fn preview(accent: impl Fn() -> Rgba + Copy + 'static) -> AnyElement {
 }
 
 /// The accent as text where an appearance puts it: `ink` on `ground` (the
-/// appearance's card), named `label` over it.
+/// appearance's card), named `label` over it in that appearance's own
+/// `muted` ink so it reads at AA contrast regardless of the host appearance.
 fn sample(
     label: String,
     ground: impl Fn() -> AdaptiveColor + 'static,
+    muted: impl Fn() -> AdaptiveColor + 'static,
     ink: impl Fn() -> AdaptiveColor + 'static,
     id: &'static str,
 ) -> View {
@@ -445,7 +460,7 @@ fn sample(
             TextToken::Caption
                 .apply(text(label))
                 .number_of_lines(1u32)
-                .text_color(move || token("muted-foreground")),
+                .text_color(muted),
         )
         .child(
             TextToken::Headline
