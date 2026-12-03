@@ -30,7 +30,7 @@ pub fn terminal_cursor_color(id: String, theme: String, light: bool) -> u32 {
 mod tests {
     use super::*;
 
-    const SIGNAL_ROOM: &str = r##"{"accent":"#6C6BEF","accentPressed":"#5652D6","screenBG":"#06070A","terminalBG":"#030405"}"##;
+    const SIGNAL_ROOM: &str = r##"{"accent":"#5E5CE6","accentPressed":"#4A48C8","screenBG":"#06070A","terminalBG":"#030405"}"##;
     const TERMINAL_GREEN: &str = r##"{"accent":"#2FA871","accentPressed":"#25865A","screenBG":"#060B08","terminalBG":"#030503"}"##;
 
     fn drawn(id: &str, theme: &str) -> u32 {
@@ -47,7 +47,7 @@ mod tests {
             terminal_cursor_color("green".into(), SIGNAL_ROOM.into(), true),
             0x1F9D_55FF
         );
-        assert_eq!(drawn("accent", SIGNAL_ROOM), 0x6C6B_EFFF);
+        assert_eq!(drawn("accent", SIGNAL_ROOM), 0x5E5C_E6FF);
         assert_ne!(drawn("green", SIGNAL_ROOM), drawn("accent", SIGNAL_ROOM));
         assert_eq!(
             drawn("teal", SIGNAL_ROOM),
