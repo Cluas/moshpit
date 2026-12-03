@@ -113,7 +113,7 @@ struct Smoke {
 
         // Shortcuts and their bytes.
         let shortcuts = ShortcutStoreHandle(host: host, mode: .system)
-        check(shortcuts.toolbar().map(\.chipLabel) == ["esc", "tab", "^C", "paste", "✛", "mic", "img", "files"], "the default toolbar")
+        check(shortcuts.toolbar().map(\.chipLabel) == ["esc", "tab", "ctrl", "^C", "⇧Tab", "/", "✛", "mic", "paste", "img", "files"], "the default toolbar")
         let twoStep = shortcuts.shortcuts().first { $0.chipLabel == "⇥⏎" }!
         check(try storeShortcutStages(shortcut: twoStep) == [Data([0x09]), Data([0x0D])], "⇥⏎ is two writes")
 

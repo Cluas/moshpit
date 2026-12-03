@@ -62,7 +62,7 @@ pub(crate) fn height(compact: bool, keyboard_up: bool) -> f32 {
     if compact {
         38.0
     } else if keyboard_up {
-        touch_target()
+        44.0
     } else {
         KEY_HEIGHT + 16.0
     }
@@ -977,7 +977,9 @@ mod tests {
 
     #[test]
     fn the_bar_is_a_key_and_8_pt_around_it_and_trims_in_ipad_landscape() {
-        assert_eq!(height(false), 52.0);
-        assert_eq!(height(true), 38.0);
+        assert_eq!(height(false, false), 52.0);
+        assert_eq!(height(false, true), 44.0);
+        assert_eq!(height(true, false), 38.0);
+        assert_eq!(height(true, true), 38.0);
     }
 }
