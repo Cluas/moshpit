@@ -473,11 +473,19 @@ fn what_the_user_does_reaches_the_host() {
     };
     assert_eq!(
         items("card-menu-gpu-01"),
-        ["open", "edit", "disconnect", "delete"]
+        [
+            "open",
+            "new-agent-task",
+            "host-setup",
+            "refresh",
+            "edit",
+            "disconnect",
+            "delete",
+        ]
     );
     assert_eq!(
         items("card-menu-edge"),
-        ["connect", "edit", "disconnect", "delete"]
+        ["connect", "edit", "dismiss", "delete"]
     );
     let menu = natives
         .find("moshpit/action-menu", "card-menu-gpu-01")
@@ -1375,13 +1383,16 @@ fn a_dead_card_says_its_jump_host_was_deleted() {
             leg: None,
         });
         let (mut app, channel, _) = phone(params);
+        let heard = hear(&channel);
         show(&mut app, &channel, vec![dead]);
-        find(&mut app, "id:card-dead-box");
+        find(&mut app, "id:card-edit-box");
         assert!(
             app.screen().texts().iter().any(|t| t.contains(sentence)),
             "{sentence}: {:?}",
             app.screen().texts()
         );
+        app.press("id:card-edit-box").unwrap();
+        assert_eq!(next(&heard), json!({"ev": "edit", "connection": "c-box"}));
         channel.close();
     }
 }
@@ -1445,6 +1456,17 @@ fn home_asks_about_the_pets_icon_and_tells_the_host_the_answer() {
     };
     let offer =
         |keep_default: bool| json!({"id": "tun", "species": "tun", "keep_default": keep_default});
+    let quiet_hosts = || {
+        let mut list = hosts();
+        if let Some(ctrl) = list[0].control.as_mut() {
+            for h in &mut ctrl.hooks {
+                if h.state.as_deref() == Some("attention") {
+                    h.state = Some("working".into());
+                }
+            }
+        }
+        list
+    };
     for (answer, keep_default) in [("home-icon-change", false), ("home-icon-not-yet", true)] {
         let (mut app, channel, _) = phone(Params::default());
         let heard = hear(&channel);
@@ -1455,7 +1477,15 @@ fn home_asks_about_the_pets_icon_and_tells_the_host_the_answer() {
             !app.screen().shows("Make Tun the app icon?"),
             "no offer, no card"
         );
+        // While someone waits in NEEDS YOU, the icon offer stays suppressed.
         post(&mut app, &channel, &pet(Some(offer(keep_default))));
+        find(&mut app, "id:home-needs-you");
+        assert!(
+            !app.screen().shows("Make Tun the app icon?"),
+            "hidden while NEEDS YOU is active"
+        );
+        // Once nobody waits, the offer appears below the summary line.
+        show(&mut app, &channel, quiet_hosts());
         find(&mut app, "text:Make Tun the app icon?");
         for id in ["home-icon-change", "home-icon-not-yet"] {
             let bounds = node(&app.screen().layout_nodes(), id).bounds;
@@ -1978,9 +2008,16 @@ fn the_pet_dropped_on_another_hosts_card_moves_there_and_stays() {
         .unwrap_or_else(|| panic!("no spot: {told:?}"));
     assert!(spot > 0.0, "toward the leading end: {spot}");
     let (x1, y1) = pet_at(&app);
+    // Landing on a non-first card adds 20 pt top clearance (24 + 20 = 44 pt)
+    // so the 39 pt perched pet never overlaps the previous card's bottom row.
+    let beta_after = card_top(&app, "home-card-beta");
     assert!(
-        (y1 - (beta - 39.0)).abs() < 1.0,
-        "on beta's edge: {y1} {beta}"
+        beta_after >= beta + 19.0,
+        "extra clearance above beta: {beta} -> {beta_after}"
+    );
+    assert!(
+        (y1 - (beta_after - 39.0)).abs() < 1.0,
+        "on beta's edge: {y1} {beta_after}"
     );
     assert!(
         (x0 - x1 - 100.0).abs() < 25.0,
@@ -1992,12 +2029,19 @@ fn the_pet_dropped_on_another_hosts_card_moves_there_and_stays() {
     kept["spot"] = json!(spot);
     post(&mut app, &channel, &kept.to_string());
     app.wait(std::time::Duration::from_millis(300)).unwrap();
-    assert!((pet_at(&app).1 - (beta - 39.0)).abs() < 1.0, "kept on beta");
+    let beta_kept = card_top(&app, "home-card-beta");
+    assert!(
+        (pet_at(&app).1 - (beta_kept - 39.0)).abs() < 1.0,
+        "kept on beta"
+    );
     // Let go over nothing (far below the cards), it crawls back to beta.
     app.drag("id:home-pet", nsh_core::geometry::point(px(0.0), px(400.0)))
         .unwrap();
     app.wait(std::time::Duration::from_millis(1500)).unwrap();
-    assert!((pet_at(&app).1 - (beta - 39.0)).abs() < 1.0, "back on beta");
+    assert!(
+        (pet_at(&app).1 - (card_top(&app, "home-card-beta") - 39.0)).abs() < 1.0,
+        "back on beta"
+    );
     channel.close();
 }
 
@@ -2059,5 +2103,131 @@ fn the_pet_dragged_along_the_edge_holds_on_there_and_can_be_dragged_again() {
         "dragged again from where it was: {first} → {second}"
     );
     assert!(at(&app) < moved);
+    channel.close();
+}
+
+/// Tapping a host card's "1 waiting" badge jumps directly to its waiting pane.
+#[test]
+fn tapping_the_waiting_badge_opens_the_waiting_pane() {
+    let (mut app, channel, _) = phone(Params::default());
+    let heard = hear(&channel);
+    show(&mut app, &channel, hosts());
+    find(&mut app, "id:card-waiting-gpu-01");
+    app.press("id:card-waiting-gpu-01").unwrap();
+    assert_eq!(
+        next(&heard),
+        json!({"ev": "pane", "connection": GPU, "pane": "w3:p1"})
+    );
+    channel.close();
+}
+
+/// A stalled tmux card offers an inline "Open a plain shell" escape hatch,
+/// and a local-network dead card offers "Open Settings".
+#[test]
+fn stalled_and_local_network_cards_offer_inline_escape_actions() {
+    use moshpit_ui::home::model::{Unreachable, UnreachableReason};
+    let (mut app, channel, natives) = phone(Params::default());
+    let heard = hear(&channel);
+    let stalled = Connection {
+        id: "c-stall".into(),
+        name: "stall".into(),
+        initial: "S".into(),
+        user: "me".into(),
+        host: "stall.example.com".into(),
+        link: Link::Stalled,
+        ..Connection::default()
+    };
+    let mut lan_dead = Connection {
+        id: "c-lan".into(),
+        name: "lan".into(),
+        initial: "L".into(),
+        user: "me".into(),
+        host: "192.168.1.20".into(),
+        link: Link::Dead,
+        ..Connection::default()
+    };
+    lan_dead.failure = Some(ConnectionFailure {
+        reason: FailureReason::Unreachable,
+        detail: String::new(),
+        unreachable: Some(Unreachable {
+            host: "192.168.1.20".into(),
+            port: 22,
+            why: UnreachableReason::NoRoute,
+            local_network: true,
+        }),
+        leg: None,
+    });
+    show(&mut app, &channel, vec![stalled, lan_dead]);
+    find(&mut app, "id:card-open-plain-shell-stall");
+    find(&mut app, "id:card-open-settings-lan");
+
+    app.press("id:card-open-plain-shell-stall").unwrap();
+    assert_eq!(
+        next(&heard),
+        json!({"ev": "open-plain-shell", "connection": "c-stall"})
+    );
+    app.press("id:card-open-settings-lan").unwrap();
+    assert_eq!(next(&heard), json!({"ev": "open-ios-settings"}));
+
+    let menu = natives
+        .find("moshpit/action-menu", "card-menu-stall")
+        .unwrap();
+    let ids: Vec<String> = natives
+        .prop(menu, "items")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(ids.contains(&"open-plain-shell".to_owned()), "{ids:?}");
+    channel.close();
+}
+
+/// HostCare's first-time notification consent surfaces inline on the live host
+/// card, naming the detected agents dynamically.
+#[test]
+fn inline_host_care_consent_lists_detected_agents_and_tells_the_host() {
+    let (mut app, channel, _) = phone(Params::default());
+    let heard = hear(&channel);
+    show(&mut app, &channel, hosts());
+    post(
+        &mut app,
+        &channel,
+        &json!({
+            "op": "consent",
+            "consent": {
+                "connection": GPU,
+                "label": "gpu-01",
+                "agents": ["Claude Code", "Codex"]
+            }
+        })
+        .to_string(),
+    );
+    find(&mut app, "id:card-consent-gpu-01");
+    assert!(
+        app.screen()
+            .shows("Enable agent notifications for Claude Code, Codex?"),
+        "{:?}",
+        app.screen().texts()
+    );
+    app.press("id:card-consent-enable-gpu-01").unwrap();
+    assert_eq!(
+        next(&heard),
+        json!({"ev": "consent-grant", "connection": GPU})
+    );
+    app.press("id:card-consent-later-gpu-01").unwrap();
+    assert_eq!(
+        next(&heard),
+        json!({"ev": "consent-dismiss", "connection": GPU})
+    );
+    app.press("id:card-consent-decline-gpu-01").unwrap();
+    assert_eq!(
+        next(&heard),
+        json!({"ev": "consent-decline", "connection": GPU})
+    );
+    post(&mut app, &channel, r#"{"op":"consent","consent":null}"#);
+    app.wait_for_gone("id:card-consent-gpu-01", std::time::Duration::from_secs(2))
+        .unwrap();
     channel.close();
 }

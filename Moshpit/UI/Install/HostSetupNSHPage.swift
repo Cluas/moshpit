@@ -44,6 +44,7 @@ struct HostSetupNSHPage: View {
     @State private var failed = false
     @State private var screen = HostSetupScreenModel()
     @State private var page: UInt64?
+    @State private var quickSetupTask: Task<Void, Never>?
 
     var body: some View {
         if failed {
@@ -68,6 +69,8 @@ struct HostSetupNSHPage: View {
                 }
                 .onChange(of: message) { _, new in screen.update(new) }
                 .onDisappear {
+                    quickSetupTask?.cancel()
+                    quickSetupTask = nil
                     if let page { source.closeSetup(page) }
                 }
         }
@@ -77,11 +80,103 @@ struct HostSetupNSHPage: View {
     private func handle(_ message: [String: Any]) {
         guard let ev = message["ev"] as? String else { return }
         if ev == "done" {
+            quickSetupTask?.cancel()
             dismiss()
             return
         }
         guard let page else { return }
+        if ev == "setup-all" {
+            startQuickSetup(page: page)
+            return
+        }
         source.setupEvent(page, ev, agent: message["id"] as? String)
+    }
+
+    /// Runs one-tap setup and verification sequentially over the core's
+    /// existing step events: install & test status scripts for detected agents,
+    /// then pair & verify push notifications.
+    private func startQuickSetup(page: UInt64) {
+        quickSetupTask?.cancel()
+        quickSetupTask = Task { @MainActor in
+            guard let initial = SetupSnapshot.parse(source.setupMessage(page)) else { return }
+            let detected = initial.agents.filter { $0.found == true && $0.status != "current" }
+            let targetIds: [String] = detected.isEmpty
+                ? (initial.hooks != "current" ? [initial.agent.id] : [])
+                : detected.map(\.id)
+
+            for agentId in targetIds {
+                guard !Task.isCancelled else { return }
+                if let now = SetupSnapshot.parse(source.setupMessage(page)), now.agent.id != agentId {
+                    source.setupEvent(page, "agent", agent: agentId)
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+                source.setupEvent(page, "install-hooks", agent: nil)
+                guard let afterInstall = await waitUntilIdle(page: page),
+                      afterInstall.error == nil, afterInstall.confirm == nil else { return }
+                if afterInstall.hooks == "current", testPane != nil {
+                    source.setupEvent(page, "prove-hooks", agent: nil)
+                    _ = await waitUntilIdle(page: page)
+                }
+            }
+
+            guard !Task.isCancelled,
+                  let beforePair = SetupSnapshot.parse(source.setupMessage(page)),
+                  beforePair.error == nil else { return }
+            let canPair = beforePair.relayError == nil
+                && (beforePair.facts?.missingForPush ?? []).isEmpty
+            if canPair, beforePair.pairing != "current" {
+                source.setupEvent(page, "pair", agent: nil)
+                guard let afterPair = await waitUntilIdle(page: page),
+                      afterPair.error == nil else { return }
+                if afterPair.pairing == "current" {
+                    source.setupEvent(page, "prove-push", agent: nil)
+                    _ = await waitUntilIdle(page: page)
+                }
+            }
+        }
+    }
+
+    /// Polls `source.setupMessage(page)` until the core leaves `idle` (or
+    /// already started) and returns to `idle`, bounded at 30 s.
+    private func waitUntilIdle(page: UInt64) async -> SetupSnapshot? {
+        let deadline = ContinuousClock.now + .seconds(30)
+        // Give the core one tick to enter Working/Proving before reading Idle.
+        try? await Task.sleep(for: .milliseconds(150))
+        while ContinuousClock.now < deadline {
+            guard !Task.isCancelled else { return nil }
+            if let snap = SetupSnapshot.parse(source.setupMessage(page)), snap.phase == "idle" {
+                return snap
+            }
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+        return SetupSnapshot.parse(source.setupMessage(page))
+    }
+}
+
+/// Minimal decoded view of `{"op": "host-setup", …}` used by the one-tap
+/// setup orchestrator.
+private struct SetupSnapshot: Decodable {
+    struct Agent: Decodable {
+        let id: String
+        let status: String
+        let found: Bool?
+    }
+    struct Facts: Decodable {
+        let missingForPush: [String]
+    }
+    let phase: String
+    let error: String?
+    let confirm: String?
+    let hooks: String
+    let pairing: String
+    let relayError: String?
+    let facts: Facts?
+    let agent: Agent
+    let agents: [Agent]
+
+    static func parse(_ json: String?) -> SetupSnapshot? {
+        guard let json, let data = json.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(SetupSnapshot.self, from: data)
     }
 }
 

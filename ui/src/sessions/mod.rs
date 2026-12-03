@@ -204,11 +204,26 @@ pub fn SessionsScreen(props: ScreenProps) -> impl IntoElement {
         })
     });
     let title = move || connection.with(|c| c.as_ref().map(|c| c.name.clone()).unwrap_or_default());
+    let is_herdr = computed(move || {
+        connection.with(|c| {
+            c.as_ref()
+                .and_then(|c| c.control.as_ref())
+                .is_some_and(|control| control.mux == Mux::Herdr)
+        })
+    });
     let new_session = {
         let tell = tell.clone();
         move || {
             if let Some(id) = id() {
                 tell(Intent::NewSession(id).event());
+            }
+        }
+    };
+    let new_agent_task = {
+        let tell = tell.clone();
+        move || {
+            if let Some(id) = id() {
+                tell(Intent::NewAgentTask(id).event());
             }
         }
     };
@@ -232,30 +247,62 @@ pub fn SessionsScreen(props: ScreenProps) -> impl IntoElement {
     )
     .refreshing(move || refreshing.get())
     .on_refresh(move |_: &()| refresh());
-    let trailing = vec![BarButton {
-        label: t!("New Session"),
-        content: BarContent::Symbol("plus"),
-        enabled: computed(move || live.get()),
-        emphasized: false,
-        test_id: "sessions-new",
-        on_press: Box::new(new_session),
-        menu: None,
-    }];
+    let bar_view = {
+        let tell = tell.clone();
+        dynamic(move || {
+            let herdr = is_herdr.get();
+            let (back, title, new_session, new_agent_task, tell) = (
+                back.clone(),
+                title.clone(),
+                new_session.clone(),
+                new_agent_task.clone(),
+                tell.clone(),
+            );
+            untracked(move || {
+                let mut trailing = Vec::new();
+                if herdr {
+                    trailing.push(BarButton {
+                        label: t!("New Agent Task"),
+                        content: BarContent::Symbol("sparkles"),
+                        enabled: computed(move || live.get()),
+                        emphasized: false,
+                        test_id: "sessions-new-agent-task",
+                        on_press: Box::new(new_agent_task),
+                        menu: None,
+                    });
+                }
+                trailing.push(BarButton {
+                    label: if herdr {
+                        t!("New Workspace")
+                    } else {
+                        t!("New Session")
+                    },
+                    content: BarContent::Symbol("plus"),
+                    enabled: computed(move || live.get()),
+                    emphasized: false,
+                    test_id: "sessions-new",
+                    on_press: Box::new(new_session),
+                    menu: None,
+                });
+                nav_bar::nav_bar(NavBar {
+                    metrics: bar,
+                    back_title: back,
+                    title: Box::new(title),
+                    leading: None,
+                    trailing,
+                    on_back: Box::new(move || tell(json!({"ev": "back"}))),
+                    scrolled,
+                })
+            })
+        })
+    };
     view()
         .flex_1()
         .relative()
         .bg(move || token("background"))
         .test_id("sessions")
         .child(list)
-        .child(nav_bar::nav_bar(NavBar {
-            metrics: bar,
-            back_title: back,
-            title: Box::new(title),
-            leading: None,
-            trailing,
-            on_back: Box::new(move || tell(json!({"ev": "back"}))),
-            scrolled,
-        }))
+        .child(bar_view)
 }
 
 /// What the page shows under its bar: the banners, then the sessions or
@@ -275,16 +322,24 @@ fn body(
     if !live.get() {
         let id = host.id.clone();
         let tell = tell.clone();
-        parts.push(
-            banner(BannerTone::Warning, || t!("Disconnected").into())
+        let status_banner = match host.link {
+            Link::Connecting | Link::Attaching => {
+                banner(BannerTone::Info, || t!("Connecting…").into())
+                    .icon("arrow.triangle.2.circlepath")
+                    .test_id("sessions-offline")
+            }
+            Link::Reconnecting => banner(BannerTone::Info, || t!("Reconnecting…").into())
+                .icon("arrow.triangle.2.circlepath")
+                .test_id("sessions-offline"),
+            _ => banner(BannerTone::Warning, || t!("Disconnected").into())
                 .icon("bolt.slash")
                 .action(t!("Reconnect"), move || {
                     tell(Intent::Connect(id.clone()).event())
                 })
                 .action_test_id("sessions-reconnect")
-                .test_id("sessions-offline")
-                .into_element(),
-        );
+                .test_id("sessions-offline"),
+        };
+        parts.push(status_banner.into_element());
     }
     let Some(control) = host.control.clone() else {
         return parts;
@@ -408,12 +463,14 @@ fn session_card(
         let (connection, session, tell) = (connection.to_owned(), session.clone(), tell.clone());
         let sessions = group.all_sessions.clone();
         let active = group.active_session.clone();
+        let active_agents = group.active_agent_sessions.clone();
         head = head.on_press(move || {
             toggle_session(
                 &connection,
                 &session,
                 &sessions,
                 active.as_deref(),
+                &active_agents,
                 disclosure,
                 &tell,
             )
@@ -573,10 +630,13 @@ fn toggle_session(
     session: &str,
     sessions: &[String],
     active: Option<&str>,
+    active_agents: &HashSet<String>,
     disclosure: Signal<Disclosure>,
     tell: &Tell,
 ) {
-    let mut next = disclosure.get_untracked().settled(sessions, active);
+    let mut next = disclosure
+        .get_untracked()
+        .settled(sessions, active, active_agents);
     if !next.collapsed.remove(session) {
         next.collapsed.insert(session.to_owned());
     }

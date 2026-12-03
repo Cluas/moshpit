@@ -777,3 +777,21 @@ fn the_page_names_its_host_in_the_apps_language() {
     shows_all(&app, &["配置 gpu-01", "dev@192.0.2.10:2222"]);
     channel.close();
 }
+
+#[test]
+fn quick_setup_triggers_setup_all_and_hides_when_current() {
+    let (mut app, channel) = start(Screen::HostSetup, Params::default(), "hostsetup");
+    let told = hear(&channel);
+    post_setup(&mut app, &channel, fresh());
+    app.wait_for("id:hostsetup-setup-all").unwrap();
+    app.press("id:hostsetup-setup-all").unwrap();
+    assert_eq!(next(&told), json!({"ev": "setup-all"}));
+
+    post_setup(&mut app, &channel, installed());
+    app.wait_for("id:hostsetup-remove-everything").unwrap();
+    assert!(
+        !has(&app, "hostsetup-setup-all"),
+        "hides once scripts and pairing are current"
+    );
+    channel.close();
+}

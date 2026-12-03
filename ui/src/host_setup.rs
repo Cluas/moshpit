@@ -549,12 +549,38 @@ fn unread(steps: Steps) -> AnyElement {
     said.into_element()
 }
 
-/// The host as read: its sections, `space-6` apart as the page's are.
+/// Whether one-tap setup has work left to do on this host: any detected
+/// agent's status scripts need install/update, or push pairing isn't current
+/// (and isn't blocked by missing host tools or relay credential).
+pub fn needs_quick_setup(s: &HostSetup) -> bool {
+    let any_found = s.agents.iter().any(|a| a.found == Some(true));
+    let hooks_need_work = if any_found {
+        s.agents
+            .iter()
+            .any(|a| a.found == Some(true) && a.status != Status::Current)
+    } else {
+        s.hooks != Status::Current
+    };
+    let can_pair = s.relay_error.is_none()
+        && s.facts
+            .as_ref()
+            .is_none_or(|f| f.missing_for_push.is_empty());
+    let pairing_needs_work = can_pair && s.pairing != Status::Current;
+    hooks_need_work || pairing_needs_work
+}
+
+/// The host as read: a top one-tap setup path when anything still needs
+/// configuration, followed by the granular diagnostic and troubleshooting
+/// sections, `space-6` apart as the page's are.
 fn sections(steps: Steps) -> AnyElement {
     let state = steps.state;
     view()
         .w_full()
         .gap(px(page::BETWEEN))
+        .child(when(move || read(state, needs_quick_setup), {
+            let steps = steps.clone();
+            move || quick_setup_section(steps.clone())
+        }))
         .child(host_group(state))
         .child(hooks_group(steps.clone()))
         .child(push_group(steps.clone()))
@@ -562,6 +588,31 @@ fn sections(steps: Steps) -> AnyElement {
             move || read(state, |s| s.removable),
             move || remove_section(steps.clone()),
         ))
+        .into_element()
+}
+
+/// One-tap primary setup card at the top of Host Setup: installs status
+/// scripts for detected agents, pairs push notifications, and runs
+/// verification automatically while keeping granular controls below.
+fn quick_setup_section(steps: Steps) -> AnyElement {
+    let state = steps.state;
+    let action = steps
+        .step(
+            || t!("Set up & verify"),
+            RowTone::Primary,
+            "setup-all",
+            move || read(state, needs_quick_setup),
+            "hostsetup-setup-all",
+        )
+        .leading_tile("wand.and.stars")
+        .subtitle(t!(
+            "Installs status scripts, pairs push notifications, and verifies the chain."
+        ))
+        .wrap_subtitle();
+    section()
+        .header(t!("Quick setup"))
+        .row(action)
+        .test_id("hostsetup-quick-setup")
         .into_element()
 }
 
@@ -594,7 +645,14 @@ impl Steps {
             tell,
         } = self.clone();
         let running = Rc::new(move || {
-            read(state, |s| s.phase == Phase::Working) && pending.get() == Some(ev)
+            let active = if ev == "setup-all" {
+                read(state, |s| {
+                    matches!(s.phase, Phase::Working | Phase::Proving)
+                })
+            } else {
+                read(state, |s| s.phase == Phase::Working)
+            };
+            active && pending.get() == Some(ev)
         });
         let spinning = running.clone();
         row("")
@@ -1233,5 +1291,24 @@ mod tests {
         assert!(error.contains("installed"), "{error}");
         let error = Message::parse(r#"{"op":"keys"}"#).unwrap_err();
         assert!(error.contains("no op"), "{error}");
+    }
+
+    #[test]
+    fn quick_setup_tracks_remaining_work() {
+        let mut s = setup();
+        assert!(needs_quick_setup(&s), "fresh host needs setup");
+
+        s.hooks = Status::Current;
+        s.agent.status = Status::Current;
+        s.agents[0].status = Status::Current;
+        assert!(needs_quick_setup(&s), "still needs push pairing");
+
+        s.pairing = Status::Current;
+        assert!(!needs_quick_setup(&s), "all current: quick setup hides");
+
+        // Blocked on relay error with hooks current: nothing quick setup can do.
+        s.pairing = Status::Absent;
+        s.relay_error = Some("no token".into());
+        assert!(!needs_quick_setup(&s));
     }
 }

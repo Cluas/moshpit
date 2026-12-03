@@ -927,6 +927,16 @@ impl Connection {
             .filter(|a| a.state == AgentState::NeedsYou)
             .count()
     }
+
+    /// The first waiting agent's pane on this connection, in NEEDS YOU's order
+    /// (longest waiting first), for jumping straight from the card's waiting
+    /// badge to the pane that needs attention.
+    pub fn first_waiting_pane(&self) -> Option<String> {
+        needs_you(std::slice::from_ref(self), "")
+            .into_iter()
+            .next()
+            .map(|w| w.row.pane)
+    }
 }
 
 /// What the status line says and where its tap goes.
@@ -1456,8 +1466,10 @@ pub enum CardBody {
         /// The jump host whose leg failed, said first.
         leg: Option<String>,
     },
-    /// The server turned the credentials down: "Edit connection…".
-    EditConnection,
+    /// The connection's own config caused the failure (credentials refused, or
+    /// its jump host was deleted, chained or unresolved): "Edit Connection"
+    /// instead of a fruitless reconnect loop.
+    EditConnection { reason: FailureReason },
     /// tmux's attach never confirmed: "Retry connecting tmux" (⋯ also has
     /// "Open a plain shell").
     RetryAttach,
@@ -1482,7 +1494,12 @@ pub fn card_body(connection: &Connection, idle_expanded: bool, fallback: &str) -
         },
         Link::Stalled => CardBody::RetryAttach,
         Link::Dead => match connection.failure.as_ref().map(|f| f.reason) {
-            Some(FailureReason::Auth) => CardBody::EditConnection,
+            Some(
+                reason @ (FailureReason::Auth
+                | FailureReason::ViaDeleted
+                | FailureReason::ViaChained
+                | FailureReason::ViaUnresolved),
+            ) => CardBody::EditConnection { reason },
             reason => CardBody::Reconnect {
                 lost_at: connection.lost_at,
                 reason,
@@ -1929,5 +1946,63 @@ mod tests {
         // A dead session is not live, and its stale stamps wait on no one.
         let gone = super::status(&[saved, dead]);
         assert_eq!((gone.live, gone.waiting, gone.target), (0, 0, None));
+    }
+
+    #[test]
+    fn dead_config_failures_route_to_edit_connection() {
+        for reason in [
+            FailureReason::Auth,
+            FailureReason::ViaDeleted,
+            FailureReason::ViaChained,
+            FailureReason::ViaUnresolved,
+        ] {
+            let dead = Connection {
+                id: "c".into(),
+                name: "box".into(),
+                link: Link::Dead,
+                failure: Some(ConnectionFailure {
+                    reason,
+                    detail: String::new(),
+                    unreachable: None,
+                    leg: None,
+                }),
+                ..Connection::default()
+            };
+            assert_eq!(
+                card_body(&dead, false, "agent"),
+                Some(CardBody::EditConnection { reason }),
+                "{reason:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn first_waiting_pane_picks_longest_waiting() {
+        let mut ctrl = control();
+        ctrl.hooks = vec![
+            Hook {
+                pane: "%2".into(),
+                state: Some("attention".into()),
+                agent: Some("claude".into()),
+                since: Some(200.0),
+            },
+            Hook {
+                pane: "%1".into(),
+                state: Some("attention".into()),
+                agent: Some("codex".into()),
+                since: Some(100.0),
+            },
+        ];
+        let live = Connection {
+            id: "c".into(),
+            name: "box".into(),
+            link: Link::Live,
+            control: Some(ctrl),
+            ..Connection::default()
+        };
+        assert_eq!(live.first_waiting_pane().as_deref(), Some("%1"));
+        let mut dead = live;
+        dead.link = Link::Dead;
+        assert_eq!(dead.first_waiting_pane(), None);
     }
 }

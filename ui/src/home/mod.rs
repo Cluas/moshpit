@@ -85,6 +85,20 @@ pub enum Message {
     /// `{"op": "held", "shares": […]}`: the shares the host held back
     /// (B622), oldest first.
     Held(Vec<model::HeldShare>),
+    /// `{"op": "consent", "consent": …}`: first-time agent notification
+    /// consent prompt surfaced inline on the matching host card.
+    Consent(Option<ConsentPrompt>),
+}
+
+/// First-time agent notification consent for one connected host, shown inline
+/// on its Home card so users who connect in-place on Home never miss it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConsentPrompt {
+    pub connection: String,
+    pub label: String,
+    #[serde(default)]
+    pub agents: Vec<String>,
 }
 
 /// What the page says of one host's lists: its idle group open or not;
@@ -121,6 +135,12 @@ struct HeldFields {
     shares: Vec<model::HeldShare>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConsentFields {
+    consent: Option<ConsentPrompt>,
+}
+
 impl Message {
     /// The message of `json`, or why it is not one.
     pub fn parse(json: &str) -> Result<Message, String> {
@@ -141,6 +161,9 @@ impl Message {
             "held" => serde_json::from_value::<HeldFields>(fields)
                 .map(|f| Message::Held(f.shares))
                 .map_err(|e| format!("home: held: {e}")),
+            "consent" => serde_json::from_value::<ConsentFields>(fields)
+                .map(|f| Message::Consent(f.consent))
+                .map_err(|e| format!("home: consent: {e}")),
             other => Err(format!("home: no op {other:?}")),
         }
     }
@@ -167,6 +190,7 @@ impl Message {
             }
             Message::Top => json!({"op": "top"}).to_string(),
             Message::Held(shares) => json!({"op": "held", "shares": shares}).to_string(),
+            Message::Consent(consent) => json!({"op": "consent", "consent": consent}).to_string(),
         }
     }
 }
@@ -261,6 +285,21 @@ pub enum Intent {
         connection: String,
         share: String,
     },
+    /// Open Host Setup for a live host straight from Home.
+    HostSetup(String),
+    /// Escape hatch for a stalled tmux attach: open a plain shell without
+    /// changing the connection's saved multiplexer.
+    OpenPlainShell(String),
+    /// Clear a failed/dead card back to SAVED on explicit user request.
+    DismissDead(String),
+    /// Open iOS Settings (e.g. for Local Network permission on a LAN failure).
+    OpenIosSettings,
+    /// Pull-to-refresh on Home: refresh all live connections' trees.
+    RefreshAll,
+    /// Inline HostCare consent on a Home card: enable, defer, or decline.
+    ConsentGrant(String),
+    ConsentDismiss(String),
+    ConsentDecline(String),
 }
 
 impl Intent {
@@ -314,6 +353,14 @@ impl Intent {
             Intent::DiscardShare { connection, share } => {
                 at("share-discard", connection, "share", share)
             }
+            Intent::HostSetup(c) => on("host-setup", c),
+            Intent::OpenPlainShell(c) => on("open-plain-shell", c),
+            Intent::DismissDead(c) => on("dismiss-dead", c),
+            Intent::OpenIosSettings => json!({"ev": "open-ios-settings"}),
+            Intent::RefreshAll => json!({"ev": "refresh-all"}),
+            Intent::ConsentGrant(c) => on("consent-grant", c),
+            Intent::ConsentDismiss(c) => on("consent-dismiss", c),
+            Intent::ConsentDecline(c) => on("consent-decline", c),
         }
     }
 }
@@ -347,6 +394,8 @@ pub(crate) struct Ctx {
     pub(crate) creatures: Memo<bool>,
     /// Counts the host's `{"op": "top"}`: the list scrolls to its top.
     pub(crate) to_top: Signal<u64>,
+    /// First-time HostCare agent notification consent waiting for a host.
+    pub(crate) consent: Signal<Option<ConsentPrompt>>,
 }
 
 impl Ctx {
@@ -480,6 +529,7 @@ pub fn HomeScreen(props: ScreenProps) -> impl IntoElement {
     let bar = BarMetrics::standard(idiom());
     let state = signal(None::<HomeState>);
     let held = signal(Vec::<model::HeldShare>::new());
+    let consent = signal(None::<ConsentPrompt>);
     let trees = signal(HashMap::<String, TreeState>::new());
     let pet_ctx = pet::PetCtx::new();
     let (pet_view, pet_seq, pet_visible) = (pet_ctx.view, pet_ctx.seq, pet_ctx.visible);
@@ -502,6 +552,7 @@ pub fn HomeScreen(props: ScreenProps) -> impl IntoElement {
             Message::Visible(visible) => pet_visible.set(visible),
             Message::Top => to_top.update(|n| *n += 1),
             Message::Held(shares) => held.set(shares),
+            Message::Consent(next) => consent.set(next),
         },
     );
     talk_on(state, &pet_ctx);
@@ -529,6 +580,7 @@ pub fn HomeScreen(props: ScreenProps) -> impl IntoElement {
         perch,
         creatures,
         to_top,
+        consent,
     };
     let _seen = pet::seen(ctx.tell.clone());
     let offset = animated_value(0.0);
@@ -679,11 +731,20 @@ fn list(
     let gap = |above: bool| px(if above { GROUP_GAP } else { FIRST_GAP });
 
     let scroller = element_ref();
-    // The pet asks about the app icon (B668), once its hatch has played.
+    // The pet asks about the app icon (B668), once its hatch has played,
+    // strictly below NEEDS YOU and only while nothing urgent needs attention.
     let offers_icon = {
         let pet = ctx.pet.clone();
-        computed(move || pet::offers_icon(&pet))
+        computed(move || {
+            pet::offers_icon(&pet) && !matches!(summary.get(), model::Summary::NeedsYou { .. })
+        })
     };
+    let refreshing = computed(move || {
+        connections.with(|c| {
+            c.iter()
+                .any(|c| c.control.as_ref().is_some_and(|ctrl| ctrl.refreshing))
+        })
+    });
     let content = view()
         .w_full()
         .px(move || px(margin()))
@@ -697,15 +758,6 @@ fn list(
                     .child(held_group(held, ctx.clone()))
             }
         }))
-        .child(when(move || offers_icon.get(), {
-            let ctx = ctx.clone();
-            move || {
-                view()
-                    .w_full()
-                    .mt(px(FIRST_GAP))
-                    .child(pet::icon_offer(ctx.clone()))
-            }
-        }))
         .child(when(move || top.get(), {
             let ctx = ctx.clone();
             move || {
@@ -716,12 +768,21 @@ fn list(
                     .child(top_group(summary, waiting, ctx.clone()))
             }
         }))
-        .child(when(move || has_hosts.get(), {
+        .child(when(move || offers_icon.get(), {
             let ctx = ctx.clone();
             move || {
                 view()
                     .w_full()
                     .mt(move || gap(has_held.get() || top.get()))
+                    .child(pet::icon_offer(ctx.clone()))
+            }
+        }))
+        .child(when(move || has_hosts.get(), {
+            let ctx = ctx.clone();
+            move || {
+                view()
+                    .w_full()
+                    .mt(move || gap(has_held.get() || top.get() || offers_icon.get()))
                     .z_index(pet::over(&ctx, |p| matches!(p, pet::Perch::Host(_))))
                     .child(connections_group(hosts, ctx.clone()))
             }
@@ -731,7 +792,9 @@ fn list(
             move || {
                 view()
                     .w_full()
-                    .mt(move || gap(has_held.get() || top.get() || has_hosts.get()))
+                    .mt(move || {
+                        gap(has_held.get() || top.get() || offers_icon.get() || has_hosts.get())
+                    })
                     .z_index(pet::over(&ctx, |p| *p == pet::Perch::Saved))
                     .child(saved_group(saved, ctx.clone()))
             }
@@ -742,12 +805,20 @@ fn list(
                 view()
                     .w_full()
                     .mt(move || {
-                        gap(has_held.get() || top.get() || has_hosts.get() || has_saved.get())
+                        gap(has_held.get()
+                            || top.get()
+                            || offers_icon.get()
+                            || has_hosts.get()
+                            || has_saved.get())
                     })
                     .child(rows::jump_hosts_card(jump_count, &ctx))
             }
         }))
         .child(view().h(move || px(BOTTOM + safe_area().bottom.0)));
+    let on_refresh = {
+        let ctx = ctx.clone();
+        move |_: &()| ctx.ask(Intent::RefreshAll)
+    };
     let scroll = scroll()
         .w_full()
         .h_full()
@@ -755,6 +826,8 @@ fn list(
         .test_id("home-list")
         .scroll_value(&offset)
         .pull_value(&pull)
+        .refreshing(move || refreshing.get())
+        .on_refresh(on_refresh)
         .element_ref(&scroller)
         // UI-DESIGN §4.18 (c): let go part way through the large title's
         // collapse, the list settles at the nearer end; at once with
@@ -1019,8 +1092,14 @@ fn animate_words() {
     });
 }
 
+/// Extra top clearance added to a non-first host card while the companion
+/// perches on it: `GROUP_GAP` (24 pt) + 20 pt = 44 pt, clearing the 39 pt
+/// perched figure so it never overlaps the previous card's bottom row.
+const PET_CLEARANCE_EXTRA: f32 = 20.0;
+
 /// CONNECTIONS: its title, then a card per host with a session, in the
-/// order they were saved, 24 pt apart.
+/// order they were saved, 24 pt apart (44 pt above a non-first card holding
+/// the perched companion).
 fn connections_group(hosts: Memo<Vec<model::Connection>>, ctx: Ctx) -> AnyElement {
     view()
         .w_full()
@@ -1030,13 +1109,49 @@ fn connections_group(hosts: Memo<Vec<model::Connection>>, ctx: Ctx) -> AnyElemen
         .child(view().w_full().gap(px(GROUP_GAP)).child(each(
             hosts,
             |c: &model::Connection| c.id.clone(),
-            move |connection, _| {
+            move |connection, index| {
                 let id = connection.with_untracked(|c| c.id.clone());
-                pet::on(
-                    ctx.clone(),
-                    pet::Perch::Host(id),
-                    card::card(connection, ctx.clone()),
-                )
+                let perched_here = {
+                    let id = id.clone();
+                    let perch = ctx.perch;
+                    let pet_view = ctx.pet.view;
+                    computed(move || {
+                        index.get() > 0
+                            && pet_view.with(|v| pet::visible(v.as_ref()))
+                            && perch
+                                .with(|p| matches!(p, Some((pet::Perch::Host(h), _)) if h == &id))
+                    })
+                };
+                let moving_here = {
+                    let id = id.clone();
+                    let perch = ctx.perch;
+                    let moving = ctx.pet.moving;
+                    move || {
+                        if moving.get()
+                            && perch
+                                .with(|p| matches!(p, Some((pet::Perch::Host(h), _)) if h == &id))
+                        {
+                            2
+                        } else {
+                            0
+                        }
+                    }
+                };
+                view()
+                    .w_full()
+                    .z_index(moving_here)
+                    .mt(move || {
+                        px(if perched_here.get() {
+                            PET_CLEARANCE_EXTRA
+                        } else {
+                            0.0
+                        })
+                    })
+                    .child(pet::on(
+                        ctx.clone(),
+                        pet::Perch::Host(id),
+                        card::card(connection, ctx.clone()),
+                    ))
             },
         )))
         .into_element()

@@ -27,7 +27,10 @@ struct HomeView: View {
     @State private var showAddConnection = false
     #endif
     @State private var editingConnection: ServerConnection?
-    @State private var deletingConnection: ServerConnection?
+    /// Host Setup opened directly from a live Home card or resumed once a
+    /// Settings "connect first" host finishes handshaking.
+    @State private var hostSetupTarget: HostSetupTarget?
+    @State private var pendingHostSetupId: UUID?
     /// The "Jump hosts (N)" row's list.
     @State private var showJumpHosts = false
     /// Cards whose disconnect teardown is in flight — drives the per-card
@@ -42,9 +45,7 @@ struct HomeView: View {
     /// Sessions whose handshakes are in flight — a QUEUE, not a single slot:
     /// connecting a second host used to overwrite the first, leaving its
     /// host-key TOFU prompt unobserved → that handshake deadlocked silently.
-    /// Prompts and errors surface one at a time, oldest first.
     @State private var connecting: [SessionHub.ActiveSession] = []
-    @State private var showConnectError = false
     /// The modal card a connection card asked Home to draw — a rename, a
     /// name for something about to be created, a notice. The card presenter
     /// is an overlay sized to the view it hangs off, so it has to hang off
@@ -57,14 +58,14 @@ struct HomeView: View {
     /// The NSH list could not run: the page says so.
     @State private var nshFailed = false
 
-    private var theme: TerminalTheme {
-        themes.theme(id: settings.themeId)
+    private struct HostSetupTarget: Identifiable {
+        let id = UUID()
+        let connection: ServerConnection
+        let testPane: String?
     }
 
-    // A session's questions (host key, passphrase, sign-in) are the app's
-    // to present, over whatever is frontmost (B632, PromptPresenter.swift).
-    private var erroredSession: SessionHub.ActiveSession? {
-        connecting.first { $0.viewModel.errorMessage?.isEmpty == false }
+    private var theme: TerminalTheme {
+        themes.theme(id: settings.themeId)
     }
 
     /// Connection `id`'s session while it is connected: what its Host Setup
@@ -74,6 +75,35 @@ struct HomeView: View {
               let session = hub.session(for: connection),
               case .connected = session.viewModel.status else { return nil }
         return session
+    }
+
+    /// Dismisses every sheet presented over Home before a deep link navigates.
+    private func dismissAllSheets() {
+        showSettings = false
+        showAddConnection = false
+        editingConnection = nil
+        showJumpHosts = false
+        hostSetupTarget = nil
+    }
+
+    /// Lands on `id` from a deep link: closes obstructing sheets and respects
+    /// the missing-secret guard before opening the terminal.
+    private func landOnConnection(_ id: UUID) {
+        dismissAllSheets()
+        if let connection = store.connections.first(where: { $0.id == id }), needsSecret(connection) {
+            editingConnection = connection
+        } else {
+            open(id)
+        }
+    }
+
+    /// Opens Host Setup for `id` when its session is live.
+    private func openHostSetup(_ id: UUID) {
+        guard let connection = store.connections.first(where: { $0.id == id }),
+              let session = liveSession(id) else { return }
+        let testPane = session.tmuxControl?.snapshot.activePaneId
+            ?? session.tmuxControl?.snapshot.panes.keys.sorted().first
+        hostSetupTarget = HostSetupTarget(connection: connection, testPane: testPane)
     }
 
     /// The saved connections for Settings › Set up a host, in Home's order,
@@ -111,10 +141,15 @@ struct HomeView: View {
             // refresh drifted scripts, mint/repair this device's pairing. Asks
             // (once) before ever touching a host that has no hooks.
             HostCare.shared.tend(connection)
-            // Keep failed sessions queued so the error alert (which reads
-            // erroredSession) has its message; its OK button dequeues them.
-            if session.viewModel.errorMessage == nil {
-                connecting.removeAll { $0.id == session.id }
+            // Always dequeue once start() settles: a failed session stays in
+            // `hub.sessions` as `Link::Dead` so Home's card displays its
+            // non-destructive inline recovery path instead of tearing it down.
+            connecting.removeAll { $0.id == session.id }
+            if pendingHostSetupId == connection.id {
+                pendingHostSetupId = nil
+                if case .connected = session.viewModel.status {
+                    openHostSetup(connection.id)
+                }
             }
         }
     }
@@ -128,6 +163,7 @@ struct HomeView: View {
         // never reports the value it starts with — the tap opened Home.
         // The island's "+N more" (B661): Home itself, at "Needs you".
         .onChange(of: router.needsYouRequest) { _, _ in
+            dismissAllSheets()
             path = []
             nshModel.revealNeedsYou()
         }
@@ -137,27 +173,10 @@ struct HomeView: View {
             // current value is a no-op for NavigationStack (this closure won't
             // re-run), which is exactly why TerminalScreen owns the pane
             // selection itself instead of relying on a fresh push here.
-            // Deep link jumps straight into the terminal; TerminalScreen.task
-            // still owns prepare/start + the host-key prompt for that path
-            // (idempotent — re-entry from a card tap won't re-handshake).
+            // Deep link closes obstructing sheets, checks missing-secret guard,
+            // and jumps straight into the terminal.
             Log.island.info("land: home opens terminal path=\(path.count, privacy: .public)")
-            open(id)
-        }
-        .alert("Connection Error", isPresented: $showConnectError) {
-            Button("OK") {
-                showConnectError = false
-                // Drop the dead session so its card returns to the offline
-                // state (tappable to retry); the next queued error (if any)
-                // surfaces via onChange.
-                if let failed = erroredSession {
-                    failed.viewModel.errorMessage = nil
-                    let id = failed.id
-                    connecting.removeAll { $0.id == id }
-                    Task { await hub.disconnect(id) }
-                }
-            }
-        } message: {
-            Text(erroredSession?.viewModel.errorMessage ?? "")
+            landOnConnection(id)
         }
         // A connection saved while its session runs: the session's next
         // connect uses what was saved (B329).
@@ -172,11 +191,8 @@ struct HomeView: View {
             // lands now that its connection is known.
             if let id = Self.landing(router.paneRequest, saved: saved) {
                 Log.island.info("land: the tapped connection is known now; home opens its terminal")
-                open(id)
+                landOnConnection(id)
             }
-        }
-        .onChange(of: erroredSession?.viewModel.errorMessage) { _, message in
-            showConnectError = message?.isEmpty == false
         }
         .alert(cardModal.map(\.title) ?? Text(verbatim: ""),
                isPresented: Binding(get: { cardModal != nil }, set: { if !$0 { cardModal = nil } }),
@@ -187,9 +203,17 @@ struct HomeView: View {
         }
         .appSheet(isPresented: $showSettings) {
             SettingsScreen(hosts: settingsHosts, session: liveSession, onConnect: { id in
-                // Connect from Set up a host: Settings closes, the terminal opens.
+                // Connect-then-setup from Settings: remember this one-shot
+                // target so Host Setup opens automatically once connected.
                 showSettings = false
-                open(id)
+                if let connection = store.connections.first(where: { $0.id == id }) {
+                    if needsSecret(connection) {
+                        editingConnection = connection
+                    } else {
+                        pendingHostSetupId = id
+                        connect(connection)
+                    }
+                }
             })
         }
         .appSheet(isPresented: $showAddConnection) {
@@ -198,19 +222,8 @@ struct HomeView: View {
         .appSheet(item: $editingConnection) { connection in
             connectionForm(existing: connection)
         }
-        .confirmationDialog(
-            "Delete \(deletingConnection?.displayName ?? String(localized: "connection"))?",
-            isPresented: Binding(get: { deletingConnection != nil },
-                                 set: { if !$0 { deletingConnection = nil } }),
-            titleVisibility: .visible,
-            presenting: deletingConnection
-        ) { connection in
-            Button("Delete", role: .destructive) { delete(connection) }
-            Button("Cancel", role: .cancel) { deletingConnection = nil }
-        } message: { connection in
-            // The connections that go through it fail until another is
-            // picked (F1): never a direct dial instead.
-            Text(verbatim: ConnectionDeleteWords.message(for: connection, in: store.connections))
+        .appSheet(item: $hostSetupTarget) { target in
+            HostSetupPage(connection: target.connection, testPane: target.testPane)
         }
         .appSheet(isPresented: $showJumpHosts) {
             JumpHostsSheet(store: store, form: { connectionForm(existing: $0) },
@@ -222,6 +235,7 @@ struct HomeView: View {
     private func connectionForm(existing: ServerConnection?) -> some View {
         ConnectionFormNSHPage(store: store, keychain: keychain, existing: existing,
                               secretMissing: existing.map { store.secretMissing.contains($0.id) } ?? false,
+                              onSavedAndConnect: { savedId in open(savedId) },
                               onDelete: { delete($0) }, releaseSecret: releaseSecret)
     }
 
@@ -284,7 +298,6 @@ struct HomeView: View {
                     title: "Couldn't delete the connection",
                     message: String(localized: "Its push pairing couldn't be removed from this phone, so the connection was kept. The diagnostics log has the reason."))))
             }
-            deletingConnection = nil
         }
     }
 
@@ -522,9 +535,25 @@ struct HomeView: View {
             },
             sessions: { id in openSessions(id) },
             edit: { id in editingConnection = find(id) },
-            delete: { id in deletingConnection = find(id) },
+            delete: { id in if let connection = find(id) { delete(connection) } },
             disconnect: { id in if let connection = find(id) { disconnect(connection) } },
             retryAttach: { id in if let connection = find(id) { retryAttach(connection) } },
+            hostSetup: { id in openHostSetup(id) },
+            openPlainShell: { id in if let connection = find(id) { openPlainShell(connection) } },
+            dismissDead: { id in dismissDead(id) },
+            openIosSettings: {
+                if let url = URL(string: UIApplication.openSettingsURLString) {
+                    UIApplication.shared.open(url)
+                }
+            },
+            refreshAll: { refreshAllLive() },
+            consentGrant: { id in
+                if let connection = find(id) { HostCare.shared.grantConsent(connection) }
+            },
+            consentDismiss: { _ in HostCare.shared.dismissConsent() },
+            consentDecline: { id in
+                if let connection = find(id) { HostCare.shared.decline(connection) }
+            },
             present: { modal in
                 cardModalText = modal.initialText
                 cardModal = modal
@@ -611,6 +640,52 @@ struct HomeView: View {
             await hub.disconnect(connection.id)
             disconnectingIds.remove(connection.id)
             connect(connection)
+        }
+    }
+
+    /// Escape hatch when a tmux attach stalls: tears down the stalled session
+    /// and starts a one-off plain-shell session without mutating the saved
+    /// connection's multiplexer preference.
+    private func openPlainShell(_ connection: ServerConnection) {
+        guard !disconnectingIds.contains(connection.id) else { return }
+        disconnectingIds.insert(connection.id)
+        Haptics.tap()
+        Task {
+            monitor.untrack(connectionId: connection.id, keepWaitingCards: true)
+            var plain = connection
+            plain.multiplexer = .none
+            let session = await hub.replace(plain)
+            disconnectingIds.remove(connection.id)
+            connecting.append(session)
+            await hub.start(session, theme: theme, fontSize: settings.fontSize, fontName: settings.fontName,
+                            cursorShape: settings.cursorShape, cursorColorId: settings.cursorColorId,
+                            cursorBlink: settings.cursorBlink)
+            connecting.removeAll { $0.id == session.id }
+            if case .connected = session.viewModel.status {
+                open(connection.id)
+            }
+        }
+    }
+
+    /// Clears a dead/failed card back to SAVED on explicit user request.
+    private func dismissDead(_ id: UUID) {
+        Haptics.tap()
+        Task {
+            monitor.untrack(connectionId: id, keepWaitingCards: true)
+            await hub.disconnect(id)
+        }
+    }
+
+    /// Pull-to-refresh on Home: refreshes every live multiplexer control plane.
+    private func refreshAllLive() {
+        Haptics.tap()
+        for connection in store.connections {
+            guard let session = liveSession(connection.id) else { continue }
+            if let tmux = session.tmuxControl, !tmux.isRefreshing {
+                tmux.refresh()
+            } else if let herdr = session.herdrControl, !herdr.isRefreshing {
+                herdr.refresh()
+            }
         }
     }
 

@@ -81,25 +81,38 @@ impl Disclosure {
     }
 
     /// Whether session `session` shows its windows, among `sessions`,
-    /// `active` the one in use.
-    pub fn open(&self, session: &str, sessions: &[String], active: Option<&str>) -> bool {
+    /// `active` the one in use, and `active_agents` the sessions holding a
+    /// waiting or working agent.
+    pub fn open(
+        &self,
+        session: &str,
+        sessions: &[String],
+        active: Option<&str>,
+        active_agents: &HashSet<String>,
+    ) -> bool {
         if self.told || sessions.len() <= OPEN_AT_MOST {
             !self.collapsed.contains(session)
         } else {
-            active == Some(session)
+            active == Some(session) || active_agents.contains(session)
         }
     }
 
     /// The disclosure as the page shows it, written out: a host of many
-    /// sessions that kept none has every session but the one in use folded.
-    pub fn settled(self, sessions: &[String], active: Option<&str>) -> Disclosure {
+    /// sessions that kept none has every session folded except the one in use
+    /// and any holding a waiting or working agent.
+    pub fn settled(
+        self,
+        sessions: &[String],
+        active: Option<&str>,
+        active_agents: &HashSet<String>,
+    ) -> Disclosure {
         if self.told || sessions.len() <= OPEN_AT_MOST {
             return Disclosure { told: true, ..self };
         }
         Disclosure {
             collapsed: sessions
                 .iter()
-                .filter(|s| Some(s.as_str()) != active)
+                .filter(|s| Some(s.as_str()) != active && !active_agents.contains(s.as_str()))
                 .cloned()
                 .collect(),
             expanded: self.expanded,
@@ -125,9 +138,11 @@ pub struct Group {
     pub summary: Vec<String>,
     pub more: usize,
     pub windows: Vec<WindowItem>,
-    /// Every session's id, and the one in use: what a fold writes out.
+    /// Every session's id, the one in use, and those with active agents:
+    /// what a fold writes out.
     pub all_sessions: Vec<String>,
     pub active_session: Option<String>,
+    pub active_agent_sessions: HashSet<String>,
 }
 
 impl Group {
@@ -190,6 +205,24 @@ pub fn groups(control: &Control, disclosure: &Disclosure, words: &Words) -> Vec<
         .map(|s| s.id.clone())
         .collect();
     let active = control.active_session.clone();
+    // Sessions with a waiting or working agent start expanded even past
+    // `OPEN_AT_MOST`, so jumping in from Home's `MoreWorking` or scanning
+    // busy hosts surfaces active agents immediately.
+    let active_agents: HashSet<String> = control
+        .sorted_sessions()
+        .into_iter()
+        .filter(|session| {
+            let windows = control.windows_in(&session.id);
+            control.panes.iter().any(|p| {
+                windows.iter().any(|w| w.id == p.window)
+                    && matches!(
+                        agent_state(control, &p.id, words),
+                        Some(AgentState::NeedsYou | AgentState::Working)
+                    )
+            })
+        })
+        .map(|s| s.id.clone())
+        .collect();
     control
         .sorted_sessions()
         .into_iter()
@@ -203,7 +236,7 @@ pub fn groups(control: &Control, disclosure: &Disclosure, words: &Words) -> Vec<
                 (id, Some(name)) => format!("{name} · {id}"),
                 (id, None) => id,
             };
-            let open = disclosure.open(&session.id, &sessions, active.as_deref());
+            let open = disclosure.open(&session.id, &sessions, active.as_deref(), &active_agents);
             let titles: Vec<String> = windows
                 .iter()
                 .map(|w| window_name(control, w.id.as_str(), words))
@@ -229,6 +262,7 @@ pub fn groups(control: &Control, disclosure: &Disclosure, words: &Words) -> Vec<
                     .collect(),
                 all_sessions: sessions.clone(),
                 active_session: active.clone(),
+                active_agent_sessions: active_agents.clone(),
             }
         })
         .collect()
@@ -338,4 +372,67 @@ pub fn shape(connection: &Connection) -> Vec<String> {
         .chain(control.windows.iter().map(|w| format!("w{}", w.id)))
         .chain(control.panes.iter().map(|p| format!("p{}", p.id)))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::home::model::{Hook, PaneInfo, SessionInfo, WindowInfo};
+
+    #[test]
+    fn past_eight_sessions_active_agent_sessions_start_expanded() {
+        let mut control = Control {
+            mux: Mux::Tmux,
+            attached: true,
+            active_session: Some("$3".into()),
+            ..Control::default()
+        };
+        for i in 0..10 {
+            control.sessions.push(SessionInfo {
+                id: format!("${i}"),
+                name: format!("s{i}"),
+            });
+            control.windows.push(WindowInfo {
+                id: format!("@{i}"),
+                session: format!("${i}"),
+                index: 1,
+                name: format!("w{i}"),
+                pane_count: 1,
+            });
+            control.panes.push(PaneInfo {
+                id: format!("%{i}"),
+                window: format!("@{i}"),
+                index: 0,
+                command: "zsh".into(),
+                path: None,
+            });
+        }
+        control.hooks.push(Hook {
+            pane: "%1".into(),
+            state: Some("working".into()),
+            agent: Some("claude".into()),
+            since: None,
+        });
+        control.hooks.push(Hook {
+            pane: "%7".into(),
+            state: Some("attention".into()),
+            agent: Some("codex".into()),
+            since: None,
+        });
+        let words = Words {
+            window: "Window".into(),
+            none: "None".into(),
+            new: "New".into(),
+            new_window: "New window".into(),
+            shell: "shell".into(),
+            agent: "agent".into(),
+        };
+        let list = groups(&control, &Disclosure::default(), &words);
+        let expanded: Vec<&str> = list
+            .iter()
+            .filter(|g| g.expanded)
+            .map(|g| g.id.as_str())
+            .collect();
+        assert_eq!(expanded, ["$1", "$3", "$7"]);
+    }
 }

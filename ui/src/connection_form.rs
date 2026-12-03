@@ -71,6 +71,7 @@ use crate::{
     settings::PredictMode,
     theme::hex_string,
     ui::{
+        button::{Size, Variant, button},
         control::{option, segmented, select, switch},
         feedback::{separator, touch_target},
         field::{FieldLayout, SecretShown, field, number_input, remount, secret_field, text_input},
@@ -586,6 +587,140 @@ impl HostProblem {
     }
 }
 
+/// Structured fields extracted from a pasted SSH target or command such as
+/// `user@host:2222`, `ssh://user@host:2222`, `ssh -p 2222 user@host`,
+/// `[2001:db8::1]:2222`, or `host:2222`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedTarget {
+    pub host: String,
+    pub user: Option<String>,
+    pub port: Option<String>,
+}
+
+/// Parses a compound SSH target or command pasted into the Host field.
+/// Returns `None` for an ordinary bare host (`example.com`, `2001:db8::1`) or
+/// incomplete/unrecognized input so normal typing is never disrupted.
+pub fn parse_ssh_target(raw: &str) -> Option<ParsedTarget> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let mut user: Option<String> = None;
+    let mut port_val: Option<String> = None;
+    let mut target: Option<&str> = None;
+    let mut compound = false;
+
+    // `ssh ...` command syntax: `ssh -p 2222 user@host` / `ssh user@host -p 2222`
+    let mut tokens = trimmed.split_whitespace();
+    if let Some(first) = tokens.next()
+        && first.eq_ignore_ascii_case("ssh")
+    {
+        compound = true;
+        let rest: Vec<&str> = tokens.collect();
+        let mut i = 0;
+        while i < rest.len() {
+            let tok = rest[i];
+            if tok == "-p" {
+                let p = rest.get(i + 1)?;
+                port(p, 22)?;
+                port_val = Some((*p).to_owned());
+                i += 2;
+            } else if let Some(p) = tok.strip_prefix("-p").filter(|s| !s.is_empty()) {
+                port(p, 22)?;
+                port_val = Some(p.to_owned());
+                i += 1;
+            } else if tok == "-l" {
+                let u = rest.get(i + 1)?;
+                if u.is_empty() {
+                    return None;
+                }
+                user = Some((*u).to_owned());
+                i += 2;
+            } else if let Some(u) = tok.strip_prefix("-l").filter(|s| !s.is_empty()) {
+                user = Some(u.to_owned());
+                i += 1;
+            } else if matches!(
+                tok,
+                "-i" | "-F" | "-J" | "-o" | "-L" | "-R" | "-D" | "-W" | "-b" | "-c" | "-E" | "-m"
+            ) {
+                i += 2;
+            } else if tok.starts_with('-') {
+                i += 1;
+            } else if target.is_none() {
+                target = Some(tok);
+                i += 1;
+            } else {
+                // Extra positional arguments (remote command): stop scanning.
+                break;
+            }
+        }
+    } else if trimmed.chars().any(char::is_whitespace) {
+        return None;
+    } else {
+        target = Some(trimmed);
+    }
+
+    let mut spec = target?;
+    if let Some(after_scheme) = spec
+        .strip_prefix("ssh://")
+        .or_else(|| spec.strip_prefix("SSH://"))
+    {
+        compound = true;
+        spec = after_scheme.split('/').next().unwrap_or(after_scheme);
+    }
+    if spec.is_empty() {
+        return None;
+    }
+
+    if let Some((u, h)) = spec.rsplit_once('@') {
+        if u.is_empty() || h.is_empty() || u.chars().any(char::is_whitespace) {
+            return None;
+        }
+        compound = true;
+        user = Some(u.to_owned());
+        spec = h;
+    }
+
+    let host = if let Some(rest) = spec.strip_prefix('[') {
+        let (inside, after) = rest.split_once(']')?;
+        if inside.is_empty() {
+            return None;
+        }
+        compound = true;
+        if let Some(p) = after.strip_prefix(':') {
+            if p.is_empty() {
+                return None;
+            }
+            port(p, 22)?;
+            port_val = Some(p.to_owned());
+        } else if !after.is_empty() {
+            return None;
+        }
+        inside
+    } else if spec.matches(':').count() == 1 {
+        let (h, p) = spec.split_once(':')?;
+        if h.is_empty() || p.is_empty() {
+            return None;
+        }
+        port(p, 22)?;
+        compound = true;
+        port_val = Some(p.to_owned());
+        h
+    } else {
+        spec
+    };
+
+    if !compound || host_problem(host).is_some() {
+        return None;
+    }
+    Some(ParsedTarget {
+        host: host.to_owned(),
+        user,
+        port: port_val,
+    })
+}
+
 /// What is wrong with `host` as typed, if anything: a name or an address
 /// (IPv6 written bare, `2001:db8::1`), spaces round it ignored.
 pub fn host_problem(host: &str) -> Option<HostProblem> {
@@ -803,6 +938,36 @@ pub fn can_save(state: &FormState) -> bool {
         && has_credential(state)
 }
 
+/// Whether the form UI allows submitting: Name is optional and defaults to
+/// the trimmed host on save, so a new connection needs only Host, User and
+/// a credential (or password-less auth).
+pub fn can_submit(state: &FormState) -> bool {
+    !host_is_wrong(state)
+        && !user_is_wrong(state)
+        && !port_is_wrong(state)
+        && !proxy_port_is_wrong(state)
+        && !proxy_host_is_wrong(state)
+        && !emoji_is_wrong(state)
+        && has_credential(state)
+}
+
+/// Whether any low-frequency / advanced option is already populated or active
+/// on `state`, so the collapsible "More options" drawer opens automatically
+/// when editing or creating a jump host.
+pub fn has_advanced_options(state: &FormState) -> bool {
+    !state.via.is_empty()
+        || !state.via_users.is_empty()
+        || state.jump_only
+        || state.nested
+        || state.mosh
+        || state.socks
+        || !state.socks_host.trim().is_empty()
+        || !state.emoji.is_empty()
+        || !state.mosh_server_path.is_empty()
+        || !state.tmux_path.is_empty()
+        || !state.herdr_path.is_empty()
+}
+
 /// The emoji field holds something that isn't one emoji ([`emoji`]).
 pub fn emoji_is_wrong(state: &FormState) -> bool {
     emoji(&state.emoji).is_err()
@@ -890,6 +1055,11 @@ struct Draft {
     /// Why the last Save failed, while it stands (an edit, Save again or
     /// the banner's close ends it).
     failure: Signal<Option<SaveFailure>>,
+    /// Bumped when a smart SSH target paste fills multiple CONNECTION fields
+    /// so only the CONNECTION inputs remount with their split values.
+    conn_revision: Signal<u64>,
+    /// Whether the collapsible "More options" drawer is expanded.
+    show_more: Signal<bool>,
     tell: Tell,
 }
 
@@ -982,6 +1152,8 @@ pub fn ConnectionFormScreen(props: ScreenProps) -> impl IntoElement {
     let state = signal(None::<FormState>);
     let checked = signal(Checked::default());
     let failure = signal(None::<SaveFailure>);
+    let conn_revision = signal(0_u64);
+    let show_more = signal(false);
     // Each post from the host makes the fields again from it (the host
     // only posts when the page is made or when what it owns changes).
     let generation = signal(0_u64);
@@ -993,20 +1165,22 @@ pub fn ConnectionFormScreen(props: ScreenProps) -> impl IntoElement {
             Message::Form(next) => {
                 // A port the saved connection already has wrong (an old app
                 // saved "70000" as it was) is not being typed: it says so
-                // at once. So does a saved connection's missing name or user
-                // (B517: old apps saved them) and an emoji the form refuses
-                // (B551: Save waited and nothing said why); a new
-                // connection's empty fields stay quiet until left.
+                // at once. So does a saved connection's missing user (B517)
+                // and an emoji the form refuses (B551); a new connection's
+                // empty fields stay quiet until left. Name is optional and
+                // defaults to host on submit.
                 let editing = next.editing;
                 checked.update(|c| {
                     c.port |= port_is_wrong(&next);
                     c.proxy_port |= proxy_port_is_wrong(&next);
                     c.proxy_host |= proxy_host_is_wrong(&next);
                     c.host |= host_problem(&next.host) == Some(HostProblem::NotJustAHost);
-                    c.name |= editing && next.name.trim().is_empty();
                     c.user |= editing && user_is_wrong(&next);
                     c.emoji |= emoji_is_wrong(&next);
                 });
+                if has_advanced_options(&next) {
+                    show_more.set(true);
+                }
                 state.set(Some(*next));
                 generation.update(|g| *g += 1);
             }
@@ -1017,32 +1191,59 @@ pub fn ConnectionFormScreen(props: ScreenProps) -> impl IntoElement {
         state,
         checked,
         failure,
+        conn_revision,
+        show_more,
         tell: tell_host(channel),
     };
     let scrolled = nav_bar::ScrollEdge::new();
     let ready = computed(move || state.with(Option::is_some));
     let editing = computed(move || state.with(|s| s.as_ref().is_some_and(|s| s.editing)));
-    let savable = computed(move || state.with(|s| s.as_ref().is_some_and(can_save)));
+    let savable = computed(move || state.with(|s| s.as_ref().is_some_and(can_submit)));
+    let submit = {
+        let draft = draft.clone();
+        move |ev: &'static str| {
+            if !savable.get_untracked() {
+                return;
+            }
+            // Name is optional: default to trimmed host right before saving so
+            // the shared Rust draft validator receives a non-empty name.
+            let default_name = draft.state.with_untracked(|s| {
+                s.as_ref().and_then(|s| {
+                    s.name
+                        .trim()
+                        .is_empty()
+                        .then(|| s.host.trim().to_owned())
+                        .filter(|h| !h.is_empty())
+                })
+            });
+            if let Some(host_name) = default_name {
+                draft.set(Field::Name(host_name));
+            }
+            draft.failure.set(None);
+            (draft.tell)(json!({"ev": ev}));
+        }
+    };
+    let save_and_connect = {
+        let submit = submit.clone();
+        Rc::new(move || submit("save-and-connect"))
+    };
     let body = {
         let draft = draft.clone();
+        let save_and_connect = save_and_connect.clone();
         move || {
             let _ = generation.get();
             let draft = draft.clone();
-            untracked(move || sections(bar, scrolled, draft).into_element())
+            let save_and_connect = save_and_connect.clone();
+            untracked(move || {
+                sections(bar, scrolled, draft, savable, save_and_connect).into_element()
+            })
         }
     };
     let failure = draft.failure;
     let (cancel, save) = {
-        let (a, b) = (draft.tell.clone(), draft.tell.clone());
-        (
-            move || a(json!({"ev": "cancel"})),
-            move || {
-                if savable.get_untracked() {
-                    failure.set(None);
-                    b(json!({"ev": "save"}))
-                }
-            },
-        )
+        let a = draft.tell.clone();
+        let submit = submit.clone();
+        (move || a(json!({"ev": "cancel"})), move || submit("save"))
     };
     // Made again when whether one stands, or whether it may be retried,
     // changes; its words follow the failure.
@@ -1149,22 +1350,82 @@ fn tell_host(channel: Option<Arc<Channel>>) -> Tell {
 
 /// The sections, on the redesign's page ([`page::page`]): under the bar,
 /// `space-6` apart, scrolling under it.
-fn sections(bar: BarMetrics, scrolled: nav_bar::ScrollEdge, draft: Draft) -> Scroll {
+fn sections(
+    bar: BarMetrics,
+    scrolled: nav_bar::ScrollEdge,
+    draft: Draft,
+    savable: Memo<bool>,
+    save_and_connect: Rc<dyn Fn()>,
+) -> Scroll {
     let editing = draft.read(|s| s.editing);
+    let nested = draft.read(|s| s.nested);
     let mut sections = vec![
         connection(&draft),
         duplicate_banner(&draft),
         sign_in(&draft),
-        jump_host(&draft),
-        jump_only(&draft),
-        mosh(&draft),
-        proxy(&draft),
-        advanced(&draft),
     ];
-    if editing && !draft.read(|s| s.nested) {
+    if !editing && !nested {
+        sections.push(save_and_connect_cta(savable, save_and_connect));
+    }
+    sections.push(more_options(&draft));
+    if editing && !nested {
         sections.push(delete(&draft));
     }
     page::page(bar, scrolled, "connection-form-list", sections)
+}
+
+/// Primary CTA for new connections: save and jump straight into connecting.
+fn save_and_connect_cta(savable: Memo<bool>, on_press: Rc<dyn Fn()>) -> AnyElement {
+    view()
+        .w_full()
+        .child(
+            button(t!("Save & Connect"))
+                .variant(Variant::Primary)
+                .size(Size::Lg)
+                .disabled(move || !savable.get())
+                .on_press(move || on_press())
+                .test_id("save-and-connect"),
+        )
+        .into_element()
+}
+
+/// Collapsible drawer holding lower-frequency options (jump host, proxy,
+/// mosh, multiplexer & appearance emoji) so first-time connection setup stays
+/// concise while every option remains one tap away.
+fn more_options(draft: &Draft) -> AnyElement {
+    let show_more = draft.show_more;
+    let toggle = section()
+        .row(
+            row(t!("More options"))
+                .subtitle(t!("Jump host, proxy, mosh & advanced"))
+                .wrap_subtitle()
+                .disclosure(move || show_more.get())
+                .on_press(move || show_more.update(|open| *open = !*open))
+                .test_id("connection-form-more-toggle"),
+        )
+        .into_element();
+    let expanded = {
+        let draft = draft.clone();
+        when(
+            move || show_more.get(),
+            move || {
+                view()
+                    .w_full()
+                    .gap(px(page::BETWEEN))
+                    .child(jump_host(&draft))
+                    .child(jump_only(&draft))
+                    .child(mosh(&draft))
+                    .child(proxy(&draft))
+                    .child(advanced(&draft))
+            },
+        )
+    };
+    view()
+        .w_full()
+        .gap(px(page::BETWEEN))
+        .child(toggle)
+        .child(expanded)
+        .into_element()
 }
 
 /// A warning under CONNECTION when this would duplicate another saved
@@ -1202,55 +1463,57 @@ fn leave(draft: &Draft, mark: fn(&mut Checked)) -> impl Fn() + 'static {
 }
 
 fn connection(draft: &Draft) -> AnyElement {
+    let draft = draft.clone();
+    let revision = draft.conn_revision;
+    remount(move || revision.get(), move || connection_fields(&draft)).into_element()
+}
+
+fn connection_fields(draft: &Draft) -> AnyElement {
     let state = draft.state;
     let checked = draft.checked;
-    let (name, host, port, user) = (element_ref(), element_ref(), element_ref(), element_ref());
+    let (host, port, user, name) = (element_ref(), element_ref(), element_ref(), element_ref());
+    let apply_parsed = {
+        let draft = draft.clone();
+        Rc::new(move |parsed: ParsedTarget| {
+            draft.set(Field::Host(parsed.host));
+            if let Some(parsed_user) = parsed.user {
+                draft.set(Field::Username(parsed_user));
+            }
+            if let Some(parsed_port) = parsed.port {
+                draft.set(Field::Port(parsed_port));
+            }
+            draft.conn_revision.update(|r| *r += 1);
+        })
+    };
+    let on_host_change = {
+        let draft = draft.clone();
+        let apply_parsed = apply_parsed.clone();
+        move |value: String| {
+            // Only auto-split live on paste/autofill (multi-character jump) so
+            // character-by-character typing (e.g. `user@host:2222`) never splits
+            // prematurely on the first digit of the port; typed compound targets
+            // still split cleanly on blur / Return below.
+            let prev_len = draft.read(|s| s.host.chars().count());
+            let pasted = value.chars().count().saturating_sub(prev_len) > 1;
+            if pasted && let Some(parsed) = parse_ssh_target(&value) {
+                apply_parsed(parsed);
+            } else {
+                draft.set(Field::Host(value));
+            }
+        }
+    };
+    let on_host_blur = {
+        let draft = draft.clone();
+        move || {
+            let current = draft.read(|s| s.host.clone());
+            if let Some(parsed) = parse_ssh_target(&current) {
+                apply_parsed(parsed);
+            }
+            draft.checked.update(|c| c.host = true);
+        }
+    };
     section()
         .header(t!("CONNECTION"))
-        .item(
-            field(
-                t!("Name"),
-                text_input()
-                    .default_value(start(draft, |s| s.name.clone()))
-                    .placeholder("my-server")
-                    .element_ref(&name)
-                    .next(&host)
-                    .on_change(draft.setter(Field::Name))
-                    .on_blur(leave(draft, |c| c.name = true)),
-            )
-            .error(error_once(
-                state,
-                checked,
-                |c| c.name,
-                |s| s.name.trim().is_empty(),
-                required_words,
-            ))
-            .test_id("connection-form-name"),
-            Inset::Content,
-        )
-        .item(
-            field(
-                t!("Emoji"),
-                text_input()
-                    .default_value(start(draft, |s| s.emoji.clone()))
-                    .placeholder("🐳")
-                    .max_length(32)
-                    .on_change(draft.setter(Field::Emoji))
-                    .on_blur(leave(draft, |c| c.emoji = true)),
-            )
-            .description(t!(
-                "Shows on the host's mark in place of its key's pattern."
-            ))
-            .error(error_once(
-                state,
-                checked,
-                |c| c.emoji,
-                emoji_is_wrong,
-                emoji_words,
-            ))
-            .test_id("connection-form-emoji"),
-            Inset::Content,
-        )
         .item(
             field(
                 t!("Host"),
@@ -1258,11 +1521,11 @@ fn connection(draft: &Draft) -> AnyElement {
                     .mono()
                     .keyboard(KeyboardType::Url)
                     .default_value(start(draft, |s| s.host.clone()))
-                    .placeholder("example.com")
+                    .placeholder("user@example.com")
                     .element_ref(&host)
                     .next(&port)
-                    .on_change(draft.setter(Field::Host))
-                    .on_blur(leave(draft, |c| c.host = true)),
+                    .on_change(on_host_change)
+                    .on_blur(on_host_blur),
             )
             .error(move || {
                 checked
@@ -1303,6 +1566,7 @@ fn connection(draft: &Draft) -> AnyElement {
                     .default_value(start(draft, |s| s.username.clone()))
                     .placeholder("root")
                     .element_ref(&user)
+                    .next(&name)
                     .on_change(draft.setter(Field::Username))
                     .on_blur(leave(draft, |c| c.user = true)),
             )
@@ -1314,6 +1578,19 @@ fn connection(draft: &Draft) -> AnyElement {
                 required_words,
             ))
             .test_id("connection-form-username"),
+            Inset::Content,
+        )
+        .item(
+            field(
+                t!("Name"),
+                text_input()
+                    .default_value(start(draft, |s| s.name.clone()))
+                    .placeholder(t!("Optional (defaults to host)"))
+                    .element_ref(&name)
+                    .on_change(draft.setter(Field::Name))
+                    .on_blur(leave(draft, |c| c.name = true)),
+            )
+            .test_id("connection-form-name"),
             Inset::Content,
         )
         .test_id("connection-form-connection")
@@ -1940,6 +2217,26 @@ fn advanced(draft: &Draft) -> AnyElement {
         },
     )
     .test_id("multiplexer-picker");
+    let emoji_field = field(
+        t!("Emoji"),
+        text_input()
+            .default_value(start(draft, |s| s.emoji.clone()))
+            .placeholder("🐳")
+            .max_length(32)
+            .on_change(draft.setter(Field::Emoji))
+            .on_blur(leave(draft, |c| c.emoji = true)),
+    )
+    .description(t!(
+        "Shows on the host's mark in place of its key's pattern."
+    ))
+    .error(error_once(
+        state,
+        draft.checked,
+        |c| c.emoji,
+        emoji_is_wrong,
+        emoji_words,
+    ))
+    .test_id("connection-form-emoji");
     section()
         .header(t!("ADVANCED"))
         .item(
@@ -1949,6 +2246,7 @@ fn advanced(draft: &Draft) -> AnyElement {
                 .child(remount(picked, path)),
             Inset::Content,
         )
+        .item(emoji_field, Inset::Content)
         .footer(t!(
             "If the host doesn't have the multiplexer you pick, Moshpit says so and opens a plain shell; it never switches to the other."
         ))
@@ -2200,5 +2498,111 @@ mod tests {
             ..proxied("127.0.0.1:1080")
         };
         assert_eq!(proxy_host_problem(&off), None, "no proxy, nothing to check");
+    }
+
+    #[test]
+    fn parse_ssh_target_splits_compound_inputs_and_ignores_bare_hosts() {
+        assert_eq!(
+            parse_ssh_target("dev@gpu-01.example.com"),
+            Some(ParsedTarget {
+                host: "gpu-01.example.com".into(),
+                user: Some("dev".into()),
+                port: None,
+            })
+        );
+        assert_eq!(
+            parse_ssh_target("dev@gpu-01.example.com:2222"),
+            Some(ParsedTarget {
+                host: "gpu-01.example.com".into(),
+                user: Some("dev".into()),
+                port: Some("2222".into()),
+            })
+        );
+        assert_eq!(
+            parse_ssh_target("ssh://admin@192.0.2.10:2200/home"),
+            Some(ParsedTarget {
+                host: "192.0.2.10".into(),
+                user: Some("admin".into()),
+                port: Some("2200".into()),
+            })
+        );
+        assert_eq!(
+            parse_ssh_target("ssh -p 2222 -i ~/.ssh/id_ed25519 root@box.lan"),
+            Some(ParsedTarget {
+                host: "box.lan".into(),
+                user: Some("root".into()),
+                port: Some("2222".into()),
+            })
+        );
+        assert_eq!(
+            parse_ssh_target("ssh dev@box.lan -p2200"),
+            Some(ParsedTarget {
+                host: "box.lan".into(),
+                user: Some("dev".into()),
+                port: Some("2200".into()),
+            })
+        );
+        assert_eq!(
+            parse_ssh_target("[2001:db8::7]:2222"),
+            Some(ParsedTarget {
+                host: "2001:db8::7".into(),
+                user: None,
+                port: Some("2222".into()),
+            })
+        );
+        assert_eq!(
+            parse_ssh_target("box.lan:2222"),
+            Some(ParsedTarget {
+                host: "box.lan".into(),
+                user: None,
+                port: Some("2222".into()),
+            })
+        );
+        for bare_or_invalid in [
+            "example.com",
+            "2001:db8::7",
+            "dev@",
+            "@box",
+            "box:",
+            "box:99999",
+            "my box",
+            "",
+        ] {
+            assert_eq!(
+                parse_ssh_target(bare_or_invalid),
+                None,
+                "{bare_or_invalid:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn name_is_optional_for_form_submit_while_can_save_keeps_contract() {
+        let mut state = sample();
+        state.name = String::new();
+        assert!(!can_save(&state), "shared can_save still requires a name");
+        assert!(
+            can_submit(&state),
+            "form UI lets empty name default to host"
+        );
+        state.host = "   ".into();
+        assert!(!can_submit(&state), "host is still required");
+    }
+
+    #[test]
+    fn advanced_options_drawer_stays_collapsed_for_clean_new_draft() {
+        let fresh = FormState {
+            port: "22".into(),
+            socks_port: "1080".into(),
+            mux: Mux::Tmux,
+            ..FormState::default()
+        };
+        assert!(!has_advanced_options(&fresh));
+        let mut with_via = fresh.clone();
+        with_via.via = "B1".into();
+        assert!(has_advanced_options(&with_via));
+        let mut with_emoji = fresh;
+        with_emoji.emoji = "🐳".into();
+        assert!(has_advanced_options(&with_emoji));
     }
 }

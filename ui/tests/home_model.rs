@@ -444,10 +444,18 @@ fn each_state_has_its_card_body() {
             leg: None,
         })
     );
-    assert_eq!(
-        card_body(&gone(Some(FailureReason::Auth)), false, AGENT),
-        Some(CardBody::EditConnection)
-    );
+    for reason in [
+        FailureReason::Auth,
+        FailureReason::ViaDeleted,
+        FailureReason::ViaChained,
+        FailureReason::ViaUnresolved,
+    ] {
+        assert_eq!(
+            card_body(&gone(Some(reason)), false, AGENT),
+            Some(CardBody::EditConnection { reason }),
+            "{reason:?}"
+        );
+    }
     for reason in [
         FailureReason::HostKey,
         FailureReason::HostKeyChanged,

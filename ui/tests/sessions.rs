@@ -584,5 +584,58 @@ fn herdr_offers_a_new_tab() {
         next(&told),
         json!({"ev": "new-window", "connection": HOST, "session": "w4"})
     );
+    app.press("id:sessions-new-agent-task").unwrap();
+    assert_eq!(
+        next(&told),
+        json!({"ev": "new-agent-task", "connection": HOST})
+    );
+    channel.close();
+}
+
+#[test]
+fn past_eight_sessions_active_agent_groups_auto_expand() {
+    let (mut app, channel) = start(Screen::Sessions, Params::default(), "sessions");
+    let mut many = ten_sessions();
+    many.hooks.push(Hook {
+        pane: "%7".into(),
+        state: Some("working".into()),
+        agent: Some("claude".into()),
+        since: None,
+    });
+    show(&mut app, &channel, host(Link::Live, Some(many)));
+    assert!(
+        app.screen()
+            .matches(&format!("id:home-window-{HOST}-@3"))
+            .unwrap(),
+        "active session starts open"
+    );
+    assert!(
+        app.screen()
+            .matches(&format!("id:home-window-{HOST}-@7"))
+            .unwrap(),
+        "session with working agent starts open"
+    );
+    assert!(
+        !app.screen()
+            .matches(&format!("id:home-window-{HOST}-@0"))
+            .unwrap(),
+        "idle non-active session stays collapsed"
+    );
+    channel.close();
+}
+
+#[test]
+fn connecting_banner_says_connecting_instead_of_disconnected() {
+    let (mut app, channel) = start(Screen::Sessions, Params::default(), "sessions");
+    show(&mut app, &channel, host(Link::Connecting, Some(control())));
+    assert!(app.screen().shows("Connecting…"));
+    assert!(!app.screen().shows("Disconnected"));
+    show(
+        &mut app,
+        &channel,
+        host(Link::Reconnecting, Some(control())),
+    );
+    assert!(app.screen().shows("Reconnecting…"));
+    assert!(!app.screen().shows("Disconnected"));
     channel.close();
 }

@@ -473,6 +473,13 @@ fn look(view: &PetView) -> Option<Look> {
     view.pet.as_ref().and_then(|p| p.look())
 }
 
+/// Whether the companion draws a figure on its perched card.
+pub(crate) fn visible(view: Option<&PetView>) -> bool {
+    view.is_some_and(|v| {
+        v.shown && v.style != Style::Minimal && (v.egg.is_some() || look(v).is_some())
+    })
+}
+
 /// What the perch shows for `view` in `pose`; none while the companion is
 /// off or minimal.
 fn figure(view: &PetView, pose: Pose) -> Option<Figure> {
