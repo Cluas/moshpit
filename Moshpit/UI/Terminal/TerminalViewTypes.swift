@@ -28,6 +28,8 @@ struct TerminalModes: Equatable, Sendable {
     var bracketedPaste = false
     /// Mouse reporting (1000, 1002, 1003): taps and wheels are the program's.
     var mouseReporting = false
+    /// Alternate screen buffer (`ESC[?47h` / `1047h` / `1049h`): full-screen TUI.
+    var altScreen = false
 }
 
 /// The user's look for a terminal (Settings): the theme and the cursor. The

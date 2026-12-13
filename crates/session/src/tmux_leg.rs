@@ -475,9 +475,9 @@ struct Task {
     /// The sidecar's mosh grid, and the renderer's window last pinned to it.
     mosh_grid: Option<(u16, u16)>,
     synced: Option<(String, (u16, u16))>,
-    /// The renderer's pane whose program's flags the sidecar last asked
-    /// for, this attach.
-    flags_read_for: Option<String>,
+    /// The renderer's pane (and foreground command) whose program's flags the
+    /// sidecar last asked for, this attach.
+    flags_read_for: Option<(String, String)>,
     /// For what control mode can't carry yet: the first session, made
     /// before anything is attached.
     ssh: Ssh,
@@ -991,21 +991,8 @@ impl Task {
     /// program already running at the attach got its first ticks as
     /// copy-mode. Whether it asked.
     fn read_renderer_flags(&mut self) -> bool {
-        let snapshot = self.controller.snapshot();
-        if !snapshot.is_attached {
-            self.flags_read_for = None;
-            return false;
-        }
-        let Some(pane) = snapshot.input_pane() else {
-            return false;
-        };
-        if self.flags_read_for.as_ref() == Some(&pane) {
-            return false;
-        }
-        self.flags_read_for = Some(pane);
         let now = self.now();
-        self.controller.refresh_active_pane_mouse(now);
-        true
+        read_renderer_flags_on(&mut self.controller, &mut self.flags_read_for, now)
     }
 
     fn panes(&self) -> Vec<PaneInfo> {
@@ -1461,6 +1448,110 @@ mod first_session_tests {
         assert_eq!(
             first_session_command("tmux", Some("it's")),
             expected("tmux new-session -d -s 'it'\\''s'")
+        );
+    }
+}
+
+fn read_renderer_flags_on(
+    controller: &mut Controller,
+    flags_read_for: &mut Option<(String, String)>,
+    now: u64,
+) -> bool {
+    let snapshot = controller.snapshot();
+    if !snapshot.is_attached {
+        *flags_read_for = None;
+        return false;
+    }
+    let Some(pane) = snapshot.input_pane() else {
+        return false;
+    };
+    let command = controller
+        .agent_hooks()
+        .get(&pane)
+        .and_then(|hook| hook.command.clone())
+        .or_else(|| snapshot.panes.get(&pane).map(|p| p.command.clone()))
+        .unwrap_or_default();
+    if flags_read_for.as_ref() == Some(&(pane.clone(), command.clone())) {
+        return false;
+    }
+    *flags_read_for = Some((pane, command));
+    controller.refresh_active_pane_mouse(now);
+    true
+}
+
+#[cfg(test)]
+mod renderer_flag_tests {
+    use super::*;
+    use moshpit_tmux::rig::{Rig, ok};
+
+    #[test]
+    fn read_renderer_flags_reprobes_when_foreground_command_changes_in_same_pane() {
+        let mut config = Config::default();
+        config.renders_output = false;
+        let mut rig = Rig::new(config);
+        let cmd_name = std::sync::Arc::new(std::sync::Mutex::new("zsh".to_owned()));
+        let cmd_for_resp = std::sync::Arc::clone(&cmd_name);
+        rig.respond(Box::new(move |cmd, _| {
+            if cmd.starts_with("list-sessions -F '#{session_id} #{session_attached}") {
+                return ok(["$0 1 main"]);
+            }
+            if cmd.starts_with("list-windows -a -F") {
+                return ok(["$0 @0 0 80x24,0,0,0 1 1 main"]);
+            }
+            if cmd.starts_with("list-panes -a -F '#{pane_id} ") {
+                let current = cmd_for_resp.lock().unwrap().clone();
+                return ok([format!("%0 @0 0 80 24 1 0 0 {current}")]);
+            }
+            if cmd.starts_with("list-panes -a -F") {
+                let current = cmd_for_resp.lock().unwrap().clone();
+                return ok([format!("%0||||{current}|")]);
+            }
+            ok(["0 0"])
+        }));
+        rig.with(|c, now| c.begin_control_mode(now));
+        rig.boot();
+        rig.push("%session-changed $0 main\n");
+        rig.settle();
+        assert_eq!(
+            rig.controller.snapshot().input_pane().as_deref(),
+            Some("%0")
+        );
+
+        let mut flags_read_for = None;
+        let before = rig.commands.len();
+        assert!(
+            rig.with(|c, now| read_renderer_flags_on(c, &mut flags_read_for, now)),
+            "first probe for zsh must run"
+        );
+        assert!(
+            rig.since(before)
+                .iter()
+                .any(|c| c.contains("display-message -p -t %0 '#{mouse_any_flag} #{alternate_on}'")),
+            "expected initial probe, got: {:?}",
+            rig.since(before)
+        );
+        rig.settle();
+
+        assert!(
+            !rig.with(|c, now| read_renderer_flags_on(c, &mut flags_read_for, now)),
+            "repeating without command change must be skipped"
+        );
+
+        *cmd_name.lock().unwrap() = "agy".to_owned();
+        rig.with(|c, now| c.poll_agent_hooks(now));
+        rig.settle();
+
+        let before = rig.commands.len();
+        assert!(
+            rig.with(|c, now| read_renderer_flags_on(c, &mut flags_read_for, now)),
+            "foreground command change from zsh -> agy must re-probe renderer flags"
+        );
+        assert!(
+            rig.since(before)
+                .iter()
+                .any(|c| c.contains("display-message -p -t %0 '#{mouse_any_flag} #{alternate_on}'")),
+            "expected re-probe after command change, got: {:?}",
+            rig.since(before)
         );
     }
 }

@@ -2057,12 +2057,21 @@ impl Actor {
         if lines == 0 {
             return;
         }
-        let (wants_mouse, alt_screen) = {
+        let (wants_mouse, alt_screen, holds_ticks) = {
             let view = self.view.lock().unwrap_or_else(|e| e.into_inner());
-            view.tmux_view.as_ref().map_or((false, false), |tmux| {
-                (tmux.input.wants_mouse, tmux.input.alt_screen)
-            })
+            view.tmux_view
+                .as_ref()
+                .map_or((false, false, false), |tmux| {
+                    (
+                        tmux.input.wants_mouse,
+                        tmux.input.alt_screen,
+                        tmux.input.holds_ticks,
+                    )
+                })
         };
+        if holds_ticks {
+            return;
+        }
         // An alternate-screen pane without the mouse (less, man, git log):
         // its arrow keys, from the sidecar, whose `send-keys` tmux encodes
         // by the pane's real cursor-key mode (it sends nothing until tmux
@@ -6394,6 +6403,71 @@ mod tests {
             sent.try_recv(),
             Ok(MoshCommand::CopyScroll { lines: 3, .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn mosh_scroll_drops_ticks_while_pane_holds_ticks() {
+        let (mut actor, _events) = live_actor(false);
+        actor.spec.multiplexer = Multiplexer::Tmux;
+        let (commands, mut sent) = mpsc::unbounded_channel();
+        actor.leg = Some(Leg::Mosh {
+            generation: actor.life.generation(),
+            mosh: MoshLoop {
+                commands,
+                task: tokio::spawn(async {}),
+            },
+            server_pid: None,
+            first_contact: true,
+            return_path_reported: false,
+            reaped: false,
+        });
+        let (to_sidecar, mut sidecar) = mpsc::unbounded_channel();
+        actor.control = Some(Control {
+            generation: actor.life.generation(),
+            epoch: 1,
+            ssh: None,
+            sidecar: Some(TmuxLeg::for_tests(to_sidecar)),
+            dialling: false,
+            failures: 0,
+            preferred: None,
+            handoff: Handoff::default(),
+            renderer_pid: None,
+            grid: (80, 24),
+            layouts_before_renderer: None,
+            ready: true,
+            rendered: false,
+            checking: false,
+            holding: false,
+            held: Vec::new(),
+            hold: 0,
+            dropped: false,
+        });
+        actor.update(|v| {
+            v.tmux_view = Some(TmuxView {
+                snapshot: Snapshot::default(),
+                notice: None,
+                refreshing: false,
+                size_follow: None,
+                pane_follow: None,
+                agent_hooks: BTreeMap::new(),
+                agent_hooks_loaded: false,
+                input: moshpit_tmux::controller::InputFlags {
+                    alt_screen: false,
+                    holds_ticks: true,
+                    ..Default::default()
+                },
+                no_session: false,
+            });
+        });
+        actor.handle(Msg::Tmux(TmuxAction::ScrollLines(3))).await;
+        assert!(
+            sidecar.try_recv().is_err(),
+            "held ticks must not become copy-mode scroll on the sidecar"
+        );
+        assert!(
+            sent.try_recv().is_err(),
+            "held ticks must not fall back to mosh copy-scroll"
+        );
     }
 
     /// B614: mosh + tmux, the copy-mode tmux reports for the pane on screen

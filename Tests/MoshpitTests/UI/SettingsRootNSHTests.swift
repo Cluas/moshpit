@@ -289,6 +289,37 @@ struct AppAppearanceWindowTests {
         #expect(window.overrideUserInterfaceStyle == .dark)
     }
 
+    @Test("the probe clears a stale override left on its view controllers, and screens follow the window")
+    func probeClearsPresentedOverridesAndScreensFollowSystem() {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: NavBarNSHTests.phone)
+        let root = UIViewController()
+        root.overrideUserInterfaceStyle = .light
+        window.rootViewController = root
+        let probe = WindowAppearance.Probe()
+        probe.style = .light
+        root.view.addSubview(probe)
+        defer {
+            probe.removeFromSuperview()
+            window.rootViewController = nil
+        }
+        let expectedUnspecified = UIUserInterfaceStyle.unspecified
+        #expect(root.overrideUserInterfaceStyle == expectedUnspecified)
+
+        let settings = AppSettings.shared
+        let saved = settings.appearance
+        defer { settings.appearance = saved }
+        settings.appearance = .light
+        let lightAppearance = NSHScreenParams.current()["appearance"] as? String
+        let lightKey = NSHScreenParams.themeKey
+        settings.appearance = .dark
+        let darkAppearance = NSHScreenParams.current()["appearance"] as? String
+        let darkKey = NSHScreenParams.themeKey
+        #expect(lightAppearance == "system")
+        #expect(darkAppearance == "system")
+        #expect(lightKey == darkKey)
+    }
+
     @Test("a page following the system turns light as its window does, without running again")
     func pageFollowsTheWindow() async throws {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first

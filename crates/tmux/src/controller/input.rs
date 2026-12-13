@@ -358,12 +358,12 @@ impl Controller {
             |flags| flags.alt_screen,
         );
         let wants_mouse = known.is_some_and(|flags| flags.wants_mouse);
-        let claude = self.pane_runs_claude(pane);
+        let self_scrolling_agent = self.pane_runs_self_scrolling_agent(pane);
         InputFlags {
             wants_mouse,
             alt_screen,
-            scrolls_itself: wants_mouse && (alt_screen || claude),
-            holds_ticks: !alt_screen && claude && known.is_none(),
+            scrolls_itself: wants_mouse && (alt_screen || self_scrolling_agent),
+            holds_ticks: !alt_screen && self_scrolling_agent && known.is_none(),
             in_copy_mode: self
                 .pane_screen_state
                 .get(pane)
@@ -371,17 +371,28 @@ impl Controller {
         }
     }
 
-    /// Whether a pane runs Claude Code, by the command tmux reports: the
-    /// agent poll's when it has one (it notices a Claude started after
-    /// discovery), else discovery's.
-    fn pane_runs_claude(&self, pane: &str) -> bool {
+    /// Whether a pane runs a full-screen coding agent that paints a custom mouse
+    /// TUI directly (`claude`, `agy`, `codex`), by agent hook first or process
+    /// command otherwise.
+    fn pane_runs_self_scrolling_agent(&self, pane: &str) -> bool {
+        if self
+            .agent_hooks
+            .get(pane)
+            .and_then(|hook| hook.agent.as_deref())
+            .is_some_and(|agent| matches!(agent, "claude" | "agy" | "codex"))
+        {
+            return true;
+        }
         let command = self
             .agent_hooks
             .get(pane)
             .and_then(|hook| hook.command.as_deref())
             .or_else(|| self.snapshot.panes.get(pane).map(|p| p.command.as_str()))
             .unwrap_or("");
-        crate::model::display_name_for_command(command) == "claude"
+        matches!(
+            crate::model::display_name_for_command(command),
+            "claude" | "agy" | "codex"
+        )
     }
 
     /// Re-read the active pane's flags: on a switch, at a drag's start and
@@ -425,13 +436,19 @@ impl Controller {
 
     /// `mouse alternate`, as tmux prints them ("1"/"0").
     pub(super) fn note_pane_flags(&mut self, pane: &str, flags: &[&str]) {
+        let wants_mouse = flags.first() == Some(&"1");
+        let alt_screen = flags.len() > 1 && flags[1] == "1";
         self.pane_flags.insert(
             pane.to_owned(),
             PaneFlags {
-                wants_mouse: flags.first() == Some(&"1"),
-                alt_screen: flags.len() > 1 && flags[1] == "1",
+                wants_mouse,
+                alt_screen,
             },
         );
+        self.pane_mode_watchers
+            .entry(pane.to_owned())
+            .or_default()
+            .sync_from_authoritative(wants_mouse, alt_screen);
     }
 
     fn is_streaming(&self, pane: &str) -> bool {

@@ -101,10 +101,11 @@ enum NSHScreenParams {
                 "screenBG": hex(theme.screenBG),
                 "terminalBG": hex(theme.terminalBG),
             ],
-            // Settings › Appearance (R18): what the screens that follow the
-            // system take. Until R18's host part the hosts force their
-            // windows dark, so the system's (the default) shows dark.
-            "appearance": AppSettings.shared.appearance.rawValue,
+            // Settings › Appearance (R18): iOS drives light/dark from the window
+            // via WindowAppearance (`UIWindow.overrideUserInterfaceStyle`), so
+            // surfaces follow the window trait instead of letting NSH stamp
+            // explicit styles onto `rootViewController` / `presentedViewController`.
+            "appearance": "system",
         ]
         if let barHeight {
             params["bar"] = ["height": barHeight]
@@ -122,7 +123,7 @@ enum NSHScreenParams {
     @MainActor
     static var themeKey: String {
         let theme = AppThemeCatalog.current
-        return theme.id + hex(theme.accent) + AppSettings.shared.appearance.rawValue
+        return theme.id + hex(theme.accent)
     }
 
     /// `color` as `#RRGGBB` (sRGB, opaque: a theme's colors are).

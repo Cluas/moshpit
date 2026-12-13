@@ -36,6 +36,7 @@
 
 mod group;
 mod input;
+mod mode_watch;
 mod open_sequence;
 mod repair;
 mod sidecar;
@@ -649,6 +650,9 @@ pub struct Controller {
 
     /// What tmux said about each pane's program (B363).
     pane_flags: BTreeMap<String, input::PaneFlags>,
+    /// Live DECSET/DECRST watcher per pane so alt-screen/mouse transitions
+    /// update `pane_flags` immediately from `%output` without extra tmux queries.
+    pane_mode_watchers: BTreeMap<String, mode_watch::PaneModeWatcher>,
     wheel_carry: input::RowCarry,
     /// The cell (0-based, the input pane's) the scroll under way is aimed
     /// at: where its drag began (B578).
@@ -736,6 +740,7 @@ impl Controller {
             waiting_requests: BTreeSet::new(),
             refresh_holds: 0,
             pane_flags: BTreeMap::new(),
+            pane_mode_watchers: BTreeMap::new(),
             wheel_carry: input::RowCarry::default(),
             wheel_aim: None,
             pane_grids: BTreeMap::new(),
@@ -1082,6 +1087,7 @@ impl Controller {
         // destroys with the client).
         self.group = GroupState::default();
         self.backfills_in_flight.clear();
+        self.pane_mode_watchers.clear();
         self.forget_snapshots();
         self.deferred_resyncs.clear();
         let panes: Vec<String> = self.pane_resize_awaiting_capture.iter().cloned().collect();
@@ -2373,6 +2379,7 @@ impl Controller {
         if !self.config.renders_output {
             return;
         }
+        self.observe_pane_modes(pane, &data);
         if self.output_gated(pane) {
             let detector = self.bell_detectors.entry(pane.to_owned()).or_default();
             if detector.contains_bell(&data) {
@@ -2547,12 +2554,40 @@ impl Controller {
         self.refresh_windows_and_panes(false, Some(Then::RelistWindows));
     }
 
+    fn observe_pane_modes(&mut self, pane: &str, data: &[u8]) {
+        let seed_mouse = self.pane_flags.get(pane).is_some_and(|f| f.wants_mouse);
+        let seed_alt = self.pane_flags.get(pane).map_or_else(
+            || {
+                self.pane_screen_state
+                    .get(pane)
+                    .is_some_and(|s| s.alternate)
+            },
+            |f| f.alt_screen,
+        );
+        let watcher = self
+            .pane_mode_watchers
+            .entry(pane.to_owned())
+            .or_insert_with(|| {
+                let mut w = mode_watch::PaneModeWatcher::default();
+                w.sync_from_authoritative(seed_mouse, seed_alt);
+                w
+            });
+        if watcher.feed(data) {
+            let flags = input::PaneFlags {
+                wants_mouse: watcher.wants_mouse(),
+                alt_screen: watcher.alt_screen(),
+            };
+            self.pane_flags.insert(pane.to_owned(), flags);
+        }
+    }
+
     // MARK: - Terminals
 
     fn close_stream(&mut self, pane: &str) {
         self.pane_grids.remove(pane);
         self.held_grids.remove(pane);
         self.open_sequences.remove(pane);
+        self.pane_mode_watchers.remove(pane);
         if let Some(stream) = self.streams.remove(pane) {
             self.outputs.push_back(Output::StreamClosed {
                 pane: pane.to_owned(),
@@ -2587,6 +2622,7 @@ impl Controller {
         self.next_stream += 1;
         self.streams.insert(pane.to_owned(), stream);
         self.open_sequences.remove(pane);
+        self.pane_mode_watchers.remove(pane);
         // Born at the client's grid, so a feed before the first layout lands
         // in the shape tmux drew it for.
         self.pane_grids

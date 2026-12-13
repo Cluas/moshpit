@@ -51,7 +51,7 @@ extension CoreTerminalView {
     var modes: TerminalModes {
         let m = termModes
         return TerminalModes(applicationCursorKeys: m.app_cursor, bracketedPaste: m.bracketed_paste,
-                             mouseReporting: m.mouse != 0)
+                             mouseReporting: m.mouse != 0, altScreen: m.alt_screen)
     }
 
     // MARK: History
