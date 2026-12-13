@@ -168,6 +168,7 @@ impl IntoElement for Segmented {
                 json!(selected().map_or(-1, |i| i as i64))
             })
             .prop("thumb", || hex("thumb"))
+            .prop("track", || hex("secondary"))
             .prop("text", || hex("muted-foreground"))
             .prop("selectedText", || hex("foreground"))
             .prop("identifier", identifier(test_id.as_deref()))

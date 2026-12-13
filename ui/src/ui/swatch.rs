@@ -28,7 +28,7 @@ use crate::{
     ui::{
         feedback::touch_target,
         motion::{Duration, SETTLE_CURVE},
-        tokens::{self, token},
+        tokens::{self, number, token},
         typography::TextToken,
     },
 };
@@ -46,6 +46,7 @@ const EDGE: f32 = 1.0;
 /// A color choice ([`swatch`]).
 pub struct Swatch {
     name: SharedString,
+    subtitle: Option<SharedString>,
     color: Rc<dyn Fn() -> AdaptiveColor>,
     outlined: bool,
     size: f32,
@@ -61,6 +62,7 @@ pub fn swatch(
 ) -> Swatch {
     Swatch {
         name: name.into(),
+        subtitle: None,
         color: Rc::new(color),
         outlined: false,
         size: SWATCH,
@@ -71,6 +73,12 @@ pub fn swatch(
 }
 
 impl Swatch {
+    /// Renders as a 2-column horizontal accent card with `subtitle` (e.g. `#RRGGBB`).
+    pub fn subtitle(mut self, subtitle: impl Into<SharedString>) -> Self {
+        self.subtitle = Some(subtitle.into());
+        self
+    }
+
     /// A color that can vanish into the card it sits on (white on a white
     /// card): drawn with a thin `border-strong` edge, in both appearances.
     pub fn outlined(mut self) -> Self {
@@ -107,6 +115,7 @@ impl IntoElement for Swatch {
     fn into_element(self) -> AnyElement {
         let Swatch {
             name,
+            subtitle,
             color,
             outlined,
             size,
@@ -173,6 +182,56 @@ impl IntoElement for Swatch {
             .justify_center()
             .child(dot)
             .child(ring);
+        if let Some(sub) = subtitle {
+            let title = TextToken::Subhead
+                .apply(text(name.clone()))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || token("foreground"))
+                .number_of_lines(name_lines);
+            let detail = TextToken::MonoCaption
+                .apply(text(sub))
+                .text_color(move || token("muted-foreground"))
+                .number_of_lines(1);
+            let copy = view()
+                .flex_1()
+                .min_w(px(0.0))
+                .gap(px(2.0))
+                .child(title)
+                .child(detail);
+            let mut card = nsh_base::button()
+                .accessibility_label(name)
+                .selected({
+                    let selected = selected.clone();
+                    move || selected()
+                })
+                .on_press(move || on_press())
+                .w_full()
+                .min_h(px(64.0))
+                .px(px(12.0))
+                .py(px(10.0))
+                .rounded(px(number("radius")))
+                .border_curve(BorderCurve::Continuous)
+                .flex_row()
+                .items_center()
+                .gap(px(12.0))
+                .bg({
+                    let selected = selected.clone();
+                    move || token(if selected() { "selection" } else { "muted" })
+                })
+                .border(px(1.0))
+                .border_color(move || {
+                    token(if selected() {
+                        "primary-border"
+                    } else {
+                        "border"
+                    })
+                })
+                .focus_visible(|s| s.outline(px(2.0)).outline_color(move || token("ring")));
+            if let Some(id) = &test_id {
+                card = card.test_id(id);
+            }
+            return card.child(circle).child(copy).into_element();
+        }
         let words = TextToken::Caption
             .apply(text(name.clone()))
             .text_color({

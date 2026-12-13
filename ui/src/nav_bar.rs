@@ -286,7 +286,7 @@ impl ScrollEdge {
 
     /// How much of the bar's look shows: none at the list's top, whole once
     /// it has scrolled the theme's `bar-edge-appear` points.
-    fn coming_in(self) -> AnimatedNode {
+    pub(crate) fn coming_in(self) -> AnimatedNode {
         let appear = theme::BarEdge::current().appear.max(0.1);
         self.offset.interpolate(&[0.0, appear], &[0.0, 1.0])
     }

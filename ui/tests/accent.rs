@@ -94,9 +94,9 @@ fn the_accents_show_as_named_swatches_the_pick_selected() {
     assert!(app.screen().matches("id:accent-cell-app-1a2b3c4d").unwrap());
     assert!(!app.screen().matches("id:accent-cell-signal-room").unwrap());
     assert_eq!(app.screen().count("label:/^Edit /").unwrap(), 0);
-    // The circle is 44 pt, and every swatch a 44 pt target at least.
+    // The circle is 36 pt inside each accent card, and every swatch a 44 pt target at least.
     let circle = bounds(&app, "accent-row-signal-room-color");
-    assert_eq!(circle.size.width.0, 44.0);
+    assert_eq!(circle.size.width.0, 36.0);
     for id in [
         "accent-row-signal-room",
         "accent-row-moshpit-classic",
@@ -118,7 +118,7 @@ fn the_grid_fits_its_columns_in_the_card() {
     use moshpit_ui::accent::{COLUMN_GAP, COLUMN_MIN, columns};
     // An iPhone 16 Pro: 402 pt, less the page's and the card's insets.
     let (count, each) = columns(402.0 - 64.0);
-    assert_eq!(count, 4);
+    assert_eq!(count, 2);
     assert!(each >= COLUMN_MIN);
     assert!((count as f32 * each + (count as f32 - 1.0) * COLUMN_GAP - 338.0).abs() < 1e-3);
     assert_eq!(columns(10.0).0, 1);
@@ -200,15 +200,15 @@ fn the_page_speaks_the_apps_language() {
 }
 
 #[test]
-fn names_follow_dynamic_type_as_caption() {
+fn names_follow_dynamic_type_as_subhead() {
     let (mut app, channel) = start(Screen::Accent, Params::default(), "accent");
     post(&mut app, &channel, &accents(vec![], "signal-room"));
     app.wait_for("id:accent-row-signal-room").unwrap();
     let size = |app: &Headless, s: &str| app.screen().span_style(s).unwrap().font_size.0;
-    assert_eq!(size(&app, "text:Signal Room"), 12.0);
+    assert_eq!(size(&app, "text:Signal Room"), 15.0);
     app.set_environment("xxxLarge", |env| env.font_scale = 23.0 / 17.0)
         .unwrap();
-    assert_eq!(size(&app, "text:Signal Room"), 18.0);
+    assert_eq!(size(&app, "text:Signal Room"), 21.0);
     channel.close();
 }
 

@@ -187,6 +187,7 @@ fn fixed() -> Vec<(&'static str, Rgba, Rgba)> {
         // Shadows (their geometry: [`SHADOW_LG`], [`SHADOW_FOCUS`], [`SHADOW_SM`], [`SHADOW_KEY`]).
         ("shadow-lg", alpha(BLACK, 0.14), alpha(BLACK, 0.56)),
         ("shadow-sm", alpha(BLACK, 0.14), alpha(BLACK, 0.35)),
+        ("pet-shadow", alpha(INK, 0.12), alpha(BLACK, 0.0)),
     ];
     tokens.extend(creatures());
     tokens
@@ -358,7 +359,7 @@ pub const SHADOW_LG: Shadow = Shadow {
     blur: 32.0,
 };
 /// Subtle focused glow under selected cards (e.g. active pane in overview).
-pub const SHADOW_FOCUS: Shadow = Shadow { y: 2.0, blur: 10.0 };
+pub const SHADOW_FOCUS: Shadow = Shadow { y: 2.0, blur: 6.0 };
 /// A control's thumb: a switch's, a segmented control's selected segment.
 pub const SHADOW_SM: Shadow = Shadow { y: 1.0, blur: 3.0 };
 /// Tactile bottom edge depth for mechanical shortcut keycaps.
@@ -610,10 +611,16 @@ pub fn colors(app: &AppTheme) -> Vec<(&'static str, Rgba, Rgba)> {
         ),
         ("primary-active", app.accent_pressed, app.accent_pressed),
         ("primary-foreground", on_accent(accent), on_accent(accent)),
+        (
+            "primary-disabled",
+            LIGHT_SECONDARY,
+            follow(screen, DARK_MUTED),
+        ),
+        ("primary-disabled-foreground", rgb(0x5E5C56), rgb(0x9A968C)),
         ("primary-text", light_text, dark_text),
         ("primary-soft", light_soft, dark_soft),
         ("primary-border", soft(0.32), soft(0.42)),
-        ("primary-glow", soft(0.24), soft(0.38)),
+        ("primary-glow", soft(0.14), soft(0.18)),
         ("selection", soft(0.22), soft(0.32)),
         ("ring", light_text, dark_text),
         // The terminal's own color: the theme's, dark.
@@ -627,7 +634,7 @@ pub fn colors(app: &AppTheme) -> Vec<(&'static str, Rgba, Rgba)> {
 /// border's width and the blur behind it, each as (light, dark) where it
 /// is a color.
 fn card_edge(dark_card: Rgba) -> ((Rgba, Rgba), (Rgba, Rgba), f32, f32) {
-    let none = alpha(BLACK, 0.0);
+    let _none = alpha(BLACK, 0.0);
     let strong = (alpha(INK, 0.18), alpha(WHITE, 0.16));
     let glass = (
         alpha(WHITE, 0.60),
@@ -639,7 +646,7 @@ fn card_edge(dark_card: Rgba) -> ((Rgba, Rgba), (Rgba, Rgba), f32, f32) {
     match SURFACE {
         Surface::Plain => (
             (LIGHT_SURFACE, dark_card),
-            (none, alpha(WHITE, 0.09)),
+            (alpha(INK, 0.08), alpha(WHITE, 0.09)),
             0.5,
             0.0,
         ),
@@ -870,6 +877,9 @@ mod tests {
             "attention-border",
             "shadow-lg",
             "shadow-sm",
+            "pet-shadow",
+            "primary-disabled",
+            "primary-disabled-foreground",
         ];
         // A host key's face's hues (§4.13), each a pattern and a wash.
         expected.extend(FACES.iter().flat_map(|(strong, soft)| [*strong, *soft]));
@@ -1083,6 +1093,12 @@ mod tests {
                 token(&colors, "primary-hover"),
                 3.0,
             );
+            check(
+                "primary-disabled-foreground",
+                "primary-disabled",
+                token(&colors, "primary-disabled"),
+                READABLE,
+            );
         }
         // The flagship default theme (Signal Room) meets full WCAG AA (4.5:1)
         // in every primary button state: rest, pressed, and light/dark hover.
@@ -1223,7 +1239,11 @@ mod tests {
         match SURFACE {
             Surface::Plain => {
                 assert_eq!(fill, token(&colors, "card"));
-                assert_eq!(border.0.a, 0.0, "light plain card is borderless");
+                assert_eq!(
+                    border.0,
+                    alpha(INK, 0.08),
+                    "light plain card keeps a subtle warm outline against paper"
+                );
                 assert_eq!(
                     border.1,
                     token(&colors, "border").1,

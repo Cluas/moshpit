@@ -111,6 +111,7 @@ pub(crate) fn entry_row(pet: PetSignal, tell: &Tell) -> AnyElement {
             row(t!("Pixel Companion"))
                 .subtitle(t!("On the Dynamic Island, the lock screen and Home"))
                 .wrap_subtitle()
+                .center_value()
                 .leading(figure)
                 .value_with(value)
                 .chevron()

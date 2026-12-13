@@ -1018,7 +1018,7 @@ fn summary_line(summary: Memo<model::Summary>) -> AnyElement {
         .flex_row()
         .items_center()
         .gap(px(8.0))
-        .px(px(crate::ui::row::PADDING_X))
+        .px(px(2.0))
         .min_h(px(28.0))
         .role(AccessibilityRole::Header)
         .label(move || words.get())

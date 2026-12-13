@@ -22,7 +22,6 @@ use super::{
 use crate::{
     face::Design,
     ui::{
-        button::{Size, Variant, button},
         icon::{IconSize, Tone, icon},
         status::{Status, status_dot},
         tokens::{apply_shadow_lg, token},
@@ -32,10 +31,10 @@ use crate::{
 
 /// UIKit's popover: its corner radius, its arrow's height and base, the
 /// room it keeps from the screen's edges, and its fade.
-const RADIUS: f32 = 13.0;
-const ARROW_HEIGHT: f32 = 13.0;
-const ARROW_BASE: f32 = 36.0;
-const MARGIN: f32 = 10.0;
+const RADIUS: f32 = 14.0;
+const ARROW_HEIGHT: f32 = 10.0;
+const ARROW_BASE: f32 = 24.0;
+const MARGIN: f32 = 16.0;
 const FADE: Duration = Duration::from_millis(200);
 /// The popover's background: the `popover` surface, in the appearance
 /// the screen draws (UIKit's popover was #1C1C1E over a dark terminal).
@@ -140,7 +139,7 @@ fn shown_popover(ctx: Ctx, shown: Memo<bool>, opacity: AnimatedValue) -> AnyElem
             overlay()
                 .anchor(&ctx.pill)
                 .placement(Placement::Bottom)
-                .align(Align::Center)
+                .align(Align::End)
                 .margin(px(MARGIN))
                 .on_position(move |p: &OverlayPosition| {
                     if placed.get_untracked() != Some(p.bounds) {
@@ -268,11 +267,12 @@ fn body(diag: Diagnostics, details_open: Signal<bool>, ctx: Ctx) -> AnyElement {
 
     if health_mode {
         let (status, headline, detail) = health_summary(&diag);
+        let telemetry = telemetry_line(&ctx, &diag);
         let mut header = view()
             .gap(px(4.0))
             .px(px(14.0))
             .pt(px(14.0))
-            .pb(px(10.0))
+            .pb(px(12.0))
             .child(
                 view()
                     .flex_row()
@@ -287,6 +287,14 @@ fn body(diag: Diagnostics, details_open: Signal<bool>, ctx: Ctx) -> AnyElement {
                             .flex_shrink(1.0),
                     ),
             );
+        if let Some(telemetry) = telemetry {
+            header = header.child(
+                TextToken::MonoCaption
+                    .apply(text(telemetry))
+                    .tabular_nums()
+                    .text_color(move || token("muted-foreground")),
+            );
+        }
         if let Some(detail) = detail {
             header = header.child(
                 TextToken::Caption
@@ -294,26 +302,22 @@ fn body(diag: Diagnostics, details_open: Signal<bool>, ctx: Ctx) -> AnyElement {
                     .text_color(move || token("muted-foreground")),
             );
         }
-        column = column.child(header);
+        column = column.child(header).child(divider());
 
-        let mut actions = view().gap(px(8.0)).px(px(14.0)).pb(px(12.0));
+        let mut actions = view().py(px(4.0));
         if diag.can_reconnect {
             let ctx = ctx.clone();
-            actions = actions.child(
-                button(t!("Reconnect now"))
-                    .variant(if diag.state == LinkState::Offline {
-                        Variant::Primary
-                    } else {
-                        Variant::Secondary
-                    })
-                    .size(Size::Md)
-                    .icon("arrow.clockwise")
-                    .test_id("health-reconnect")
-                    .on_press(move || {
-                        ctx.ask(Intent::DiagnosticsDismiss);
-                        ctx.ask(Intent::Reconnect);
-                    }),
-            );
+            actions = actions.child(menu_row(
+                "arrow.clockwise",
+                t!("Reconnect now"),
+                diag.state == LinkState::Offline,
+                false,
+                "health-reconnect",
+                move || {
+                    ctx.ask(Intent::DiagnosticsDismiss);
+                    ctx.ask(Intent::Reconnect);
+                },
+            ));
         }
         if diag.can_switch {
             let ctx = ctx.clone();
@@ -322,47 +326,44 @@ fn body(diag: Diagnostics, details_open: Signal<bool>, ctx: Ctx) -> AnyElement {
             } else {
                 t!("Switch to Mosh")
             };
-            actions = actions.child(
-                button(switch_label)
-                    .variant(Variant::Secondary)
-                    .size(Size::Md)
-                    .icon("arrow.left.arrow.right")
-                    .test_id("health-switch-transport")
-                    .on_press(move || {
-                        ctx.ask(Intent::DiagnosticsDismiss);
-                        super::bar::confirm_switch(&ctx);
-                    }),
-            );
+            actions = actions.child(menu_row(
+                "arrow.left.arrow.right",
+                switch_label,
+                false,
+                false,
+                "health-switch-transport",
+                move || {
+                    ctx.ask(Intent::DiagnosticsDismiss);
+                    super::bar::confirm_switch(&ctx);
+                },
+            ));
         }
         if diag.mosh {
-            actions = actions.child(repaint_button(ctx.clone()));
-        }
-        if diag.can_setup {
-            let ctx = ctx.clone();
-            actions = actions.child(
-                button(t!("Host setup"))
-                    .variant(Variant::Ghost)
-                    .size(Size::Md)
-                    .icon("wrench.and.screwdriver")
-                    .test_id("health-host-setup")
-                    .on_press(move || {
-                        ctx.ask(Intent::DiagnosticsDismiss);
-                        ctx.ask(Intent::HostSetup);
-                    }),
-            );
+            actions = actions.child(repaint_row(ctx.clone()));
         }
         column = column.child(actions);
+
+        if diag.can_setup {
+            let ctx = ctx.clone();
+            column = column
+                .child(divider())
+                .child(view().py(px(4.0)).child(menu_row(
+                    "wrench.and.screwdriver",
+                    t!("Host setup"),
+                    false,
+                    true,
+                    "health-host-setup",
+                    move || {
+                        ctx.ask(Intent::DiagnosticsDismiss);
+                        ctx.ask(Intent::HostSetup);
+                    },
+                )));
+        }
 
         if diag.mosh {
             let counters = diag.counters.clone();
             column = column
-                .child(
-                    view()
-                        .h(px(0.5))
-                        .w_full()
-                        .bg(move || token("border"))
-                        .accessibility_elements_hidden(true),
-                )
+                .child(divider())
                 .child(
                     view()
                         .flex_row()
@@ -404,14 +405,86 @@ fn body(diag: Diagnostics, details_open: Signal<bool>, ctx: Ctx) -> AnyElement {
 
     column
         .child(counters_rows(diag.counters, true))
-        .child(
-            view()
-                .px(px(14.0))
-                .pt(px(4.0))
-                .pb(px(12.0))
-                .child(repaint_button(ctx)),
-        )
+        .child(divider())
+        .child(view().py(px(4.0)).child(repaint_row(ctx)))
         .into_element()
+}
+
+fn divider() -> AnyElement {
+    view()
+        .h(px(0.5))
+        .w_full()
+        .bg(move || token("border"))
+        .accessibility_elements_hidden(true)
+        .into_element()
+}
+
+fn telemetry_line(ctx: &Ctx, diag: &Diagnostics) -> Option<String> {
+    let (host, port) = ctx.chrome.with_untracked(|c| (c.host.clone(), c.port));
+    let mut parts = Vec::new();
+    if !host.is_empty() {
+        if port == 22 || port == 0 {
+            parts.push(host);
+        } else {
+            parts.push(format!("{host}:{port}"));
+        }
+    }
+    if let Some(ms) = diag.srtt {
+        parts.push(format!("RTT {ms} ms"));
+    }
+    if let Some(started) = diag.connected_at {
+        let now = super::switcher::unix_now().max(0.0) as u64;
+        let elapsed = now.saturating_sub(started);
+        let up = if elapsed < 60 {
+            format!("Up {elapsed}s")
+        } else if elapsed < 3600 {
+            format!("Up {}m", elapsed / 60)
+        } else {
+            format!("Up {}h {}m", elapsed / 3600, (elapsed % 3600) / 60)
+        };
+        parts.push(up);
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+fn menu_row(
+    symbol: &'static str,
+    label: String,
+    accented: bool,
+    trailing_chevron: bool,
+    test_id: &'static str,
+    on_press: impl Fn() + 'static,
+) -> AnyElement {
+    let icon_tone = if accented {
+        Tone::Primary
+    } else if trailing_chevron {
+        Tone::Muted
+    } else {
+        Tone::Foreground
+    };
+    let text_tone = if accented { "primary" } else { "foreground" };
+    let mut r = view()
+        .w_full()
+        .min_h(px(44.0))
+        .px(px(14.0))
+        .flex_row()
+        .items_center()
+        .gap(px(10.0))
+        .role(AccessibilityRole::Button)
+        .label(label.clone())
+        .test_id(test_id)
+        .active(|s| s.bg(move || token("accent")))
+        .on_press(move |_: &PressEvent| on_press())
+        .child(icon(symbol).size(IconSize::Sm).tone(icon_tone))
+        .child(
+            super::line(label, Design::Default, 15.0, FontWeight::MEDIUM)
+                .text_color(move || token(text_tone))
+                .flex_1(),
+        );
+    if trailing_chevron {
+        r = r.child(icon("chevron.right").size(IconSize::Sm).tone(Tone::Muted));
+    }
+    r.into_element()
 }
 
 /// The raw mosh counters list; `with_header` includes the top "MOSH DIAGNOSTICS"
@@ -473,12 +546,13 @@ fn counters_rows(counters: Option<Counters>, with_header: bool) -> AnyElement {
 }
 
 /// Repaint screen: the server rediffs from blank (a complete redraw), at 44 pt.
-fn repaint_button(ctx: Ctx) -> AnyElement {
-    button(t!("Repaint screen"))
-        .variant(Variant::Secondary)
-        .size(Size::Md)
-        .icon("sparkles")
-        .test_id("mosh-diagnostics-repaint")
-        .on_press(ctx.asking(Intent::Repaint))
-        .into_element()
+fn repaint_row(ctx: Ctx) -> AnyElement {
+    menu_row(
+        "sparkles",
+        t!("Repaint screen"),
+        false,
+        false,
+        "mosh-diagnostics-repaint",
+        ctx.asking(Intent::Repaint),
+    )
 }

@@ -240,7 +240,7 @@ pub struct StatusDot {
 /// page breathes on, so a page full of agents at work runs one native
 /// animation, not one per dot ([`share_breath`]).
 #[derive(Clone)]
-pub struct Breath(AnimatedValue);
+pub struct Breath(pub(crate) AnimatedValue);
 
 /// Gives the page being made one breath for its working dots: full to 45%
 /// and back on the token's period, looped for as long as the page lives.

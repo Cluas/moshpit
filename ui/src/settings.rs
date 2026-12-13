@@ -38,7 +38,6 @@ use crate::{
     channel::{self, Channel},
     companion,
     face::{self, Design},
-    home::bar as large,
     nav_bar::{self, BarMetrics},
     os::Os,
     screen::{AppearanceChoice, Screen},
@@ -829,10 +828,6 @@ fn set<T: 'static>(tell: &Tell, setting: fn(T) -> Setting) -> impl Fn(T) + 'stat
 
 // --- The list ------------------------------------------------------------------
 
-/// The space over the hub's first group, under its large title (a page's
-/// first group sits `page::TOP` under its bar).
-const HUB_TOP: f32 = 8.0;
-
 /// The hub's or a page's groups, as one item of the page's list
 /// (`settings-column`): `page::BETWEEN` apart, `lead()` over them, the
 /// list's end marked `bottom` (what [`Anchor::Bottom`] reveals: the marker
@@ -864,59 +859,81 @@ fn column(
 
 // --- The hub -------------------------------------------------------------------
 
-/// The hub: Home's large title, Done at its trailing edge, and the rows
-/// that open every page, on one screen.
+/// The hub: a compact single header row (Settings on the left, Done on the
+/// right), with rows starting cleanly below.
 fn hub(root: View, state: State, tell: Tell, anchors: Anchors, ready: Memo<bool>) -> AnyElement {
-    let bar = anchors.bar;
-    let offset = animated_value(0.0);
-    let pull = animated_value(0.0);
+    let mut header_bar = anchors.bar;
+    header_bar.height = 52.0;
+    let scrolled = nav_bar::ScrollEdge::new();
     let done: Rc<dyn Fn()> = {
         let tell = tell.clone();
         Rc::new(move || tell(json!({"ev": "done"})))
     };
     let failed = tell.clone();
     let body = move || {
-        let scroller = element_ref();
-        // The page's list under the large title: the title's row (what it
-        // adds to the bar's space), less what the list puts under a bar, is
-        // the column's lead. The large title follows the list's offset and
-        // pull (no edge of a bar's own to set off): this `scroll_value`
-        // replaces the one the page's `ScrollEdge` bound (a scroll view
-        // follows one value).
-        let lead = move || large::large_row() + HUB_TOP - page::TOP;
         page::page(
-            bar,
-            nav_bar::ScrollEdge::new(),
+            header_bar,
+            scrolled,
             "settings-list",
-            [column(lead, hub_groups(state, &tell), anchors.bottom)],
+            [column(|| 0.0, hub_groups(state, &tell), anchors.bottom)],
         )
-        .scroll_value(&offset)
-        .pull_value(&pull)
-        .element_ref(&scroller)
-        // §4.18 (c), as Home: let go part way through the large title's
-        // collapse, the list settles at the nearer end.
-        .on_scroll_end(move |at: &Point<Points>| {
-            if let Some(y) = large::LargeTitleMotion::now().settle(at.y.0) {
-                scroller.scroll_to(point(px(0.0), px(y)), !reduce_motion());
-            }
-        })
         .into_element()
     };
-    let done_button: large::Build =
-        Rc::new(move || nav_bar::close_button(t!("Done"), true, "settings-done", done.clone()));
+    let glass = nav_bar::glass();
+    let inset = nav_bar::edge_inset(&nav_bar::BarContent::Symbol(""), glass);
+    let header = view()
+        .absolute()
+        .top(px(0.0))
+        .left(px(0.0))
+        .right(px(0.0))
+        .test_id("nav-bar")
+        .child(nav_bar::edge_look(
+            header_bar,
+            glass,
+            move || scrolled.under(),
+            &scrolled.coming_in(),
+        ))
+        .child(
+            view().pt_safe_area().child(
+                view()
+                    .h(px(header_bar.height))
+                    .flex_row()
+                    .items_center()
+                    .pl(px(nav_bar::margin()))
+                    .pr(px(inset))
+                    .child(
+                        text(t!("Settings"))
+                            .text_size(move || {
+                                px(face::point_size_clamped(
+                                    face::TextStyle::Title,
+                                    font_scale(),
+                                    face::LARGE,
+                                    face::XX_LARGE,
+                                ) + 2.0)
+                            })
+                            .line_height(face::line_height())
+                            .allow_font_scaling(false)
+                            .font_weight(FontWeight::BOLD)
+                            .number_of_lines(1u32)
+                            .text_color(move || token("foreground"))
+                            .role(AccessibilityRole::Header)
+                            .test_id("nav-bar-title")
+                            .flex_1(),
+                    )
+                    .child(nav_bar::close_button(
+                        t!("Done"),
+                        true,
+                        "settings-done",
+                        done.clone(),
+                    )),
+            ),
+        );
     root.child(crate::boundary::ready_body(
         move || ready.get(),
         body,
         failed,
     ))
-    .child(large::large_bar(
-        bar,
-        t!("Settings"),
-        None,
-        vec![done_button],
-        offset,
-        pull,
-    ))
+    .child(header)
     .into_element()
 }
 
@@ -1610,7 +1627,7 @@ fn appearance_choice(state: State, tell: &Tell) -> AnyElement {
 }
 
 /// The accent row's dot and the app icon's thumbnail.
-const ACCENT_DOT: f32 = 20.0;
+const ACCENT_DOT: f32 = 24.0;
 const ICON_THUMB: f32 = 24.0;
 
 fn appearance(
@@ -1645,8 +1662,11 @@ fn appearance(
                 .test_id("settings-app-icon"),
         );
     }
-    // The appearance (R18): the system's, or light, or dark.
-    group = group.item(appearance_choice(state, tell), Inset::Content);
+    // The appearance (R18): the system's, or light, or dark — in its own
+    // standalone card below Accent & App Icon.
+    let appearance_card = section()
+        .item(appearance_choice(state, tell), Inset::Content)
+        .into_element();
     vec![
         group
             .footer(t!(
@@ -1654,6 +1674,7 @@ fn appearance(
             ))
             .test_id("settings-appearance-group")
             .into_element(),
+        appearance_card,
         companion::entry_row(pet, tell),
     ]
 }

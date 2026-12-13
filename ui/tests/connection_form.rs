@@ -83,7 +83,6 @@ fn a_new_connection_shows_every_section() {
     for text in [
         "Add connection",
         "Cancel",
-        "Save",
         "Save & Connect",
         "CONNECTION",
         "Name",
@@ -100,6 +99,10 @@ fn a_new_connection_shows_every_section() {
             app.screen().texts()
         );
     }
+    assert!(
+        !app.screen().matches("id:save-connection").unwrap(),
+        "new non-nested form uses Save & Connect rather than top-right Save"
+    );
     // Lower-frequency sections start collapsed for a fresh connection.
     assert!(!app.screen().shows("PROXY"));
     assert!(!app.screen().shows("ADVANCED"));
@@ -170,7 +173,7 @@ fn edits_reach_the_host_and_save_needs_a_name_a_host_and_a_user() {
     find(&mut app, "id:connection-form-name");
 
     // Save does nothing yet.
-    app.press("id:save-connection").unwrap_or(());
+    app.press("id:save-and-connect").unwrap_or(());
     quiet(&heard);
 
     app.type_text(&input("connection-form-name"), "studio")
@@ -194,8 +197,8 @@ fn edits_reach_the_host_and_save_needs_a_name_a_host_and_a_user() {
         .find("moshpit/connection-password", "connection-form-password")
         .unwrap();
     emit(&mut app, password, "filled", json!(true));
-    app.press("id:save-connection").unwrap();
-    assert_eq!(next(&heard), json!({"ev": "save"}));
+    app.press("id:save-and-connect").unwrap();
+    assert_eq!(next(&heard), json!({"ev": "save-and-connect"}));
 
     // UIKit's switch turns mosh on: its tuning rows come.
     open_more(&mut app);
@@ -318,7 +321,7 @@ fn in_the_apps_language() {
     for text in [
         "添加连接",
         "取消",
-        "保存",
+        "保存并连接",
         "连接",
         "名称",
         "主机",
@@ -560,10 +563,13 @@ fn the_password_and_the_key_never_cross_the_channel() {
     app.type_text("id:connection-form-host-input", "h").unwrap();
     app.type_text("id:connection-form-username-input", "me")
         .unwrap();
-    app.press("id:save-connection").unwrap();
+    app.press("id:save-and-connect").unwrap();
 
     let told = drain(&heard);
-    assert!(told.iter().any(|m| m == &json!({"ev": "save"})), "{told:?}");
+    assert!(
+        told.iter().any(|m| m == &json!({"ev": "save-and-connect"})),
+        "{told:?}"
+    );
     for message in &told {
         let key = message["key"].as_str().unwrap_or_default();
         assert!(
@@ -611,11 +617,18 @@ fn the_port_survives_the_row_restacking() {
     channel.close();
 }
 
-/// Whether Save tells the host now: pressed, it says `save` or nothing.
+/// Whether submitting tells the host now: pressed, it says `save` / `save-and-connect` or nothing.
 fn saves(app: &mut App, heard: &std::sync::mpsc::Receiver<String>) -> bool {
     drain(heard);
-    app.press("id:save-connection").unwrap_or(());
-    drain(heard).iter().any(|m| m == &json!({"ev": "save"}))
+    if app.screen().matches("id:save-connection").unwrap() {
+        app.press("id:save-connection").unwrap_or(());
+        drain(heard).iter().any(|m| m == &json!({"ev": "save"}))
+    } else {
+        app.press("id:save-and-connect").unwrap_or(());
+        drain(heard)
+            .iter()
+            .any(|m| m == &json!({"ev": "save-and-connect"}))
+    }
 }
 
 /// Clears field `id`, types `text` into it (nothing: left empty) and
@@ -1119,7 +1132,7 @@ fn port_70000_says_so_under_the_field_and_save_is_disabled() {
     find(&mut app, "id:connection-form-port");
     let save = |app: &App| {
         app.screen()
-            .accessibility_state("id:save-connection")
+            .accessibility_state("id:save-and-connect")
             .unwrap()
             .disabled
     };
@@ -1173,14 +1186,14 @@ fn a_name_or_host_of_white_space_alone_is_none() {
     show(&mut app, &channel, state);
     find(&mut app, "id:connection-form-name");
     drain(&heard);
-    app.press("id:save-connection").unwrap();
+    app.press("id:save-and-connect").unwrap();
     let events = drain(&heard);
     assert!(
         events.contains(&json!({"ev": "set", "key": "name", "value": "box.example.com"})),
         "empty name defaults to host: {events:?}"
     );
     assert!(
-        events.contains(&json!({"ev": "save"})),
+        events.contains(&json!({"ev": "save-and-connect"})),
         "saves with default host name: {events:?}"
     );
     let mut state = savable();
@@ -1221,7 +1234,7 @@ fn a_failed_save_says_why_under_the_bar_and_can_be_tried_again() {
     find(&mut app, "id:connection-form-failed");
     assert!(app.screen().shows("Couldn't save the password."));
     let (bar, notice) = (
-        bounds(&mut app, "save-connection"),
+        bounds(&mut app, "connection-form-cancel"),
         bounds(&mut app, "connection-form-failed"),
     );
     assert!(

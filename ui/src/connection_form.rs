@@ -77,10 +77,10 @@ use crate::{
         field::{FieldLayout, SecretShown, field, number_input, remount, secret_field, text_input},
         notice::{BannerTone, banner},
         page,
-        row::{Row, RowTone, row},
+        row::{PADDING_X, Row, RowTone, row},
         section::{Inset, section},
         tokens::{number, token},
-        typography::TextToken,
+        typography::{TextToken, eyebrow},
     },
 };
 
@@ -1198,6 +1198,7 @@ pub fn ConnectionFormScreen(props: ScreenProps) -> impl IntoElement {
     let scrolled = nav_bar::ScrollEdge::new();
     let ready = computed(move || state.with(Option::is_some));
     let editing = computed(move || state.with(|s| s.as_ref().is_some_and(|s| s.editing)));
+    let nested = computed(move || state.with(|s| s.as_ref().is_some_and(|s| s.nested)));
     let savable = computed(move || state.with(|s| s.as_ref().is_some_and(can_submit)));
     let submit = {
         let draft = draft.clone();
@@ -1275,8 +1276,22 @@ pub fn ConnectionFormScreen(props: ScreenProps) -> impl IntoElement {
             } else {
                 t!("Add connection")
             };
+            let show_save = editing.get() || nested.get();
             let (cancel, save) = (cancel.clone(), save.clone());
             untracked(move || {
+                let trailing = if show_save {
+                    vec![nav_bar::BarButton {
+                        label: t!("Save"),
+                        content: nav_bar::BarContent::Confirm,
+                        enabled: savable,
+                        emphasized: true,
+                        test_id: "save-connection",
+                        on_press: Box::new(save),
+                        menu: None,
+                    }]
+                } else {
+                    vec![]
+                };
                 nav_bar::nav_bar(nav_bar::NavBar {
                     metrics: bar,
                     back_title: String::new(),
@@ -1290,15 +1305,7 @@ pub fn ConnectionFormScreen(props: ScreenProps) -> impl IntoElement {
                         on_press: Box::new(cancel),
                         menu: None,
                     }),
-                    trailing: vec![nav_bar::BarButton {
-                        label: t!("Save"),
-                        content: nav_bar::BarContent::Confirm,
-                        enabled: savable,
-                        emphasized: true,
-                        test_id: "save-connection",
-                        on_press: Box::new(save),
-                        menu: None,
-                    }],
+                    trailing,
                     on_back: Box::new(|| {}),
                     scrolled,
                 })
@@ -1541,6 +1548,7 @@ fn connection_fields(draft: &Draft) -> AnyElement {
             field(
                 t!("Port"),
                 number_input()
+                    .leading()
                     .default_value(start(draft, |s| s.port.clone()))
                     .placeholder("22")
                     .element_ref(&port)
@@ -1603,10 +1611,11 @@ fn sign_in(draft: &Draft) -> AnyElement {
     let state = draft.state;
     let auth = computed(move || state.with(|s| s.as_ref().map(|s| s.auth).unwrap_or_default()));
     let pick = draft.setter(Field::Auth);
+    let header = view()
+        .ps(px(PADDING_X))
+        .child(eyebrow(text(t!("SIGN IN"))).role(AccessibilityRole::Header));
     let segments = view()
         .w_full()
-        .px(px(16.0))
-        .py(px(8.0))
         .min_h(px(touch_target()))
         .justify_center()
         .child(
@@ -1641,11 +1650,13 @@ fn sign_in(draft: &Draft) -> AnyElement {
         Auth::Password => 0,
         Auth::Key => 1,
     };
-    section()
-        .header(t!("SIGN IN"))
-        .item(segments, Inset::Content)
-        .item(remount(method, below), Inset::Content)
+    view()
+        .w_full()
+        .gap(px(8.0))
         .test_id("connection-form-sign-in")
+        .child(header)
+        .child(segments)
+        .child(section().item(remount(method, below), Inset::Content))
         .into_element()
 }
 
@@ -2134,6 +2145,7 @@ fn proxy_rows(draft: &Draft) -> Vec<AnyElement> {
         field(
             t!("Proxy Port"),
             number_input()
+                .leading()
                 .default_value(start(draft, |s| s.socks_port.clone()))
                 .placeholder("1080")
                 .element_ref(&port)

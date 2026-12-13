@@ -31,7 +31,7 @@ use crate::ui::{
     icon::{IconSize, Tone, icon},
     key::{KEY_HEIGHT, KEY_MIN_WIDTH, KeyVariant, content_key, key, symbol_key},
     motion::{Duration, MOVE},
-    tokens::{number, over, token},
+    tokens::{SHADOW_KEY, number, over, shadow_box, token},
 };
 
 /// How long a press is held before a key repeats, and how often it does.
@@ -47,10 +47,10 @@ const STICK_DELAY_TICKS: u32 = 5;
 const ENGAGE_DELAY: Wait = Wait::from_millis(50);
 const ENGAGE_SLOP: f32 = 8.0;
 /// How far the edge fades reach into the row.
-const FADE: f32 = 20.0;
+const FADE: f32 = 12.0;
 /// The keys' spacing, and the row's inset from the bar's leading edge.
-const GAP: f32 = 6.0;
-const INSET: f32 = 8.0;
+const GAP: f32 = 5.0;
+const INSET: f32 = 6.0;
 /// One arrow of the cluster: full 44 pt touch target width (P0-6).
 const ARROW_WIDTH: f32 = 44.0;
 
@@ -80,16 +80,6 @@ fn bar_fill() -> AdaptiveColor {
         mixed(chrome.light, under.light),
         mixed(chrome.dark, under.dark),
     )
-}
-
-/// A keycap's stroke, as [`crate::ui::key`] draws one: in light, a white
-/// cap on the bar is set off by `border-strong`; in dark, none.
-fn cap_stroke() -> AdaptiveColor {
-    let stroke = token("border-strong");
-    AdaptiveColor {
-        light: stroke.light,
-        dark: AdaptiveColor::TRANSPARENT.dark,
-    }
 }
 
 /// How far above and below a 36 pt cap its 44 pt touch reaches.
@@ -570,8 +560,9 @@ fn cap_fill() -> View {
         .rounded(px(number("radius-sm")))
         .border_curve(BorderCurve::Continuous)
         .bg(move || token("key"))
-        .border(px(1.0))
-        .border_color(cap_stroke)
+        .border(px(0.5))
+        .border_color(move || token("key-border"))
+        .style_with(|s| s.shadow([shadow_box(SHADOW_KEY, "key-shadow")]))
         .pointer_events(PointerEvents::None)
 }
 
@@ -787,8 +778,9 @@ fn stick_chip(
                 .rounded(px(number("radius-sm")))
                 .border_curve(BorderCurve::Continuous)
                 .bg(move || token(if pushing() { "primary-soft" } else { "key" }))
-                .border(px(1.0))
-                .border_color(cap_stroke)
+                .border(px(0.5))
+                .border_color(move || token("key-border"))
+                .style_with(|s| s.shadow([shadow_box(SHADOW_KEY, "key-shadow")]))
                 .transition_colors()
                 .duration(Duration::Fast.ms())
                 .child(dynamic(move || {

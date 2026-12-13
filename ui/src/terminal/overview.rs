@@ -71,17 +71,20 @@ pub const CARD_MIN: f32 = 160.0;
 /// Between cards, across and down.
 pub const GAP: f32 = 12.0;
 pub const ROW_GAP: f32 = 20.0;
-/// A card's box: its pane's picture.
-pub const BOX: f32 = 120.0;
 /// A picture's text and its line (points): a texture to recognise a
 /// screen by, not to read.
 pub const PICTURE_TEXT: f32 = 4.5;
 pub const PICTURE_LINE: f32 = 5.5;
 /// The most rows a picture keeps (the screen's end).
-pub const PICTURE_ROWS: usize = 24;
+pub const PICTURE_ROWS: usize = 40;
 /// Wide enough for any row at [`PICTURE_TEXT`]: a row is cut by its cell,
 /// never wrapped.
 pub const PICTURE_WIDTH: f32 = 1200.0;
+
+/// Responsive preview card box height for `column_width` (3:4 portrait aspect).
+pub fn box_height(column_width: f32) -> f32 {
+    (column_width * 4.0 / 3.0).round().clamp(150.0, 238.0)
+}
 
 /// One pane of a window.
 #[derive(Debug, Clone, PartialEq)]
@@ -920,12 +923,21 @@ fn pane_grid(
 ) -> AnyElement {
     let now = switcher::unix_now();
     let words = Words::here();
+    let inner_w = (window().width.0 - 2.0 * number("space-page")).max(0.0);
+    let cols = columns(inner_w);
+    let col_w =
+        ((inner_w - GAP * (cols.saturating_sub(1) as f32)) / cols.max(1) as f32).max(CARD_MIN);
+    let box_h = box_height(col_w);
     let mut items: Vec<AnyElement> = card
         .cells
         .iter()
-        .map(|cell| pane_card(&ctx, &overview, &card, cell, &prompts, now, &words, anchor))
+        .map(|cell| {
+            pane_card(
+                &ctx, &overview, &card, cell, &prompts, now, &words, anchor, box_h,
+            )
+        })
         .collect();
-    items.push(new_pane_card(&ctx, &card.window));
+    items.push(new_pane_card(&ctx, &card.window, box_h));
     view()
         .test_id(&format!("overview-pane-page-{}", card.window))
         .child(rows_of(items))
@@ -945,6 +957,7 @@ fn pane_card(
     now: f64,
     words: &Words,
     anchor: Anchor,
+    box_h: f32,
 ) -> AnyElement {
     let (line, status, said) = match cell.signal {
         Some(signal) => match switcher::state_line(&stop_of(cell, card), now, words) {
@@ -957,12 +970,12 @@ fn pane_card(
     // the outer wrapper preserves the focus glow on the active card).
     let inner = view()
         .w_full()
-        .h(px(BOX))
+        .h(px(box_h))
         .rounded(px(number("radius")))
         .border_curve(BorderCurve::Continuous)
         .overflow_hidden()
         .bg(move || token("card"))
-        .child(cell_view(ctx, cell, status, now, anchor));
+        .child(cell_view(ctx, cell, now, anchor));
     let boxed = if cell.current {
         apply_shadow(
             view()
@@ -1003,37 +1016,41 @@ fn pane_card(
 
 /// The pane page's last card: a new pane in its window, at once (a pane
 /// has no name to ask for).
-fn new_pane_card(ctx: &Ctx, window: &str) -> AnyElement {
+fn new_pane_card(ctx: &Ctx, window: &str, box_h: f32) -> AnyElement {
     let words = t!("New Pane");
     view()
-        .h(px(BOX))
-        .items_center()
-        .justify_center()
-        .gap(px(6.0))
-        .rounded(px(number("radius")))
-        .border_curve(BorderCurve::Continuous)
-        .bg(move || token("muted"))
-        .border(px(0.5))
-        .border_color(move || token("border-strong"))
+        .w_full()
         .role(AccessibilityRole::Button)
         .label(words.clone())
         .test_id("overview-new-pane")
-        .active(|s| s.bg(move || token("accent")))
+        .active(|s| s.opacity(0.75))
         .on_press(ctx.asking(Intent::NewPane(window.to_owned())))
-        .child(icon("plus").size(IconSize::Lg).tone(Tone::Muted))
-        .child(chrome_text(TextToken::Subhead, words).text_color(move || token("muted-foreground")))
+        .child(
+            view()
+                .w_full()
+                .h(px(box_h))
+                .items_center()
+                .justify_center()
+                .rounded(px(number("radius")))
+                .border_curve(BorderCurve::Continuous)
+                .bg(move || token("card"))
+                .border(px(1.0))
+                .border_color(move || token("border-strong"))
+                .child(icon("plus").size(IconSize::Lg).tone(Tone::Muted)),
+        )
+        .child(
+            view().mt(px(8.0)).gap(px(2.0)).child(
+                chrome_text(TextToken::Headline, words)
+                    .number_of_lines(1u32)
+                    .text_color(move || token("muted-foreground")),
+            ),
+        )
         .into_element()
 }
 
-/// One pane's picture in its card's box, the current one ringed; its
-/// state's dot in the corner. The button: a press switches to it.
-fn cell_view(
-    ctx: &Ctx,
-    cell: &Cell,
-    status: Option<Status>,
-    now: f64,
-    anchor: Anchor,
-) -> AnyElement {
+/// One pane's picture in its card's box, the current one ringed.
+/// The button: a press switches to it.
+fn cell_view(ctx: &Ctx, cell: &Cell, now: f64, anchor: Anchor) -> AnyElement {
     let mut label_parts = vec![cell.name.clone()];
     if let Some(signal) = cell.signal {
         // In words, minutes said as minutes (B653: "13m" is the eye's).
@@ -1115,20 +1132,7 @@ fn cell_view(
                 .accessibility_elements_hidden(true),
         );
     }
-    v = v.child(picture(ctx, &cell.pane));
-    if let Some(status) = status {
-        v = v.child(
-            view()
-                .absolute()
-                .top(px(7.0))
-                .right(px(7.0))
-                .p(px(2.5))
-                .rounded_full()
-                .bg(move || token("card"))
-                .child(status_dot(status)),
-        );
-    }
-    v.into_element()
+    v.child(picture(ctx, &cell.pane)).into_element()
 }
 
 /// Pane `pane`'s picture, filling its cell:
@@ -1256,10 +1260,10 @@ mod tests {
         assert!(picture_rows(&rows(&["x"]), 0).is_empty());
         assert!(picture_rows(&[], 5).is_empty());
         // Never past PICTURE_ROWS.
-        let tall: Vec<String> = (0..40).map(|i| i.to_string()).collect();
+        let tall: Vec<String> = (0..60).map(|i| i.to_string()).collect();
         let shown = picture_rows(&tall, 100);
         assert_eq!(shown.len(), PICTURE_ROWS);
-        assert_eq!(shown[0], "16");
+        assert_eq!(shown[0], "20");
     }
 
     #[test]

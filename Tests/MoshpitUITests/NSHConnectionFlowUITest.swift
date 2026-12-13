@@ -20,7 +20,8 @@ final class NSHConnectionFlowUITest: XCTestCase {
         let app = NSHFlow.launch()
         app.tapNSH("home-add")
         app.waitNSH("connection-form")
-        XCTAssertFalse(app.waitNSH("save-connection").isEnabled, "Save is enabled on an empty form")
+        let save = app.waitNSH("save-and-connect")
+        XCTAssertFalse(save.isEnabled, "Save & Connect is enabled on an empty form")
 
         // A new connection starts with Mosh as Settings' default says
         // (run 11: on), so the flow reads the switch first and checks both
@@ -62,9 +63,12 @@ final class NSHConnectionFlowUITest: XCTestCase {
         app.tapNSH("connection-form-password")
         app.nsh("connection-form-password").typeText("not-a-real-password")
 
-        let save = app.waitNSH("save-connection")
-        XCTAssertTrue(save.isEnabled, "Save stays disabled with a host, a user and a password")
+        let save = app.waitNSH("save-and-connect")
+        XCTAssertTrue(save.isEnabled, "Save & Connect stays disabled with a host, a user and a password")
         save.tap()
+        if app.nsh("terminal-back").waitForExistence(timeout: 5) {
+            app.tapNSH("terminal-back")
+        }
 
         // Home lists it, saved and not connected.
         let row = app.waitNSH("connection-card-\(name)", "the saved host never showed on Home")

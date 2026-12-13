@@ -516,6 +516,7 @@ pub(crate) fn on(ctx: Ctx, at: Perch, child: AnyElement) -> AnyElement {
         pet.cards.borrow_mut().push((id, at.clone(), card));
         cleanup(move || pet.cards.borrow_mut().retain(|(i, ..)| *i != id));
     }
+    let pet = ctx.pet.clone();
     view()
         .w_full()
         .relative()
@@ -524,6 +525,24 @@ pub(crate) fn on(ctx: Ctx, at: Perch, child: AnyElement) -> AnyElement {
         .z_index(move || if here.get() && moving.get() { 2 } else { 0 })
         .on_layout(move |b: &Bounds<Points>| width.set(b.size.width.0))
         .child(child)
+        .child(when(
+            move || here.get() && !moving.get(),
+            move || {
+                let pet = pet.clone();
+                view()
+                    .absolute()
+                    .top(px(1.0))
+                    .right(move || {
+                        px(FROM_END - x_of(pet.spot(), width.get()) + (TARGET - 22.0) / 2.0)
+                    })
+                    .w(px(22.0))
+                    .h(px(3.0))
+                    .rounded_full()
+                    .bg(move || token("pet-shadow"))
+                    .pointer_events(PointerEvents::None)
+                    .into_element()
+            },
+        ))
         .child(when(
             move || here.get(),
             move || perched(ctx.clone(), width),

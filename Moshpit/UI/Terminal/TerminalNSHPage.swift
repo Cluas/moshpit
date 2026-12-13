@@ -669,6 +669,7 @@ struct TerminalNSHDiagnostics: Equatable {
     var state: TransportConnState = .live
     var pill: TransportPillKind = .ssh
     var srtt: Int? = nil
+    var connectedAt: Int? = nil
     var canSwitch = false
     var canSetup = false
     var canReconnect = false
@@ -680,6 +681,7 @@ struct TerminalNSHDiagnostics: Equatable {
         message["state"] = TerminalNSHChrome.state(state)
         message["pill"] = TerminalNSHChrome.pill(pill)
         if let srtt { message["srtt"] = srtt }
+        if let connectedAt { message["connectedAt"] = connectedAt }
         message["canSwitch"] = canSwitch
         message["canSetup"] = canSetup
         message["canReconnect"] = canReconnect

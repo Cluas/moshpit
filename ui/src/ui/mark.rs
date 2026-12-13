@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ui::{
     icon::{IconSize, Tone, icon},
-    status::{DotSize, Status, status_dot},
+    status::{Breath, DotSize, Status, status_dot},
     tokens::{FACES, creature_ink, token},
     typography::TextToken,
 };
@@ -263,14 +263,25 @@ impl IntoElement for HostMark {
                 MarkSize::Md => DotSize::Md,
                 MarkSize::Sm => DotSize::Sm,
             };
-            // A spinner is wider than a dot: it sits on the corner in its
-            // own 16 pt.
-            let inner = if status == Status::Connecting {
-                16.0
+            // While connecting, keep the host corner badge a calm amber dot
+            // (breathing on Home's shared breath) so the Connecting… row below
+            // carries the sole spinner without double-spinner overlap.
+            let corner_status = if status == Status::Connecting {
+                Status::Attention
             } else {
-                dot.points()
+                status
             };
-            let outer = inner + 2.0 * RING;
+            let mut dot_view = status_dot(corner_status).size(dot).into_element();
+            if status == Status::Connecting
+                && !reduce_motion()
+                && let Some(Breath(shared)) = use_context::<Breath>()
+            {
+                dot_view = view()
+                    .bind_opacity(&shared.interpolate(&[0.0, 1.0], &[1.0, 0.45]))
+                    .child(dot_view)
+                    .into_element();
+            }
+            let outer = dot.points() + 2.0 * RING;
             mark = mark.child(
                 view()
                     .absolute()
@@ -282,7 +293,7 @@ impl IntoElement for HostMark {
                     .bg(move || token("card"))
                     .items_center()
                     .justify_center()
-                    .child(status_dot(status).size(dot)),
+                    .child(dot_view),
             );
         }
         if let Some(id) = test_id {

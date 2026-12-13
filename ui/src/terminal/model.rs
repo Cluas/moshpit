@@ -643,6 +643,9 @@ pub struct Diagnostics {
     pub pill: PillKind,
     /// Smoothed round-trip time in milliseconds, when known.
     pub srtt: Option<u32>,
+    /// Unix epoch seconds when the connection became live, when known.
+    #[serde(default)]
+    pub connected_at: Option<u64>,
     /// Whether the unified health card actions should be offered.
     pub can_switch: bool,
     pub can_setup: bool,
@@ -658,6 +661,7 @@ impl Default for Diagnostics {
             state: LinkState::Live,
             pill: PillKind::Ssh,
             srtt: None,
+            connected_at: None,
             can_switch: false,
             can_setup: false,
             can_reconnect: false,

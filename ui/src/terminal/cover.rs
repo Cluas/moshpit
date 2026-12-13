@@ -174,7 +174,10 @@ fn slot(generation: u32) -> AnyElement {
     native("moshpit/terminal")
         .key(format!("terminal-{generation}"))
         .absolute()
-        .inset_0()
+        .top(px(8.0))
+        .left_0()
+        .right_0()
+        .bottom_0()
         .prop("generation", json!(generation))
         .into_element()
 }

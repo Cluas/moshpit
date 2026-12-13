@@ -388,7 +388,10 @@ fn the_host_hears_where_the_popovers_hang() {
     let crumb = seen.get("breadcrumb").expect("the breadcrumb's place");
     let pill = seen.get("pill").expect("the pill's place");
     let x = |r: &Value, i: usize| r[i].as_f64().unwrap();
-    assert!(x(crumb, 0) > x(pill, 0), "the breadcrumb is after the pill");
+    assert!(
+        x(pill, 0) > x(crumb, 0),
+        "the transport pill is after the breadcrumb"
+    );
     assert!(x(crumb, 2) > 20.0 && x(crumb, 3) >= 32.0, "{crumb}");
     channel.close();
 }

@@ -85,8 +85,8 @@ pub(crate) fn top_bar(ctx: Ctx) -> AnyElement {
                     .gap(px(8.0))
                     .px(px(16.0))
                     .child(leading_button(ctx.clone()))
-                    .child(pill(ctx.clone()))
-                    .child(breadcrumb(ctx.clone())),
+                    .child(breadcrumb(ctx.clone()))
+                    .child(pill(ctx.clone())),
             ),
         )
         // The hairline at the bar's bottom, over it.
@@ -551,13 +551,14 @@ fn breadcrumb(ctx: Ctx) -> AnyElement {
                 .disabled(move || retained.get())
                 .child(content),
         );
-    // The room left in the bar, the capsule at its start.
+    // The room left in the bar, the capsule centered between back and pill.
     view()
         .flex_1()
         .min_w(px(0.0))
         .relative()
         .flex_row()
         .items_center()
+        .justify_center()
         .on_layout(move |b: &Bounds<Points>| {
             if (room.get_untracked() - b.size.width.0).abs() > 0.25 {
                 room.set(b.size.width.0);

@@ -161,7 +161,7 @@ fn default_size_buttons_are_as_they_were() {
     let (app, channel) = empty_home("en");
     assert_eq!(
         at(node(&app, "home-add-empty").bounds),
-        (111.5, 179.0, 50.0)
+        (111.0, 180.0, 50.0)
     );
     channel.close();
     let (app, channel) = host_key("fr");

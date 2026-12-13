@@ -130,6 +130,7 @@ pub struct TextInput {
     placeholder: SharedString,
     mono: bool,
     number: bool,
+    leading: bool,
     keyboard: KeyboardType,
     handle: Option<ElementRef>,
     next: Option<ElementRef>,
@@ -149,6 +150,7 @@ pub fn text_input() -> TextInput {
         placeholder: SharedString::default(),
         mono: false,
         number: false,
+        leading: false,
         keyboard: KeyboardType::Default,
         handle: None,
         next: None,
@@ -373,13 +375,15 @@ impl FieldControl for TextInput {
         if self.mono {
             field = field.font_family("monospace");
         }
-        if self.number {
+        if self.number && !self.leading {
             field = field.tabular_nums().text_right();
             field = if stacked {
                 field.flex_1()
             } else {
                 field.w(px(NUMBER_WIDTH))
             };
+        } else if self.number {
+            field = field.tabular_nums().flex_1();
         } else {
             field = field.flex_1();
         }
@@ -419,6 +423,13 @@ impl NumberInput {
 
     pub fn placeholder(self, placeholder: impl Into<SharedString>) -> Self {
         NumberInput(self.0.placeholder(placeholder))
+    }
+
+    /// Left-aligns digits so the field shares the same spine as text fields
+    /// above and below it (e.g. Connection form's Port under Host).
+    pub fn leading(mut self) -> Self {
+        self.0.leading = true;
+        self
     }
 
     pub fn element_ref(self, handle: &ElementRef) -> Self {

@@ -64,6 +64,7 @@ fn form(locale: &str, os: (u16, u16)) -> (App, std::sync::Arc<Channel>) {
     let (mut app, channel) = phone(Screen::ConnectionForm, locale, None, "connection-form", os);
     let draft = FormState {
         editing: false,
+        nested: true,
         port: "22".into(),
         udp_range: "60000 – 61000".into(),
         socks_port: "1080".into(),

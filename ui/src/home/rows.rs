@@ -21,7 +21,6 @@ use super::{
     swipe::{self, Action, Tint},
 };
 use crate::ui::{
-    button::{IconVariant, icon_button},
     icon::{Tone, icon},
     mark::{MarkSize, agent_mark, host_mark},
     row::{Row, row},
@@ -258,15 +257,13 @@ pub(crate) fn host_row(host_row: HostRow, connection: &Connection, ctx: &Ctx) ->
 /// card), and the action sits on the row whose list it adds to. The
 /// long-press menus keep theirs.
 fn new_session_button(mux: Mux, connection: &str, ctx: &Ctx) -> AnyElement {
-    icon_button(
+    crate::ui::button::pill_icon_button(
         "plus",
         match mux {
             Mux::Tmux => t!("New Session"),
             Mux::Herdr => t!("New Workspace"),
         },
     )
-    .variant(IconVariant::Ghost)
-    .tone(Tone::Muted)
     .on_press(ctx.asking(Intent::NewSession(connection.to_owned())))
     .test_id(&format!("home-new-session-{connection}"))
     .into_element()

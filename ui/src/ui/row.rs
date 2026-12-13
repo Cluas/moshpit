@@ -128,6 +128,7 @@ pub struct Row {
     disabled: Rc<dyn Fn() -> bool>,
     loading: Rc<dyn Fn() -> bool>,
     stacked: Rc<dyn Fn() -> bool>,
+    center_value: bool,
     below: Option<AnyElement>,
     /// A button just before the accessory, over a lane the row keeps for
     /// it ([`Row::side_action`]).
@@ -166,6 +167,7 @@ pub fn row(title: impl Into<SharedString>) -> Row {
         disabled: Rc::new(|| false),
         loading: Rc::new(|| false),
         stacked: Rc::new(|| false),
+        center_value: false,
         below: None,
         side: None,
         test_id: None,
@@ -400,6 +402,13 @@ impl Row {
         self
     }
 
+    /// Keeps the value vertically centered alongside the trailing accessory even
+    /// when the row carries a multi-line subtitle (used by Appearance › Companion).
+    pub fn center_value(mut self) -> Self {
+        self.center_value = true;
+        self
+    }
+
     /// Something under the title (and the subtitle) in the content lane,
     /// hidden from screen readers (the row says its words): a terminal
     /// theme's eight colors. Its box is `{id}-below` of a row that has an
@@ -518,6 +527,7 @@ impl Row {
             disabled,
             loading,
             stacked,
+            center_value,
             below,
             side: side_action,
             test_id,
@@ -654,9 +664,9 @@ impl Row {
 
         // A row with a subtitle and a value reads as Mail's do (B752): the
         // value on the title's line at its trailing end, the subtitle under
-        // them across the whole lane. At an accessibility text size (or
-        // stacked) the value goes under the title, which wraps.
-        let mail = has_subtitle && value_text.is_some();
+        // them across the whole lane (unless `center_value` aligns it vertically).
+        // At an accessibility text size (or stacked) the value goes under the title.
+        let mail = has_subtitle && value_text.is_some() && !center_value;
         let on_title_line = {
             let stacked = stacked.clone();
             move || !stacked() && !accessibility_size()
@@ -738,6 +748,7 @@ impl Row {
                         let (shown, words, mono) = (shown.clone(), words.clone(), mono.clone());
                         view()
                             .flex_row()
+                            .gap(px(4.0))
                             .min_w(px(0.0))
                             .child(when(
                                 move || !shown().is_empty(),
@@ -745,7 +756,7 @@ impl Row {
                                     let words = words.clone();
                                     line(
                                         TextToken::Subhead,
-                                        text(move || format!("{} · ", words())),
+                                        text(move || format!("{} ·", words())),
                                         false,
                                     )
                                     .flex_shrink(1.0)

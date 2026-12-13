@@ -120,12 +120,12 @@ pub struct ScreenProps {
 }
 
 /// A swatch's circle on this page (§6.10).
-pub const SWATCH: f32 = 44.0;
+pub const SWATCH: f32 = 36.0;
 /// The grid: columns at least this wide, this far apart; rows `ROW_GAP`
 /// apart, inside the card's padding.
-pub const COLUMN_MIN: f32 = 72.0;
-pub const COLUMN_GAP: f32 = 8.0;
-const ROW_GAP: f32 = 16.0;
+pub const COLUMN_MIN: f32 = 152.0;
+pub const COLUMN_GAP: f32 = 10.0;
+const ROW_GAP: f32 = 10.0;
 
 /// The grid's columns in `width` (the card's content): how many fit at
 /// least [`COLUMN_MIN`] wide, and how wide each is then.
@@ -336,13 +336,14 @@ fn grid_section(
         };
         let select = select.clone();
         let tint = accent.accent;
-        let mut cell = view().w(column).items_center();
+        let mut cell = view().w(column);
         if custom {
             cell = cell.test_id(&format!("accent-cell-{id}"));
         }
         cell.child(
             swatch(accent.name.clone(), move || AdaptiveColor::from(tint))
                 .size(SWATCH)
+                .subtitle(format!("#{}", hex(tint)))
                 .selected(picked)
                 .on_press({
                     let id = id.clone();

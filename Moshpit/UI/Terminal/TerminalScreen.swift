@@ -1911,6 +1911,7 @@ extension TerminalScreen {
             state: connState,
             pill: transportKind,
             srtt: metrics?.srttMs.map { Int($0.rounded()) },
+            connectedAt: metrics?.connectedAt.map { Int($0.timeIntervalSince1970) },
             canSwitch: true,
             canSetup: active != nil,
             canReconnect: true)

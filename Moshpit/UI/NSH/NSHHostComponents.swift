@@ -308,6 +308,8 @@ private final class SegmentedComponent: NSHComponent {
         // appearance the SwiftUI pages set).
         case "thumb":
             control.selectedSegmentTintColor = NSHHostComponents.color(value)
+        case "track":
+            control.backgroundColor = NSHHostComponents.color(value)
         case "text":
             if let color = NSHHostComponents.color(value) {
                 control.setTitleTextAttributes([.foregroundColor: color], for: .normal)

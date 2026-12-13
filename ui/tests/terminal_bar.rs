@@ -490,7 +490,9 @@ fn the_back_button_is_the_breadcrumbs_height() {
         (back.height.0 - crumb.height.0).abs() < 0.5,
         "back {back:?}, breadcrumb {crumb:?}"
     );
-    assert!(back.height.0 < 44.0 && (back.width.0 - back.height.0).abs() < 0.5);
+    assert!(
+        back.height.0 < 44.0 && back.width.0 >= back.height.0 && (back.width.0 - 40.0).abs() < 0.5
+    );
     let node = app
         .0
         .screen()
@@ -522,8 +524,8 @@ fn the_bar_pieces_are_one_row_of_capsules() {
     };
     let pieces = [
         node("terminal-back"),
-        node("terminal-transport-switch"),
         node("terminal-breadcrumb"),
+        node("terminal-transport-switch"),
     ];
     let first = pieces[0].bounds;
     for piece in &pieces {
@@ -548,8 +550,8 @@ fn the_bar_pieces_are_one_row_of_capsules() {
         "gaps {gaps:?}"
     );
     // One surface: fill, hairline, corners, no glass.
-    let (back, crumb) = (styles.of(pieces[0].id), styles.of(pieces[2].id));
-    let pill = styles.of(pieces[1].id);
+    let (back, crumb) = (styles.of(pieces[0].id), styles.of(pieces[1].id));
+    let pill = styles.of(pieces[2].id);
     for (name, s) in [("pill", &pill), ("breadcrumb", &crumb)] {
         assert_eq!(
             back.background_color, s.background_color,
@@ -599,8 +601,8 @@ fn the_breadcrumb_hugs_its_segments() {
         "it grows with its words: {short:?} -> {long:?}"
     );
     assert!(
-        (long.origin.x.0 - short.origin.x.0).abs() < 0.01,
-        "its start stays"
+        (long.center().x.0 - short.center().x.0).abs() < 0.5,
+        "its center stays"
     );
     channel.close();
 }
