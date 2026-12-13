@@ -1642,3 +1642,19 @@ fn the_switch_veil_stays_up_while_raw_replay_streams_past_silent_cap() {
         .expect("revealed after streaming stopped");
     assert!(revealed >= veiled + 180 + 4_500, "{veiled} → {revealed}");
 }
+
+#[test]
+fn first_attach_redraw_extends_cover_again() {
+    let rig = Rig::booted();
+    assert_eq!(rig.redraws.len(), 1);
+    let extend_count = rig
+        .marks
+        .iter()
+        .filter(|(_, code)| *code == view_marks::EXTEND_COVER)
+        .count();
+    assert!(
+        extend_count >= 2,
+        "expected EXTEND_COVER both on initial Veil and on Redraw: {:?}",
+        rig.marks
+    );
+}

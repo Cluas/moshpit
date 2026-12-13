@@ -177,7 +177,8 @@ pub struct Budgets {
     /// The pause before a watch whose exec failed is asked again.
     pub watch_retry: u64,
     /// How long the screen must stay quiet after the new pane's bytes
-    /// before the veil lifts (`moshSwitchQuiet`, 150 ms).
+    /// before the veil lifts (`moshSwitchQuiet`, 300 ms — absorbs UDP/replay
+    /// chunk gaps during long attach replays).
     pub cover_quiet: u64,
     /// How long after the landing the veil stays up at least (400 ms):
     /// herdr repaints ~250–330 ms after a takeover's landing (measured on
@@ -211,7 +212,7 @@ impl Default for Budgets {
             lane: 5_000,
             delivery: 5_000,
             watch_retry: 2_000,
-            cover_quiet: 150,
+            cover_quiet: 300,
             cover_repaint: 400,
             cover_cap: 3_000,
             stream_cap: 15_000,

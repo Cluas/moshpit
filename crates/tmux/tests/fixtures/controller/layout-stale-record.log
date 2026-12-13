@@ -24,7 +24,7 @@
 . open %1
 . open %2
 . view %0 veil
-. view %0 extend 2.000
+. view %0 extend 5.500
 . pane %0 \x1b[0m\x1b[H\x1b[K\x1b[2;1H\x1b[J\x1b[3J\x1b[Hhistory 1\x0d\x0ahistory 2\x1b[0m\x1b[9999;1H\x0a\x0a
 . view %0 cover?
 . view %0 veil
@@ -62,6 +62,9 @@
 @22 rule ok list-panes -a -F '#{pane_id}| => -
 @23 rule ok list-panes -a -F '#{pane_id}\s => %0 @0 0 203 30 1 0 0 bash\n%1 @0 1 101 29 0 0 0 bash
 @24 refresh
+. view %0 cover?
+. view %0 veil
+. view %0 extend 2.000
 > list-sessions -F '#{session_id} #{session_attached} #{session_name}'
 > list-windows -a -F '#{session_id} #{window_id} #{window_index} #{window_layout} #{window_active} #{window_panes} #{window_name}'
 > list-panes -a -F '#{pane_id} #{window_id} #{pane_index} #{pane_width} #{pane_height} #{pane_active} #{alternate_on} #{pane_in_mode} #{pane_current_command} #{pane_current_path}'

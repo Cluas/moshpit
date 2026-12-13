@@ -1195,7 +1195,16 @@ impl Plane {
                 code: mark::REVEAL,
                 arg: 0,
             })),
-            RendererOutput::Redraw => self.outputs.push_back(PlaneOut::Redraw),
+            RendererOutput::Redraw => {
+                // Keep the client's cover timeout extended across the post-replay
+                // SIGWINCH redraw so long attach replays never drop early.
+                self.outputs.push_back(PlaneOut::Mark(Mark {
+                    code: mark::EXTEND_COVER,
+                    arg: i64::try_from(self.budgets.stream_cap.max(self.budgets.cover_cap))
+                        .unwrap_or(i64::MAX),
+                }));
+                self.outputs.push_back(PlaneOut::Redraw);
+            }
             RendererOutput::Notice(notice) => self.say(notice),
             RendererOutput::ClearNotice => {
                 if self.said.as_ref().is_some_and(|said| said.until.is_none()) {

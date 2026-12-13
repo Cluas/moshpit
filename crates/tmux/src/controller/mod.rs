@@ -2165,7 +2165,9 @@ impl Controller {
         };
         if let Some(active) = fresh_active.as_deref() {
             self.view(active, ViewAction::Veil);
-            self.view(active, ViewAction::ExtendCover { seconds: 2.0 });
+            // Match the 5 s BackfillTimeout (+ resync headroom) so a slow
+            // initial backfill never unveils mid-replay.
+            self.view(active, ViewAction::ExtendCover { seconds: 5.5 });
         }
         for pane in &fill {
             self.backfill(pane);
@@ -3159,6 +3161,13 @@ impl Controller {
         if self.snapshot.is_attached {
             self.is_refreshing = true;
             self.dirty = true;
+            if self.config.renders_output
+                && let Some(active) = self.snapshot.input_pane()
+            {
+                self.view(&active, ViewAction::VeilUnlessCovered);
+                let grace = self.cover_grace();
+                self.view(&active, ViewAction::ExtendCover { seconds: grace });
+            }
             self.send_command(
                 LIST_SESSIONS.to_owned(),
                 Reply::Sessions {

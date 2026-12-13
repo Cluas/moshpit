@@ -936,6 +936,7 @@ extension SessionHub.ActiveSession {
     /// The mosh diagnostics' Repaint: mosh-server redraws the screen from
     /// blank (B338).
     func requestRepaint() {
+        coordinator.veilForSwitch()
         rust?.repaint()
     }
 }

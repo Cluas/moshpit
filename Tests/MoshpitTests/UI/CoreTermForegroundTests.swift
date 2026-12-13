@@ -243,6 +243,46 @@ struct CoreTermForegroundTests {
         #expect(!coordinator.isCoverPresented)
     }
 
+    @Test("A reveal mark queued behind unattached bytes does not drop the switch veil before attach")
+    func revealBehindPendingBytesWaitsUntilAttach() {
+        let view = makeView()
+        let coordinator = CoreTerminalHost.Coordinator()
+        var reachedMarks: [UInt32] = []
+        coordinator.onMark = { mark in
+            reachedMarks.append(mark.code)
+            if mark.code == TerminalMark.Code.veil {
+                coordinator.veilForSwitch()
+            } else if mark.code == TerminalMark.Code.extendCover {
+                coordinator.extendCoverTimeout(by: TimeInterval(mark.arg) / 1000)
+            } else if mark.code == TerminalMark.Code.reveal {
+                coordinator.reveal()
+            }
+        }
+        coordinator.feed(mark: TerminalMark(code: TerminalMark.Code.veil, arg: 0))
+        coordinator.feed(mark: TerminalMark(code: TerminalMark.Code.extendCover, arg: 15_000))
+        coordinator.feed(Data("stale replay payload\r\n".utf8))
+        coordinator.feed(mark: TerminalMark(code: TerminalMark.Code.reveal, arg: 0))
+        let stillCoveredBeforeAttach = coordinator.isCoverPresented
+        let revealFiredEarly = reachedMarks.contains(TerminalMark.Code.reveal)
+        #expect(stillCoveredBeforeAttach)
+        #expect(!revealFiredEarly, "REVEAL must wait behind pendingFeed bytes in FIFO order")
+        coordinator.attach(view)
+        let stillCoveredRightOnAttach = coordinator.isCoverPresented
+        #expect(stillCoveredRightOnAttach, "veil must remain mounted until terminal processes replay bytes")
+    }
+
+    @Test("Calling veilForSwitch again does not shorten an active extendCoverTimeout window")
+    func reVeilingPreservesExtendedDeadline() {
+        let view = makeView()
+        let coordinator = CoreTerminalHost.Coordinator()
+        coordinator.attach(view)
+        coordinator.veilForSwitch()
+        coordinator.extendCoverTimeout(by: 15)
+        coordinator.veilForSwitch()
+        let ageAtTenSeconds = coordinator.veilAge(now: CACurrentMediaTime() + 10)
+        #expect(ageAtTenSeconds == 0, "extended cover deadline must survive a repeated veilForSwitch()")
+    }
+
     // MARK: B445: a first open's frame, drawn whole
 
     @Test("B445: into a window, every row is encoded and drawn again, whatever was drawn before")

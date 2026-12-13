@@ -18,7 +18,7 @@
 @16 settle
 . open %0
 . view %0 veil
-. view %0 extend 2.000
+. view %0 extend 5.500
 . pane %0 ALT SCREEN
 . view %0 cover?
 . view %0 veil
