@@ -1172,26 +1172,28 @@ enum CoreTerminalHost {
                     let queued = pendingFeed
                     pendingFeed.removeAll()
                     var chunk = Data()
-                    func flushChunk() {
-                        guard !chunk.isEmpty else { return }
-                        surface.feed(chunk)
-                        chunk.removeAll(keepingCapacity: true)
-                    }
                     for item in queued {
                         switch item {
                         case .data(let data):
                             chunk.append(data)
                         case .moshFrame(let frame):
-                            flushChunk()
+                            Self.flushPendingChunk(&chunk, to: surface)
                             surface.feed(moshFrame: frame)
                         case .mark(let mark):
-                            flushChunk()
+                            Self.flushPendingChunk(&chunk, to: surface)
                             surface.feed(mark: mark)
                         }
                     }
-                    flushChunk()
+                    Self.flushPendingChunk(&chunk, to: surface)
                 }
             }
+        }
+
+        @MainActor
+        private static func flushPendingChunk(_ chunk: inout Data, to surface: CoreTerminalView) {
+            guard !chunk.isEmpty else { return }
+            surface.feed(chunk)
+            chunk.removeAll(keepingCapacity: true)
         }
 
         /// The input-method switch and the keyboard's moves, for whichever
