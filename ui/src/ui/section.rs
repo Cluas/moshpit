@@ -12,7 +12,7 @@ use nsh_core::prelude::*;
 use crate::ui::{
     feedback::separator,
     row::{GAP, LEADING, PADDING_X, Row},
-    tokens::{number, token},
+    tokens::{SHADOW_CARD, number, shadow_box, token},
     typography::{TextToken, eyebrow},
 };
 
@@ -45,6 +45,9 @@ pub enum SectionVariant {
     /// A card with a head of its own over its rows, a separator between
     /// (Home's connection card).
     Card,
+    /// High-priority attention container (Needs you): subtle warm rim and
+    /// surface tint so urgent items stand out cleanly without visual clutter.
+    Attention,
 }
 
 /// What a section holds, in order.
@@ -145,14 +148,16 @@ impl IntoElement for Section {
             Item::Other(_, inset) => *inset == Inset::Lead,
         });
         let mut body = view().w_full();
-        let border_width = if matches!(variant, SectionVariant::Grouped | SectionVariant::Card) {
-            number("card-border-width")
-        } else {
-            0.0
+        let (border_width, border_token) = match variant {
+            SectionVariant::Attention => (1.0_f32, "attention-border"),
+            SectionVariant::Grouped | SectionVariant::Card => {
+                (number("card-border-width"), "card-border")
+            }
+            SectionVariant::Plain => (0.0_f32, "card-border"),
         };
         if border_width > 0.0 {
-            // Drawn behind the rows so the 0.5 pt dark-mode specular rim never
-            // shrinks row width (NSH-GAPS #17) or intercepts touches (#24).
+            // Drawn behind the rows so the hairline/rim never shrinks row width
+            // (NSH-GAPS #17) or intercepts touches (#24).
             body = body.child(
                 view()
                     .absolute()
@@ -160,13 +165,15 @@ impl IntoElement for Section {
                     .rounded(px(number("radius-lg")))
                     .border_curve(BorderCurve::Continuous)
                     .border(px(border_width))
-                    .border_color(move || token("card-border"))
+                    .border_color(move || token(border_token))
                     .pointer_events(PointerEvents::None)
                     .accessibility_elements_hidden(true),
             );
         }
         let mut first = true;
-        if let Some(head) = head.filter(|_| variant == SectionVariant::Card) {
+        if let Some(head) =
+            head.filter(|_| matches!(variant, SectionVariant::Card | SectionVariant::Attention))
+        {
             body = body.child(head);
             first = false;
         }
@@ -187,14 +194,36 @@ impl IntoElement for Section {
         }
         let body = match variant {
             SectionVariant::Plain => body,
-            SectionVariant::Grouped | SectionVariant::Card => body
-                .relative()
-                .bg(move || token("card-fill"))
-                .rounded(px(number("radius-lg")))
-                .border_curve(BorderCurve::Continuous)
-                .backdrop_blur(px(number("card-blur")))
-                // A row's press fills it inside the card's corners.
-                .overflow_hidden(),
+            SectionVariant::Grouped | SectionVariant::Card => {
+                let clipped = body
+                    .relative()
+                    .bg(move || token("card-fill"))
+                    .rounded(px(number("radius-lg")))
+                    .border_curve(BorderCurve::Continuous)
+                    .backdrop_blur(px(number("card-blur")))
+                    // A row's press fills it inside the card's corners.
+                    .overflow_hidden();
+                view()
+                    .w_full()
+                    .rounded(px(number("radius-lg")))
+                    .border_curve(BorderCurve::Continuous)
+                    .shadow([shadow_box(SHADOW_CARD, "shadow-card")])
+                    .child(clipped)
+            }
+            SectionVariant::Attention => {
+                let clipped = body
+                    .relative()
+                    .bg(move || token("attention-fill"))
+                    .rounded(px(number("radius-lg")))
+                    .border_curve(BorderCurve::Continuous)
+                    .overflow_hidden();
+                view()
+                    .w_full()
+                    .rounded(px(number("radius-lg")))
+                    .border_curve(BorderCurve::Continuous)
+                    .shadow([shadow_box(SHADOW_CARD, "shadow-card")])
+                    .child(clipped)
+            }
         };
         let mut section = view().w_full().gap(px(8.0));
         if let Some(header) = header {

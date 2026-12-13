@@ -118,8 +118,16 @@ impl IntoElement for Badge {
         } = self;
         let (fill, ink) = variant.colors();
         let (height, padding, radius) = match size {
-            BadgeSize::Sm => (20.0, 6.0, "radius-xs"),
-            BadgeSize::Md => (24.0, 8.0, "radius-sm"),
+            BadgeSize::Sm => (
+                20.0,
+                if mono { 6.0 } else { 8.0 },
+                if mono { "radius-sm" } else { "radius-full" },
+            ),
+            BadgeSize::Md => (
+                24.0,
+                if mono { 8.0 } else { 10.0 },
+                if mono { "radius-sm" } else { "radius-full" },
+            ),
         };
         let words = if mono {
             TextToken::MonoCaption

@@ -196,14 +196,8 @@ fn card(id: &'static str) -> View {
         .rounded(px(number("radius-lg")))
         .border_curve(BorderCurve::Continuous)
         .bg(move || token("popover"))
-        .border(px(1.0))
-        .border_color(move || {
-            let stroke = token("border-strong");
-            AdaptiveColor {
-                light: stroke.light,
-                dark: AdaptiveColor::TRANSPARENT.dark,
-            }
-        })
+        .border(px(0.5))
+        .border_color(move || token("chrome-pill-border"))
         .shadow([BoxShadow {
             offset_x: px(0.0),
             offset_y: px(SHADOW_LG.y),

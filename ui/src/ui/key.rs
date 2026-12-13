@@ -41,7 +41,7 @@ use crate::ui::{
     feedback::touch_target,
     icon::{IconSize, Tone, icon},
     motion::{Duration, SETTLE_CURVE, scale},
-    tokens::{number, token},
+    tokens::{SHADOW_KEY, number, shadow_box, token},
     typography::TextToken,
 };
 
@@ -264,7 +264,7 @@ impl IntoElement for Key {
                 } else {
                     s.scale(scale::PRESS_ICON)
                 };
-                s.bg(move || token("key-pressed"))
+                s.bg(move || token("key-pressed")).shadow([])
             });
         match (spoken, label) {
             (Some(spoken), _) => control = control.accessibility_label(move || Some(spoken())),
@@ -279,9 +279,11 @@ impl IntoElement for Key {
 }
 
 /// A keycap's look, pressable or not: 36 pt tall, at least 44 wide, the
-/// key's fill (the accent's wash while armed), a stroke in light, dimmed
-/// while disabled.
+/// key's fill (the accent's wash while armed), a crisp key edge and soft
+/// contact shadow, dimmed while disabled.
 fn key_look<E: Styled>(cap: E, armed: Rc<dyn Fn() -> bool>, disabled: Rc<dyn Fn() -> bool>) -> E {
+    let border_armed = armed.clone();
+    let shadow_disabled = disabled.clone();
     cap.flex_row()
         .flex_shrink_0()
         .items_center()
@@ -291,16 +293,22 @@ fn key_look<E: Styled>(cap: E, armed: Rc<dyn Fn() -> bool>, disabled: Rc<dyn Fn(
         .px(px(10.0))
         .rounded(px(number("radius-sm")))
         .border_curve(BorderCurve::Continuous)
-        // In light, a white cap on the bar is set off by a stroke.
         .border(px(1.0))
         .border_color(move || {
-            let stroke = token("border-strong");
-            AdaptiveColor {
-                light: stroke.light,
-                dark: AdaptiveColor::TRANSPARENT.dark,
-            }
+            token(if border_armed() {
+                "primary-border"
+            } else {
+                "key-border"
+            })
         })
         .bg(move || token(if armed() { "primary-soft" } else { "key" }))
+        .style_with(move |s| {
+            if shadow_disabled() {
+                s
+            } else {
+                s.shadow([shadow_box(SHADOW_KEY, "key-shadow")])
+            }
+        })
         .opacity(move || if disabled() { 0.4_f32 } else { 1.0 })
 }
 

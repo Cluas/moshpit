@@ -97,6 +97,8 @@ fn fixed() -> Vec<(&'static str, Rgba, Rgba)> {
         // Surfaces (those that follow the theme are in [`colors`]).
         ("accent", alpha(INK, 0.05), alpha(WHITE, 0.07)),
         ("chrome", alpha(0xF9F8F5, 0.80), alpha(0x101218, 0.74)),
+        ("chrome-pill", alpha(WHITE, 0.88), alpha(0x1C1F28, 0.86)),
+        ("chrome-pill-border", alpha(INK, 0.14), alpha(WHITE, 0.14)),
         ("scrim", alpha(BLACK, 0.32), alpha(BLACK, 0.50)),
         // Foregrounds.
         ("foreground", rgb(INK), rgb(0xF2EFE8)),
@@ -128,6 +130,8 @@ fn fixed() -> Vec<(&'static str, Rgba, Rgba)> {
         ("key", rgb(WHITE), rgb(0x22262E)),
         ("key-foreground", rgb(INK), rgb(0xECE8DF)),
         ("key-pressed", rgb(0xE4E3DE), rgb(0x353A45)),
+        ("key-border", alpha(INK, 0.16), alpha(WHITE, 0.12)),
+        ("key-shadow", alpha(INK, 0.12), alpha(BLACK, 0.45)),
         ("grid-line", alpha(INK, 0.06), alpha(0x26303C, 0.24)),
         // A host key's face (the host mark, §4.13): eight hues, each a
         // colour for its pattern and a wash for its disc, the pattern
@@ -181,9 +185,10 @@ fn fixed() -> Vec<(&'static str, Rgba, Rgba)> {
             alpha(0xBE2F78, 0.14),
             alpha(0xF283B8, 0.18),
         ),
-        // Shadows (their geometry: [`SHADOW_LG`], [`SHADOW_SM`]).
-        ("shadow-lg", alpha(BLACK, 0.12), alpha(BLACK, 0.50)),
-        ("shadow-sm", alpha(BLACK, 0.16), alpha(BLACK, 0.35)),
+        // Shadows (their geometry: [`SHADOW_LG`], [`SHADOW_CARD`], [`SHADOW_SM`], [`SHADOW_KEY`]).
+        ("shadow-lg", alpha(BLACK, 0.14), alpha(BLACK, 0.56)),
+        ("shadow-card", alpha(INK, 0.06), alpha(BLACK, 0.28)),
+        ("shadow-sm", alpha(BLACK, 0.14), alpha(BLACK, 0.35)),
     ];
     tokens.extend(creatures());
     tokens
@@ -354,8 +359,12 @@ pub const SHADOW_LG: Shadow = Shadow {
     y: 12.0,
     blur: 32.0,
 };
-/// A control's thumb: a switch's, a segmented control's selected segment.
+/// Subtle contact depth for resting grouped/card surfaces on warm paper and dark canvas.
+pub const SHADOW_CARD: Shadow = Shadow { y: 2.0, blur: 8.0 };
+/// A control's thumb: a switch's, a segmented control's selected segment, or chrome pills.
 pub const SHADOW_SM: Shadow = Shadow { y: 1.0, blur: 3.0 };
+/// Tactile bottom edge depth for mechanical shortcut keycaps.
+pub const SHADOW_KEY: Shadow = Shadow { y: 1.0, blur: 1.5 };
 
 /// Builds a [`BoxShadow`] from a [`Shadow`] geometry and a semantic shadow
 /// color token (`"shadow-lg"`, `"shadow-sm"`), reading the current appearance's
@@ -575,6 +584,16 @@ pub fn colors(app: &AppTheme) -> Vec<(&'static str, Rgba, Rgba)> {
         ),
         ("card-fill", fill.0, fill.1),
         ("card-border", border.0, border.1),
+        (
+            "attention-fill",
+            over(alpha(0xD97706, 0.055), LIGHT_SURFACE),
+            over(alpha(0xFFB35C, 0.065), dark_card),
+        ),
+        (
+            "attention-border",
+            alpha(0xD97706, 0.28),
+            alpha(0xFFB35C, 0.28),
+        ),
         // Actions and selection, from the accent.
         ("primary", accent, accent),
         (
@@ -586,6 +605,8 @@ pub fn colors(app: &AppTheme) -> Vec<(&'static str, Rgba, Rgba)> {
         ("primary-foreground", on_accent(accent), on_accent(accent)),
         ("primary-text", light_text, dark_text),
         ("primary-soft", light_soft, dark_soft),
+        ("primary-border", soft(0.32), soft(0.42)),
+        ("primary-glow", soft(0.24), soft(0.38)),
         ("selection", soft(0.22), soft(0.32)),
         ("ring", light_text, dark_text),
         // The terminal's own color: the theme's, dark.
@@ -797,6 +818,8 @@ mod tests {
             "accent",
             "accent-foreground",
             "chrome",
+            "chrome-pill",
+            "chrome-pill-border",
             "scrim",
             "foreground",
             "muted-foreground",
@@ -811,6 +834,8 @@ mod tests {
             "primary-foreground",
             "primary-text",
             "primary-soft",
+            "primary-border",
+            "primary-glow",
             "selection",
             "success",
             "success-text",
@@ -829,11 +854,16 @@ mod tests {
             "key",
             "key-foreground",
             "key-pressed",
+            "key-border",
+            "key-shadow",
             "grid-line",
             "glass",
             "card-fill",
             "card-border",
+            "attention-fill",
+            "attention-border",
             "shadow-lg",
+            "shadow-card",
             "shadow-sm",
         ];
         // A host key's face's hues (§4.13), each a pattern and a wash.

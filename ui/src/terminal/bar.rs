@@ -33,7 +33,7 @@ use crate::{
         icon::{IconSize, Tone, icon},
         motion::Duration as Motion,
         status::{Status, status_dot},
-        tokens::token,
+        tokens::{SHADOW_SM, shadow_box, token},
     },
 };
 
@@ -57,9 +57,10 @@ fn capsule(view: View) -> View {
         .px(px(12.0))
         .rounded_full()
         .border_curve(BorderCurve::Continuous)
-        .bg(move || token("chrome"))
+        .bg(move || token("chrome-pill"))
         .border(px(0.5))
-        .border_color(move || token("border-strong"))
+        .border_color(move || token("chrome-pill-border"))
+        .shadow([shadow_box(SHADOW_SM, "shadow-sm")])
 }
 
 /// The bar.
@@ -302,13 +303,13 @@ fn pill(ctx: Ctx) -> AnyElement {
             (LinkState::Offline, _) => token("destructive-soft"),
             (LinkState::Reconnecting | LinkState::Connecting, _)
             | (LinkState::Live, PillKind::MoshRoaming) => token("warning-soft"),
-            (LinkState::Live, _) => token("chrome"),
+            (LinkState::Live, _) => token("chrome-pill"),
         })
         .border_color(move || match (state.get(), kind.get()) {
             (LinkState::Offline, _) => token("destructive-text"),
             (LinkState::Reconnecting | LinkState::Connecting, _)
             | (LinkState::Live, PillKind::MoshRoaming) => token("warning-text"),
-            (LinkState::Live, _) => token("border-strong"),
+            (LinkState::Live, _) => token("chrome-pill-border"),
         })
         .flex_shrink_0()
         .hit_slop(EdgeInsets {
@@ -767,14 +768,17 @@ fn agent_segment(name: &str, signal: Option<AgentSignal>) -> AnyElement {
         })
         .transition_colors()
         .duration(Motion::Base.ms())
-        .child(segment_text(
-            name.to_owned(),
-            if waiting {
-                "warning-text"
-            } else {
-                "foreground"
-            },
-        ));
+        .child(
+            segment_text(
+                name.to_owned(),
+                if waiting {
+                    "warning-text"
+                } else {
+                    "foreground"
+                },
+            )
+            .font_weight(FontWeight::MEDIUM),
+        );
     if let Some(signal) = signal {
         segment = segment.child(status_dot(match signal {
             AgentSignal::Attention => Status::Attention,

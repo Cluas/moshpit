@@ -25,7 +25,7 @@ use crate::{
         button::{Size, Variant, button},
         icon::{IconSize, Tone, icon},
         status::{Status, status_dot},
-        tokens::token,
+        tokens::{SHADOW_LG, shadow_box, token},
         typography::TextToken,
     },
 };
@@ -155,9 +155,17 @@ fn shown_popover(ctx: Ctx, shown: Memo<bool>, opacity: AnimatedValue) -> AnyElem
                         view()
                             .rounded(px(RADIUS))
                             .border_curve(BorderCurve::Continuous)
-                            .overflow_hidden()
-                            .bg(material)
-                            .child(content),
+                            .shadow([shadow_box(SHADOW_LG, "shadow-lg")])
+                            .child(
+                                view()
+                                    .rounded(px(RADIUS))
+                                    .border_curve(BorderCurve::Continuous)
+                                    .overflow_hidden()
+                                    .bg(material)
+                                    .border(px(0.5))
+                                    .border_color(move || token("chrome-pill-border"))
+                                    .child(content),
+                            ),
                     ),
                 ),
         )
@@ -198,7 +206,7 @@ fn row(label: &str, value: String, value_color: &'static str) -> AnyElement {
             "muted-foreground",
         ))
         .child(view().flex_1().min_w(px(20.0)))
-        .child(mono(value, FontWeight::BOLD, value_color))
+        .child(mono(value, FontWeight::BOLD, value_color).tabular_nums())
         .into_element()
 }
 

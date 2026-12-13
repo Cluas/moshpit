@@ -487,9 +487,9 @@ pub(crate) fn scrollback_pill(ctx: Ctx) -> AnyElement {
                 .rounded_full()
                 .border_curve(BorderCurve::Continuous)
                 .backdrop_blur(px(24.0))
-                .bg(move || token("chrome"))
+                .bg(move || token("chrome-pill"))
                 .border(px(0.5))
-                .border_color(move || token("border-strong"))
+                .border_color(move || token("chrome-pill-border"))
                 .shadow([BoxShadow {
                     offset_x: px(0.0),
                     offset_y: px(SHADOW_LG.y),
@@ -558,7 +558,7 @@ pub(crate) fn voice_notice(ctx: Ctx) -> AnyElement {
                     .border_curve(BorderCurve::Continuous)
                     .bg(move || token("popover"))
                     .border(px(0.5))
-                    .border_color(move || token("border-strong"))
+                    .border_color(move || token("chrome-pill-border"))
                     .shadow([BoxShadow {
                         offset_x: px(0.0),
                         offset_y: px(SHADOW_LG.y),

@@ -161,8 +161,8 @@ fn page(
     let mut body = view()
         .w_full()
         .items_center()
-        .pt(px(48.0))
-        .pb(px(32.0))
+        .pt(px(56.0))
+        .pb(px(36.0))
         .px(px(number("space-page")));
     {
         let graphic = match graphic {
@@ -175,7 +175,7 @@ fn page(
         };
         // The page's width, so a graphic of the page's own (Home's
         // companion and what it says) can lay itself out across it.
-        body = body.child(view().w_full().items_center().mb(px(16.0)).child(graphic));
+        body = body.child(view().w_full().items_center().mb(px(20.0)).child(graphic));
     }
     body = body.child(
         TextToken::Title
@@ -191,7 +191,7 @@ fn page(
                 .text_color(move || token("muted-foreground"))
                 .text_center()
                 .number_of_lines(message_lines)
-                .mt(px(8.0)),
+                .mt(px(10.0)),
         );
     }
     if let Some(action) = action {
@@ -199,7 +199,7 @@ fn page(
         // instead of running off the screen (B749).
         body = body.child(
             view()
-                .mt(px(24.0))
+                .mt(px(28.0))
                 .max_w(relative(1.0))
                 .child(action.size(Size::Lg)),
         );

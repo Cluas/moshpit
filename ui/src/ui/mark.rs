@@ -252,6 +252,8 @@ impl IntoElement for HostMark {
             .flex_shrink_0()
             .rounded_full()
             .bg(move || token(fill))
+            .border(px(0.5))
+            .border_color(move || token("border"))
             .items_center()
             .justify_center()
             .accessibility_elements_hidden(true)

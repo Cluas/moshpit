@@ -60,7 +60,7 @@ use crate::{
         menu::{MenuEntry, menu},
         motion::{Duration, ENTER},
         status::{Status, status_dot},
-        tokens::{number, token},
+        tokens::{SHADOW_CARD, SHADOW_SM, number, shadow_box, token},
         typography::TextToken,
     },
 };
@@ -72,7 +72,7 @@ pub const CARD_MIN: f32 = 160.0;
 pub const GAP: f32 = 12.0;
 pub const ROW_GAP: f32 = 20.0;
 /// A card's box: its pane's picture.
-pub const BOX: f32 = 112.0;
+pub const BOX: f32 = 120.0;
 /// A picture's text and its line (points): a texture to recognise a
 /// screen by, not to read.
 pub const PICTURE_TEXT: f32 = 4.5;
@@ -709,9 +709,11 @@ fn capsule(ctx: Ctx, window: Memo<String>, symbol: Memo<&'static str>) -> AnyEle
                 .h(px(36.0))
                 .px(px(12.0))
                 .rounded(px(number("radius-full")))
-                .bg(move || token("chrome"))
+                .border_curve(BorderCurve::Continuous)
+                .bg(move || token("chrome-pill"))
                 .border(px(0.5))
-                .border_color(move || token("border-strong"))
+                .border_color(move || token("chrome-pill-border"))
+                .shadow([shadow_box(SHADOW_SM, "shadow-sm")])
                 .child(dynamic(move || {
                     let name = symbol.get();
                     untracked(move || {
@@ -767,6 +769,7 @@ fn summary(model: Memo<Overview>) -> AnyElement {
                 .test_id("terminal-overview-summary")
                 .child(
                     chrome_text(TextToken::Footnote, words)
+                        .tabular_nums()
                         .text_color(move || token("muted-foreground")),
                 );
             if waiting > 0 {
@@ -951,15 +954,25 @@ fn pane_card(
         },
         None => (String::new(), None, String::new()),
     };
-    // The pane in its box (the box clips the ring).
-    let boxed = view()
+    // The pane in its box (inner clip keeps text & corner border neat while
+    // the outer wrapper preserves the focus glow on the active card).
+    let inner = view()
         .h(px(BOX))
         .rounded(px(number("radius")))
         .border_curve(BorderCurve::Continuous)
         .overflow_hidden()
-        .bg(move || token("border"))
-        .child(cell_view(ctx, cell, status, now, anchor))
-        .into_element();
+        .bg(move || token("terminal-bg"))
+        .child(cell_view(ctx, cell, status, now, anchor));
+    let boxed = if cell.current {
+        view()
+            .rounded(px(number("radius")))
+            .border_curve(BorderCurve::Continuous)
+            .shadow([shadow_box(SHADOW_CARD, "primary-glow")])
+            .child(inner)
+            .into_element()
+    } else {
+        inner.into_element()
+    };
     let pane = cell.pane.clone();
     let act = {
         let ctx = ctx.clone();
@@ -995,7 +1008,8 @@ fn new_pane_card(ctx: &Ctx, window: &str) -> AnyElement {
         .gap(px(6.0))
         .rounded(px(number("radius")))
         .border_curve(BorderCurve::Continuous)
-        .border(px(1.0))
+        .bg(move || token("muted"))
+        .border(px(0.5))
         .border_color(move || token("border-strong"))
         .role(AccessibilityRole::Button)
         .label(words.clone())
@@ -1038,8 +1052,8 @@ fn cell_view(
         .min_w(px(0.0))
         .min_h(px(44.0))
         .relative()
-        .p(px(8.0))
-        .bg(move || token("card"))
+        .p(px(10.0))
+        .bg(move || token("terminal-bg"))
         .on_layout(move |b: &Bounds<Points>| {
             size.replace(Some(b.size));
             if let Some(tell) = &current {
@@ -1075,20 +1089,36 @@ fn cell_view(
         v = v.child(
             view()
                 .absolute()
-                .top(px(8.0))
-                .right(px(8.0))
+                .top(px(7.0))
+                .right(px(7.0))
+                .p(px(2.5))
+                .rounded_full()
+                .bg(move || token("terminal-bg"))
                 .child(status_dot(status)),
         );
     }
     if cell.current {
         v = v.element_ref(&anchor.target);
-        // The accent's ring, inside the cell (the card's box clips).
+        // The accent's ring, concentric with the card's box.
         v = v.child(
             view()
                 .absolute()
                 .inset_0()
+                .rounded(px(number("radius")))
+                .border_curve(BorderCurve::Continuous)
                 .border(px(2.0))
                 .border_color(move || token("primary"))
+                .pointer_events(PointerEvents::None),
+        );
+    } else {
+        v = v.child(
+            view()
+                .absolute()
+                .inset_0()
+                .rounded(px(number("radius")))
+                .border_curve(BorderCurve::Continuous)
+                .border(px(0.5))
+                .border_color(move || token("border-strong"))
                 .pointer_events(PointerEvents::None),
         );
     }
