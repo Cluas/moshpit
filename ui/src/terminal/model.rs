@@ -146,6 +146,8 @@ pub struct RemoteAgent {
     pub path: Option<String>,
     pub window_index: Option<i64>,
     pub session: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
 }
 
 /// `{"op": "switcher", …}`: what a sideways swipe walks (`switcher.rs`),
@@ -366,6 +368,16 @@ pub struct Notice {
     pub action: Option<String>,
 }
 
+/// Previous pane/host focus for one-tap Ping-Pong return.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase", default)]
+pub struct ReturnTarget {
+    pub connection: String,
+    pub host: String,
+    pub pane: Option<String>,
+    pub label: String,
+}
+
 /// `{"op": "chrome", …}`: everything but the shortcut bar and the panels.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase", default)]
@@ -432,6 +444,8 @@ pub struct Chrome {
     /// Insert because the transcript finalized differently): offers a
     /// quick Send Return button.
     pub voice_notice: Option<String>,
+    /// Previous pane/host focus offered in the Ping-Pong return strip.
+    pub return_target: Option<ReturnTarget>,
 }
 
 /// A chip of the shortcut bar, from the shortcut store.

@@ -582,6 +582,7 @@ pub fn on_event(app: &mut App, core: &Core, surface: u64, ev: &str, event: &Valu
                 .is_some_and(|c| c.connection_protocol != ConnectionProtocol::Mosh);
             app.switch_transport(core, connection, to_mosh);
         }
+        "return-previous" | "return-dismiss" => return,
         "open-link" | "mic" | "image" | "image-paste" | "image-camera" | "image-sent"
         | "dictation" | "attachment" | "preview" => {
             app.platform.toast("Not on Android yet");

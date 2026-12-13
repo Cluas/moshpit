@@ -535,7 +535,7 @@ enum TerminalNSHIntent: Equatable {
     case dictation(Panel)
     case attachment(Panel)
     case preview(Panel)
-    case reconnect, switchHost, jumpAgent(String, String), hostSetup, scrollToBottom, find
+    case reconnect, switchHost, jumpAgent(String, String), returnPrevious, returnDismiss, hostSetup, scrollToBottom, find
     case sendText(String)
     case dictationEdit(String)
     case dictationEngine(String)
@@ -610,6 +610,8 @@ enum TerminalNSHIntent: Equatable {
             guard let connection = message["connection"] as? String,
                   let pane = message["pane"] as? String else { return nil }
             self = .jumpAgent(connection, pane)
+        case "return-previous": self = .returnPrevious
+        case "return-dismiss": self = .returnDismiss
         case "host-setup": self = .hostSetup
         case "scroll-to-bottom": self = .scrollToBottom
         case "find": self = .find
@@ -651,6 +653,7 @@ struct TerminalNSHSwitcher: Equatable {
         var path: String?
         var windowIndex: Int?
         var session: String
+        var summary: String?
 
         var json: [String: Any] {
             var json: [String: Any] = [
@@ -665,6 +668,7 @@ struct TerminalNSHSwitcher: Equatable {
             if let since { json["since"] = since }
             if let path { json["path"] = path }
             if let windowIndex { json["windowIndex"] = windowIndex }
+            if let summary, !summary.isEmpty { json["summary"] = summary }
             return json
         }
     }
@@ -800,6 +804,15 @@ struct TerminalNSHChrome: Equatable {
     var scrolledUp = false
     /// Transient voice safety notice (B676 Send -> Insert downgrade).
     var voiceNotice: String?
+    /// Previous focus shown in the floating Ping-Pong return strip.
+    var returnTarget: ReturnTarget?
+
+    struct ReturnTarget: Equatable {
+        var connection: String
+        var host: String
+        var pane: String?
+        var label: String
+    }
 
     struct Crumbs: Equatable {
         var plan: BreadcrumbPlan
@@ -876,6 +889,15 @@ struct TerminalNSHChrome: Equatable {
         ]
         if let ground { message["ground"] = ground }
         if let voiceNotice { message["voiceNotice"] = voiceNotice }
+        if let returnTarget {
+            var json: [String: Any] = [
+                "connection": returnTarget.connection,
+                "host": returnTarget.host,
+                "label": returnTarget.label,
+            ]
+            if let pane = returnTarget.pane { json["pane"] = pane }
+            message["returnTarget"] = json
+        }
         if let crumbs { message["crumbs"] = Self.json(crumbs) }
         if let empty {
             let words = empty.mux.words

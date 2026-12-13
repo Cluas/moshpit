@@ -240,7 +240,7 @@ fn control(conn: &Conn) -> Option<Control> {
                 state: hook.state.clone(),
                 agent: hook.agent.clone(),
                 since: hook.since,
-                title: None,
+                title: hook.title.clone(),
             })
             .collect(),
         mismatch: None,

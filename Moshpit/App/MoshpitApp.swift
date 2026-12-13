@@ -366,11 +366,33 @@ final class DeepLinkRouter {
         var token: Int
     }
 
+    struct FocusLocation: Equatable, Sendable {
+        var connectionId: UUID
+        var hostName: String
+        var paneId: String?
+        var label: String
+    }
+
     private(set) var paneRequest: PaneRequest?
+    private(set) var previousFocus: FocusLocation?
+    private(set) var lastJumpToken = 0
     private var nextToken = 0
     /// Counts the requests to land on Home's "Needs you" (B661: the
     /// island's "+N more"); Home pops to its root and scrolls to the top.
     private(set) var needsYouRequest = 0
+
+    func recordOrigin(_ origin: FocusLocation, beforeJumpingTo connectionId: UUID, paneId: String?) {
+        guard origin.connectionId != connectionId || origin.paneId != paneId else { return }
+        previousFocus = origin
+        lastJumpToken += 1
+    }
+
+    func pingPong(from current: FocusLocation) {
+        guard let target = previousFocus else { return }
+        previousFocus = current
+        lastJumpToken += 1
+        request(connectionId: target.connectionId, paneId: target.paneId)
+    }
 
     func request(connectionId: UUID, paneId: String?) {
         nextToken += 1

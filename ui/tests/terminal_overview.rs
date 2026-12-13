@@ -698,7 +698,8 @@ fn radar_badge_opens_agents_scope_and_jumps_to_remote_host() {
                 "state": "attention",
                 "path": "/home/dev/src/api",
                 "windowIndex": 3,
-                "session": "main"
+                "session": "main",
+                "summary": "Allow bash: cargo test"
             }
         ]
     });
@@ -711,6 +712,11 @@ fn radar_badge_opens_agents_scope_and_jumps_to_remote_host() {
     app.0
         .wait_for(&format!("id:overview-remote-agent-{remote_conn}-%9"))
         .unwrap();
+    assert!(
+        app.0.screen().shows("Allow bash: cargo test"),
+        "{:?}",
+        app.0.screen().texts()
+    );
 
     // Tapping a remote agent closes the overview and emits jump-agent.
     app.0
@@ -733,5 +739,38 @@ fn scope_tabs_switch_between_window_agents_and_session() {
     // Session scope renders panes across multiple windows (%1 from @1 and %2 from @2).
     app.0.wait_for("id:overview-pane-%1").unwrap();
     app.0.wait_for("id:overview-pane-%2").unwrap();
+    channel.close();
+}
+
+#[test]
+fn ping_pong_return_bar_renders_and_emits_return_or_dismiss() {
+    let (mut app, channel, heard, _) = open_screen("tmux", "%2");
+    let mut ch = chrome("tmux", "%2");
+    ch["returnTarget"] = json!({
+        "connection": "conn-origin",
+        "host": "mac-dev",
+        "pane": "%1",
+        "label": "claude"
+    });
+    post(&mut app.0, &channel, &ch.to_string());
+
+    app.0.wait_for("id:terminal-return-bar").unwrap();
+    assert!(
+        app.0.screen().shows("Return: claude · @mac-dev"),
+        "{:?}",
+        app.0.screen().texts()
+    );
+    app.0.press("id:terminal-return-bar").unwrap();
+    assert_eq!(
+        next_of(&heard, "return-previous"),
+        json!({"ev": "return-previous"})
+    );
+
+    app.0.wait_for("id:terminal-return-dismiss").unwrap();
+    app.0.press("id:terminal-return-dismiss").unwrap();
+    assert_eq!(
+        next_of(&heard, "return-dismiss"),
+        json!({"ev": "return-dismiss"})
+    );
     channel.close();
 }

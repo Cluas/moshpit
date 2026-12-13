@@ -65,11 +65,11 @@ final class TerminalGlassView: UIVisualEffectView {
             cornerConfiguration = .capsule()
         } else {
             isGlass = false
-            // `.bar`: the system's chrome material, dark as the app is.
-            super.init(effect: UIBlurEffect(style: .systemChromeMaterialDark))
+            // `.bar`: adapts cleanly to dark or light terminal theme appearance.
+            super.init(effect: UIBlurEffect(style: .systemChromeMaterial))
             clipsToBounds = true
             layer.borderWidth = 1
-            layer.borderColor = UIColor(white: 1, alpha: 0.075).cgColor
+            layer.borderColor = UIColor.separator.withAlphaComponent(0.35).cgColor
         }
         accessibilityIdentifier = isGlass ? "terminal-glass" : "terminal-glass-fallback"
     }

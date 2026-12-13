@@ -508,7 +508,8 @@ pub fn display_command(command: &str) -> String {
 /// A pane's icon: what is running, at a glance (`paneIcon(for:)`).
 pub fn pane_icon(command: &str) -> &'static str {
     match command.to_lowercase().as_str() {
-        "claude" | "codex" | "aider" | "agy" => "sparkle",
+        "claude" | "codex" | "aider" | "agy" | "antigravity" | "gemini" | "opencode" | "goose"
+        | "amp" | "cline" => "sparkle",
         "vim" | "nvim" | "vi" | "nano" | "emacs" | "hx" => "square.and.pencil",
         "git" | "lazygit" | "tig" => "arrow.triangle.branch",
         "ssh" | "mosh" | "mosh-client" => "network",
@@ -983,7 +984,18 @@ pub fn index(connections: &[Connection]) -> HashMap<&str, &Connection> {
 
 /// The agents Home knows by their program (UI-DESIGN §6.1, the naming
 /// rules' first), as [`display_command`] names them: `2.1.322` is claude.
-pub const KNOWN_AGENTS: [&str; 6] = ["claude", "codex", "aider", "agy", "gemini", "opencode"];
+pub const KNOWN_AGENTS: [&str; 10] = [
+    "claude",
+    "codex",
+    "aider",
+    "agy",
+    "antigravity",
+    "gemini",
+    "opencode",
+    "goose",
+    "amp",
+    "cline",
+];
 
 /// Shells: a window named after one was named by tmux, not by a person.
 const SHELLS: [&str; 7] = ["zsh", "bash", "fish", "sh", "dash", "ksh", "tmux"];
@@ -1149,6 +1161,117 @@ pub enum Summary {
     Online { connections: usize },
     /// No connection is up: nothing at the top.
     Nothing,
+}
+
+/// Extracts the most informative semantic line from recent terminal screen
+/// rows (bottom-up up to 40 rows), stripping box borders, horizontal rules,
+/// bare prompts, and generic version/agent headers.
+pub fn extract_semantic_line(rows: &[String]) -> Option<String> {
+    const HIGH_SIGNAL: [&str; 14] = [
+        "Allow", "Approve", "[Y/n]", "[y/N]", "Error", "FAILED", "PASS", "✓", "✗", "▸", "Running",
+        "Thinking", "Waiting", "Build",
+    ];
+    let tail = &rows[rows.len().saturating_sub(40)..];
+    let mut fallback: Option<String> = None;
+
+    for raw in tail.iter().rev() {
+        let Some(cleaned) = clean_semantic_candidate(raw) else {
+            continue;
+        };
+        if HIGH_SIGNAL.iter().any(|kw| cleaned.contains(kw)) || cleaned.contains("Test") {
+            return Some(truncate_chars(&cleaned, 72));
+        }
+        if fallback.is_none() {
+            fallback = Some(cleaned);
+        }
+    }
+
+    fallback.map(|s| truncate_chars(&s, 72))
+}
+
+fn clean_semantic_candidate(raw: &str) -> Option<String> {
+    let trimmed = raw
+        .trim()
+        .trim_matches(|c: char| is_frame_char(c) || c.is_whitespace());
+    if trimmed.is_empty() {
+        return None;
+    }
+    let normalized = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.is_empty() || is_rule_or_chrome_noise(&normalized) || is_bare_prompt(&normalized)
+    {
+        return None;
+    }
+    let lower = normalized.to_lowercase();
+    if is_version(&lower) || KNOWN_AGENTS.contains(&lower.as_str()) {
+        return None;
+    }
+    Some(normalized)
+}
+
+fn is_frame_char(c: char) -> bool {
+    matches!(
+        c,
+        '─' | '│'
+            | '╭'
+            | '╮'
+            | '╰'
+            | '╯'
+            | '═'
+            | '║'
+            | '┌'
+            | '┐'
+            | '└'
+            | '┘'
+            | '━'
+            | '┃'
+            | '├'
+            | '┤'
+            | '┬'
+            | '┴'
+            | '┼'
+            | '┄'
+            | '┅'
+            | '┆'
+            | '┇'
+            | '┈'
+            | '┉'
+            | '┊'
+            | '┋'
+    )
+}
+
+fn is_rule_or_chrome_noise(s: &str) -> bool {
+    let mut has_alnum = false;
+    for c in s.chars() {
+        if c.is_alphanumeric() {
+            has_alnum = true;
+            break;
+        }
+    }
+    if !has_alnum {
+        return true;
+    }
+    s.chars()
+        .all(|c| is_frame_char(c) || matches!(c, '-' | '=' | '_' | '*' | '·' | '•' | '~' | ' '))
+}
+
+fn is_bare_prompt(s: &str) -> bool {
+    let t = s.trim();
+    if matches!(t, "$" | "%" | "#" | "❯" | ">") {
+        return true;
+    }
+    // Classic `user@host:path$` or `~ ❯` shell prompt with nothing typed after.
+    (t.ends_with('$') || t.ends_with('%') || t.ends_with('❯'))
+        && (t.contains('@') || t.starts_with('~') || t.starts_with('/'))
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        return s.to_owned();
+    }
+    let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
 }
 
 /// The agent pane `pane` runs: its hook's name, else its program when that
@@ -2156,5 +2279,41 @@ mod tests {
         let mut dead = live;
         dead.link = Link::Dead;
         assert_eq!(dead.first_waiting_pane(), None);
+    }
+
+    #[test]
+    fn extract_semantic_line_strips_noise_and_prefers_high_signal() {
+        let rows = vec![
+            "╭──────────────────────────────╮".to_owned(),
+            "│ ▸ Allow bash: cargo test     │".to_owned(),
+            "│ working directory ready      │".to_owned(),
+            "╰──────────────────────────────╯".to_owned(),
+            "---".to_owned(),
+            "dev@gpu:~/src/app$".to_owned(),
+            "❯".to_owned(),
+        ];
+        assert_eq!(
+            extract_semantic_line(&rows).as_deref(),
+            Some("▸ Allow bash: cargo test")
+        );
+
+        let plain = vec![
+            "────────".to_owned(),
+            "2.1.322".to_owned(),
+            "claude".to_owned(),
+            "Refactored token parser".to_owned(),
+            "  ".to_owned(),
+        ];
+        assert_eq!(
+            extract_semantic_line(&plain).as_deref(),
+            Some("Refactored token parser")
+        );
+    }
+
+    #[test]
+    fn heuristic_agents_recognize_zero_setup_clis() {
+        for prog in ["agy", "gemini", "opencode", "goose", "amp", "cline"] {
+            assert!(KNOWN_AGENTS.contains(&prog), "missing {prog}");
+        }
     }
 }

@@ -1135,9 +1135,28 @@ fn agents_view(
         let items: Vec<AnyElement> = local
             .into_iter()
             .map(|(card, cell)| {
-                pane_card(
+                let semantic = ctx.pictures.with(|p| {
+                    p.get(&cell.pane)
+                        .and_then(|rows| crate::home::model::extract_semantic_line(rows))
+                });
+                let card_el = pane_card(
                     &ctx, &overview, card, cell, &prompts, now, &words, anchor, box_h,
-                )
+                );
+                if let Some(summary) = semantic {
+                    view()
+                        .gap(px(2.0))
+                        .child(card_el)
+                        .child(
+                            chrome_text(TextToken::Caption, summary)
+                                .number_of_lines(1u32)
+                                .truncate()
+                                .text_color(move || token("subtle-foreground"))
+                                .test_id(&format!("overview-pane-summary-{}", cell.pane)),
+                        )
+                        .into_element()
+                } else {
+                    card_el
+                }
             })
             .collect();
         stack = stack.child(rows_of(items));
@@ -1220,6 +1239,30 @@ fn remote_agent_row(ctx: &Ctx, r: RemoteAgent, now: f64, divider_below: bool) ->
     let pane = r.pane.clone();
     let open = ctx.overview;
     let tell = ctx.tell.clone();
+    let summary = r
+        .summary
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != title)
+        .map(str::to_owned);
+    let mut details = view().flex_1().min_w(px(0.0)).gap(px(2.0)).child(
+        chrome_text(TextToken::Headline, title)
+            .number_of_lines(1u32)
+            .text_color(move || token("foreground")),
+    );
+    if let Some(summary) = summary {
+        details = details.child(
+            chrome_text(TextToken::Caption, summary)
+                .number_of_lines(1u32)
+                .truncate()
+                .text_color(move || token("muted-foreground")),
+        );
+    }
+    details = details.child(
+        chrome_text(TextToken::MonoCaption, subtitle)
+            .number_of_lines(1u32)
+            .text_color(move || token("muted-foreground")),
+    );
     let mut row = view()
         .w_full()
         .min_h(px(64.0))
@@ -1240,22 +1283,7 @@ fn remote_agent_row(ctx: &Ctx, r: RemoteAgent, now: f64, divider_below: bool) ->
             });
         })
         .child(agent_identity_mark(&r.agent, status))
-        .child(
-            view()
-                .flex_1()
-                .min_w(px(0.0))
-                .gap(px(2.0))
-                .child(
-                    chrome_text(TextToken::Headline, title)
-                        .number_of_lines(1u32)
-                        .text_color(move || token("foreground")),
-                )
-                .child(
-                    chrome_text(TextToken::MonoCaption, subtitle)
-                        .number_of_lines(1u32)
-                        .text_color(move || token("muted-foreground")),
-                ),
-        );
+        .child(details);
     if !trailing_text.is_empty() {
         row = row.child(
             chrome_text(TextToken::Footnote, trailing_text)

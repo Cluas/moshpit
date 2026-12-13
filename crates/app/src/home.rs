@@ -384,7 +384,17 @@ fn tmux_control(tmux: &TmuxView, since: &BTreeMap<String, f64>) -> Control {
                 state: hook.state.as_deref().map(|raw| shown_state(raw, hook)),
                 agent: hook.agent.clone(),
                 since: hook.since.or_else(|| since.get(pane).copied()),
-                title: None,
+                title: hook
+                    .title
+                    .as_deref()
+                    .map(moshpit_agents::plain_detail)
+                    .filter(|t| {
+                        !t.is_empty()
+                            && !moshpit_agents::names_only_the_agent(
+                                t,
+                                hook.command.as_deref().unwrap_or(""),
+                            )
+                    }),
             })
             .collect(),
         mismatch: None,

@@ -13,7 +13,8 @@
 //! - The unified pane & agent overview ([`overview`]): `Window`, `Agents`,
 //!   and `Session` scopes over the active tree and cross-host remote
 //!   agents (`switcher.remoteAgents`), able to jump across hosts via
-//!   `{"ev": "jump-agent", "connection", "pane"}`.
+//!   `{"ev": "jump-agent", "connection", "pane"}` and return via the
+//!   Ping-Pong strip (`{"ev": "return-previous"}` / `"return-dismiss"`).
 //! - The pane area ([`cover`]): the terminal slot, the multiplexer's empty
 //!   state, and over them a reconnect's veil with its capsule (never a
 //!   full-screen cover, a first connect none at all: the old frame stays
@@ -64,7 +65,8 @@ use crate::{
     screen::Screen,
 };
 pub use model::{
-    Attachment, Bar, Chrome, Counters, Diagnostics, Dictation, Preview, RemoteAgent, Switcher,
+    Attachment, Bar, Chrome, Counters, Diagnostics, Dictation, Preview, RemoteAgent, ReturnTarget,
+    Switcher,
 };
 
 /// A message from the host.
@@ -379,6 +381,10 @@ pub enum Intent {
         connection: String,
         pane: String,
     },
+    /// Return to the previous agent/pane after a jump (`Ping-Pong`).
+    ReturnPrevious,
+    /// Dismiss the Ping-Pong return bar.
+    ReturnDismiss,
     /// Open Host Setup from the connection health card.
     HostSetup,
     /// Jump terminal scrollback to bottom.
@@ -467,6 +473,8 @@ impl Intent {
             Intent::JumpAgent { connection, pane } => {
                 json!({"ev": "jump-agent", "connection": connection, "pane": pane})
             }
+            Intent::ReturnPrevious => ev("return-previous"),
+            Intent::ReturnDismiss => ev("return-dismiss"),
             Intent::HostSetup => ev("host-setup"),
             Intent::ScrollToBottom => ev("scroll-to-bottom"),
             Intent::Find => ev("find"),

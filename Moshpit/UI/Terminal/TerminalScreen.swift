@@ -139,6 +139,9 @@ struct TerminalScreen: View {
     @State private var showHostSwitcher = false
     @State private var showHostSetup = false
     @State private var showWhisperModels = false
+    @State private var returnBannerVisible = false
+    @State private var shownReturnToken = 0
+    @State private var returnBannerTask: Task<Void, Never>?
     /// Live image-attachment flow; non-nil while its overlay is up. Minted
     /// when the picker returns (not on chip tap) so cancelling the picker
     /// leaves no state behind.
@@ -778,9 +781,18 @@ struct TerminalScreen: View {
             isPresented: $showHostSwitcher,
             titleVisibility: .visible
         ) {
+            if let prev = router.previousFocus, prev != currentFocusLocation {
+                Button("↩ \(prev.label) · \(prev.host)") {
+                    Haptics.select()
+                    returnBannerVisible = false
+                    returnBannerTask?.cancel()
+                    router.pingPong(from: currentFocusLocation)
+                }
+            }
             ForEach(quickSwitchHosts, id: \.connection.id) { entry in
                 Button(entry.label) {
                     Haptics.select()
+                    router.recordOrigin(currentFocusLocation, beforeJumpingTo: entry.connection.id, paneId: entry.attentionPaneId)
                     router.request(connectionId: entry.connection.id, paneId: entry.attentionPaneId)
                 }
             }
@@ -2015,6 +2027,27 @@ extension TerminalScreen {
             if let plan { lastBreadcrumb = plan }
         }
         .onChange(of: activeIdentity) { _, _ in sessionSwapped() }
+        .onChange(of: router.lastJumpToken, initial: true) { _, token in
+            guard token > 0, token != shownReturnToken,
+                  let prev = router.previousFocus, prev != currentFocusLocation else { return }
+            shownReturnToken = token
+            returnBannerVisible = true
+            returnBannerTask?.cancel()
+            returnBannerTask = Task {
+                try? await Task.sleep(for: .seconds(6))
+                guard !Task.isCancelled else { return }
+                returnBannerVisible = false
+            }
+        }
+    }
+
+    private var currentFocusLocation: DeepLinkRouter.FocusLocation {
+        let paneTitle = livePlan?.paneTitle ?? livePlan?.windowTitle ?? connection.displayName
+        return DeepLinkRouter.FocusLocation(
+            connectionId: connection.id,
+            hostName: connection.displayName,
+            paneId: tmuxSnapshot?.activePaneId,
+            label: paneTitle)
     }
 
     /// Background agent counts across other panes on this host and other connected hosts.
@@ -2052,6 +2085,40 @@ extension TerminalScreen {
         return (attention, working)
     }
 
+    private static let heuristicAgents: Set<String> = [
+        "claude", "codex", "aider", "agy", "antigravity", "gemini", "opencode", "goose", "amp", "cline",
+    ]
+
+    /// Extracts the most informative semantic line from recent terminal screen rows.
+    private static func extractSemanticLine(from rows: [String]) -> String? {
+        let frameChars = CharacterSet(charactersIn: "─│╭╮╰╯═║┌┐└┘━┃├┤┬┴┼┄┅┆┇┈┉┊┋")
+        let ruleNoiseChars = CharacterSet(charactersIn: "-=_*·•~ ").union(frameChars)
+        let highSignal = [
+            "Allow", "Approve", "[Y/n]", "[y/N]", "Error", "FAILED", "PASS",
+            "✓", "✗", "▸", "Running", "Thinking", "Waiting", "Build", "Test",
+        ]
+        var fallback: String?
+        for raw in rows.suffix(40).reversed() {
+            let trimmed = raw.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(frameChars))
+            let collapsed = trimmed.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            guard !collapsed.isEmpty else { continue }
+            if collapsed.unicodeScalars.allSatisfy({ ruleNoiseChars.contains($0) }) { continue }
+            if ["$", "%", "#", "❯", ">"].contains(collapsed) { continue }
+            if (collapsed.hasSuffix("$") || collapsed.hasSuffix("%") || collapsed.hasSuffix("❯"))
+                && (collapsed.contains("@") || collapsed.hasPrefix("~") || collapsed.hasPrefix("/")) {
+                continue
+            }
+            let lower = collapsed.lowercased()
+            if heuristicAgents.contains(lower) { continue }
+            if highSignal.contains(where: { collapsed.contains($0) }) {
+                return collapsed.count > 72 ? String(collapsed.prefix(71)) + "…" : collapsed
+            }
+            if fallback == nil { fallback = collapsed }
+        }
+        guard let line = fallback else { return nil }
+        return line.count > 72 ? String(line.prefix(71)) + "…" : line
+    }
+
     /// Agents running on other connected hosts, formatted for Overview's `Agents` scope.
     private func collectRemoteAgents() -> [TerminalNSHSwitcher.RemoteAgent] {
         var result: [TerminalNSHSwitcher.RemoteAgent] = []
@@ -2073,29 +2140,41 @@ extension TerminalScreen {
             } else {
                 continue
             }
-            for (paneId, hook) in hooks {
-                let dot = hook.dot(herdr: isHerdr)
-                let hasNamedAgent = hook.agent.map { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? false
-                guard dot != nil || hasNamedAgent else { continue }
+            var included = Set<String>()
+            func appendEntry(paneId: String, hook: AgentHook?) {
+                guard included.insert(paneId).inserted else { return }
+                let pane = snapshot.panes[paneId]
+                let cmdLower = pane?.displayCommand.lowercased() ?? ""
+                let dot = hook?.dot(herdr: isHerdr)
+                let hasNamedAgent = hook?.agent.map { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? false
+                let isHeuristic = Self.heuristicAgents.contains(cmdLower)
+                guard dot != nil || hasNamedAgent || isHeuristic else { return }
                 let state = switch dot {
                 case .attention?: "attention"
                 case .working?: "working"
                 case .done?: "done"
                 case nil: "idle"
                 }
-                let pane = snapshot.panes[paneId]
                 let window = pane.flatMap { snapshot.windows[$0.windowId] }
                 let sessionName = window.flatMap { snapshot.sessions[$0.sessionId]?.name } ?? ""
-                let agentName = (hook.agent?.isEmpty == false ? hook.agent : nil)
+                let agentName = (hook?.agent?.isEmpty == false ? hook?.agent : nil)
                     ?? pane?.displayCommand
                     ?? "agent"
-                let hookTitle = hook.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let hookTitle = hook?.title?.trimmingCharacters(in: .whitespacesAndNewlines)
                 let winName = window?.name.trimmingCharacters(in: .whitespacesAndNewlines)
                 let folderName = pane?.path.map { ($0 as NSString).lastPathComponent }
                 let title = (hookTitle?.isEmpty == false ? hookTitle : nil)
                     ?? (winName?.isEmpty == false ? winName : nil)
                     ?? (folderName?.isEmpty == false ? folderName : nil)
                     ?? agentName
+                let semanticFromSurface = session.tmuxControl?
+                    .existingSurface(for: paneId)
+                    .flatMap { Self.extractSemanticLine(from: $0.screenRows()) }
+                let cleanHookSummary: String? = hookTitle.flatMap { raw in
+                    guard !raw.isEmpty, raw != title,
+                          raw.caseInsensitiveCompare(agentName) != .orderedSame else { return nil }
+                    return raw
+                }
                 result.append(TerminalNSHSwitcher.RemoteAgent(
                     connection: id.uuidString,
                     host: hostName,
@@ -2103,10 +2182,17 @@ extension TerminalScreen {
                     title: title,
                     agent: agentName,
                     state: state,
-                    since: hook.since?.timeIntervalSince1970,
+                    since: hook?.since?.timeIntervalSince1970,
                     path: pane?.path,
                     windowIndex: window?.index,
-                    session: sessionName))
+                    session: sessionName,
+                    summary: cleanHookSummary ?? semanticFromSurface))
+            }
+            for (paneId, hook) in hooks {
+                appendEntry(paneId: paneId, hook: hook)
+            }
+            for paneId in snapshot.panes.keys where hooks[paneId] == nil {
+                appendEntry(paneId: paneId, hook: nil)
             }
         }
         return result.sorted {
@@ -2212,6 +2298,13 @@ extension TerminalScreen {
         chrome.healthCard = true
         chrome.scrolledUp = nshModel.scrolledUp
         chrome.voiceNotice = voiceNotice
+        if returnBannerVisible, let prev = router.previousFocus, prev != currentFocusLocation {
+            chrome.returnTarget = .init(
+                connection: prev.connectionId.uuidString,
+                host: prev.hostName,
+                pane: prev.paneId,
+                label: prev.label)
+        }
         return chrome
     }
 
@@ -2436,6 +2529,10 @@ extension TerminalScreen {
             }
         case .selectPane(let pane):
             Haptics.select()
+            let origin = currentFocusLocation
+            if pane != origin.paneId {
+                router.recordOrigin(origin, beforeJumpingTo: connection.id, paneId: pane)
+            }
             selectSwipedPane(pane)
         case .newPane(let window):
             Haptics.tap()
@@ -2483,8 +2580,17 @@ extension TerminalScreen {
         case .jumpAgent(let connectionId, let paneId):
             if let uuid = UUID(uuidString: connectionId) {
                 Haptics.select()
+                router.recordOrigin(currentFocusLocation, beforeJumpingTo: uuid, paneId: paneId)
                 router.request(connectionId: uuid, paneId: paneId)
             }
+        case .returnPrevious:
+            Haptics.select()
+            returnBannerVisible = false
+            returnBannerTask?.cancel()
+            router.pingPong(from: currentFocusLocation)
+        case .returnDismiss:
+            returnBannerVisible = false
+            returnBannerTask?.cancel()
         case .hostSetup:
             presentSheet { showHostSetup = true }
         case .scrollToBottom:

@@ -17,7 +17,7 @@
 
 use std::time::Duration as Timer;
 
-use nsh_core::prelude::*;
+use nsh_core::{color::Hsla, prelude::*};
 
 use super::{
     Ctx, Intent,
@@ -152,21 +152,112 @@ pub(crate) fn over_pane(ctx: Ctx, order: Memo<super::switcher::Order>) -> AnyEle
         .inset_0()
         .pointer_events(PointerEvents::BoxNone)
         .child(
+            // Phase C frosted edge feather: gently dissolves scrolling terminal
+            // text under the glass top bar without shifting bar metrics.
+            view()
+                .absolute()
+                .left(px(0.0))
+                .right(px(0.0))
+                .top(move || px(safe_area().top.0 + super::bar::height(compact.get())))
+                .h(px(16.0))
+                .gradient_from(move || token("chrome").map(|c| Hsla { a: 0.72, ..c }))
+                .gradient_via(move || token("chrome").map(|c| Hsla { a: 0.22, ..c }))
+                .gradient_to(move || token("chrome").map(|c| Hsla { a: 0.0, ..c }))
+                .bg_linear_to_b()
+                .pointer_events(PointerEvents::None)
+                .accessibility_elements_hidden(true),
+        )
+        .child(
             view()
                 .absolute()
                 .left(px(number("space-page")))
                 .right(px(number("space-page")))
                 .top(move || px(safe_area().top.0 + super::bar::height(compact.get()) + UNDER_BAR))
-                .gap(px(8.0))
                 .pointer_events(PointerEvents::BoxNone)
-                .test_id("terminal-banners")
-                .child(banner_slot(ctx.clone()))
-                .child(notice_slot(ctx.clone()))
-                .child(jump_notice(ctx.clone()))
-                // The swipe's dots, under whatever banner is up.
-                .child(super::switcher::dots(ctx, order)),
+                .child(return_bar(ctx.clone()))
+                .child(
+                    view()
+                        .w_full()
+                        .gap(px(8.0))
+                        .pointer_events(PointerEvents::BoxNone)
+                        .test_id("terminal-banners")
+                        .child(banner_slot(ctx.clone()))
+                        .child(notice_slot(ctx.clone()))
+                        .child(jump_notice(ctx.clone()))
+                        // The swipe's dots, under whatever banner is up.
+                        .child(super::switcher::dots(ctx, order)),
+                ),
         )
         .into_element()
+}
+
+/// Floating one-tap Ping-Pong return strip anchored just below the top bar
+/// after jumping to another agent/pane.
+fn return_bar(ctx: Ctx) -> AnyElement {
+    let target = {
+        let ctx = ctx.clone();
+        computed(move || ctx.chrome.with(|c| c.return_target.clone()))
+    };
+    dynamic(move || {
+        let Some(target) = target.get() else {
+            return view().into_element();
+        };
+        let ctx = ctx.clone();
+        untracked(move || {
+            let text_label = t!(
+                "Return: %@",
+                arg1 = format!("{} · @{}", target.label, target.host)
+            );
+            let pill = view()
+                .w_full()
+                .min_h(px(44.0))
+                .flex_row()
+                .items_center()
+                .rounded_full()
+                .border_curve(BorderCurve::Continuous)
+                .bg(move || token("surface-elevated"))
+                .border(px(0.5))
+                .border_color(move || token("primary-border"))
+                .child(
+                    view()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .min_h(px(44.0))
+                        .ps(px(14.0))
+                        .pe(px(6.0))
+                        .py(px(8.0))
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .role(AccessibilityRole::Button)
+                        .label(text_label.clone())
+                        .test_id("terminal-return-bar")
+                        .active(|s| s.opacity(0.65))
+                        .on_press(ctx.asking(Intent::ReturnPrevious))
+                        .child(
+                            icon("arrow.uturn.backward")
+                                .size(IconSize::Sm)
+                                .tone(Tone::Primary),
+                        )
+                        .child(
+                            chrome_text(TextToken::Subhead, text_label)
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(move || token("foreground"))
+                                .flex_1()
+                                .min_w(px(0.0)),
+                        ),
+                )
+                .child(
+                    icon_button("xmark", t!("Dismiss"))
+                        .variant(IconVariant::Ghost)
+                        .size(IconButtonSize::Sm)
+                        .test_id("terminal-return-dismiss")
+                        .on_press(ctx.asking(Intent::ReturnDismiss)),
+                );
+            apply_shadow_lg(pill).mb(px(8.0)).into_element()
+        })
+    })
+    .into_element()
 }
 
 /// The one banner (§6.3): the kind the host posts, made again only when
