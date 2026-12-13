@@ -43,7 +43,7 @@ use crate::{
         icon::{IconSize, Tone, icon},
         motion::{Duration, ENTER, LEAVE, distance},
         status::{Status, status_dot},
-        tokens::{SHADOW_LG, number, token},
+        tokens::{apply_shadow_lg, number, token},
         typography::TextToken,
     },
 };
@@ -453,54 +453,48 @@ fn pane_follow_view(ctx: Ctx) -> AnyElement {
         .bg(veil_scrim)
         .test_id("terminal-pane-follow")
         .child(
-            view()
-                .mt(px(VEIL_TOP))
-                .mx(px(number("space-page")))
-                .max_w(px(360.0))
-                .items_center()
-                .gap(px(12.0))
-                .p(px(16.0))
-                .rounded(px(number("radius-lg")))
-                .border_curve(BorderCurve::Continuous)
-                .bg(move || token("popover"))
-                .border(px(0.5))
-                .border_color(move || token("border-strong"))
-                .shadow([BoxShadow {
-                    offset_x: px(0.0),
-                    offset_y: px(SHADOW_LG.y),
-                    blur: px(SHADOW_LG.blur),
-                    spread: px(0.0),
-                    color: color(token("shadow-lg")).into(),
-                    inset: false,
-                }])
-                .test_id("terminal-pane-follow-card")
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(
-                            icon("rectangle.split.2x1")
-                                .size(IconSize::Md)
-                                .tone(Tone::Muted),
+            apply_shadow_lg(
+                view()
+                    .mt(px(VEIL_TOP))
+                    .mx(px(number("space-page")))
+                    .max_w(px(360.0))
+                    .items_center()
+                    .gap(px(12.0))
+                    .p(px(16.0))
+                    .rounded(px(number("radius-lg")))
+                    .border_curve(BorderCurve::Continuous)
+                    .bg(move || token("popover"))
+                    .border(px(0.5))
+                    .border_color(move || token("border-strong")),
+            )
+            .test_id("terminal-pane-follow-card")
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        icon("rectangle.split.2x1")
+                            .size(IconSize::Md)
+                            .tone(Tone::Muted),
+                    )
+                    .child(
+                        chrome_text(
+                            TextToken::Subhead,
+                            t!("Another device switched to a different pane."),
                         )
-                        .child(
-                            chrome_text(
-                                TextToken::Subhead,
-                                t!("Another device switched to a different pane."),
-                            )
-                            .flex_shrink(1.0)
-                            .text_color(move || token("popover-foreground")),
-                        ),
-                )
-                .child(
-                    // `Size::Md`: 44 pt high, the tap target's minimum.
-                    button(t!("Take it back"))
-                        .variant(Variant::Primary)
-                        .size(Size::Md)
-                        .on_press(take)
-                        .test_id("terminal-pane-follow-take"),
-                ),
+                        .flex_shrink(1.0)
+                        .text_color(move || token("popover-foreground")),
+                    ),
+            )
+            .child(
+                // `Size::Md`: 44 pt high, the tap target's minimum.
+                button(t!("Take it back"))
+                    .variant(Variant::Primary)
+                    .size(Size::Md)
+                    .on_press(take)
+                    .test_id("terminal-pane-follow-take"),
+            ),
         )
         .into_element()
 }
@@ -523,46 +517,40 @@ fn follow_view(ctx: Ctx) -> AnyElement {
         .bg(veil_scrim)
         .test_id("terminal-size-follow")
         .child(
-            view()
-                .mt(px(VEIL_TOP))
-                .mx(px(number("space-page")))
-                .max_w(px(360.0))
-                .items_center()
-                .gap(px(12.0))
-                .p(px(16.0))
-                .rounded(px(number("radius-lg")))
-                .border_curve(BorderCurve::Continuous)
-                .bg(move || token("popover"))
-                .border(px(0.5))
-                .border_color(move || token("border-strong"))
-                .shadow([BoxShadow {
-                    offset_x: px(0.0),
-                    offset_y: px(SHADOW_LG.y),
-                    blur: px(SHADOW_LG.blur),
-                    spread: px(0.0),
-                    color: color(token("shadow-lg")).into(),
-                    inset: false,
-                }])
-                .test_id("terminal-size-follow-card")
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(icon(symbol).size(IconSize::Md).tone(Tone::Muted))
-                        .child(
-                            chrome_text(TextToken::Subhead, says)
-                                .flex_shrink(1.0)
-                                .text_color(move || token("popover-foreground")),
-                        ),
-                )
-                .child(
-                    button(take_label)
-                        .variant(Variant::Primary)
-                        .size(Size::Md)
-                        .on_press(take)
-                        .test_id("terminal-size-follow-take"),
-                ),
+            apply_shadow_lg(
+                view()
+                    .mt(px(VEIL_TOP))
+                    .mx(px(number("space-page")))
+                    .max_w(px(360.0))
+                    .items_center()
+                    .gap(px(12.0))
+                    .p(px(16.0))
+                    .rounded(px(number("radius-lg")))
+                    .border_curve(BorderCurve::Continuous)
+                    .bg(move || token("popover"))
+                    .border(px(0.5))
+                    .border_color(move || token("border-strong")),
+            )
+            .test_id("terminal-size-follow-card")
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(icon(symbol).size(IconSize::Md).tone(Tone::Muted))
+                    .child(
+                        chrome_text(TextToken::Subhead, says)
+                            .flex_shrink(1.0)
+                            .text_color(move || token("popover-foreground")),
+                    ),
+            )
+            .child(
+                button(take_label)
+                    .variant(Variant::Primary)
+                    .size(Size::Md)
+                    .on_press(take)
+                    .test_id("terminal-size-follow-take"),
+            ),
         )
         .into_element()
 }

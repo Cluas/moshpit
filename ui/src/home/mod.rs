@@ -1017,45 +1017,33 @@ fn summary_line(summary: Memo<model::Summary>) -> AnyElement {
     view()
         .flex_row()
         .items_center()
+        .gap(px(8.0))
         .px(px(crate::ui::row::PADDING_X))
         .min_h(px(28.0))
         .role(AccessibilityRole::Header)
         .label(move || words.get())
         .test_id("home-summary")
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                .px(px(12.0))
-                .py(px(5.0))
-                .rounded_full()
-                .border_curve(BorderCurve::Continuous)
-                .bg(move || token("accent"))
-                .border(px(0.5))
-                .border_color(move || token("border"))
-                .child(dynamic(move || {
-                    let status = if working.get() {
-                        Status::Live
-                    } else {
-                        Status::Idle
-                    };
-                    untracked(move || status_dot(status))
-                }))
-                .child(dynamic(move || {
-                    let words = words.get();
-                    animate_words();
-                    untracked(move || {
-                        TextToken::Subhead
-                            .apply(text(words))
-                            .number_of_lines(1u32)
-                            .flex_shrink(1.0)
-                            .tabular_nums()
-                            .text_color(move || token("muted-foreground"))
-                            .accessibility_elements_hidden(true)
-                    })
-                })),
-        )
+        .child(dynamic(move || {
+            let status = if working.get() {
+                Status::Live
+            } else {
+                Status::Idle
+            };
+            untracked(move || status_dot(status))
+        }))
+        .child(dynamic(move || {
+            let words = words.get();
+            animate_words();
+            untracked(move || {
+                TextToken::Subhead
+                    .apply(text(words))
+                    .number_of_lines(1u32)
+                    .flex_shrink(1.0)
+                    .tabular_nums()
+                    .text_color(move || token("muted-foreground"))
+                    .accessibility_elements_hidden(true)
+            })
+        }))
         .into_element()
 }
 

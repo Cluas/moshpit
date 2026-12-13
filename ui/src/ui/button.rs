@@ -25,7 +25,7 @@ use crate::ui::{
     feedback::{SpinnerSize, spinner, touch_target},
     icon::{IconSize, Tone, icon},
     motion::{Duration, SETTLE_CURVE, scale},
-    tokens::{SHADOW_SM, number, shadow_box, token},
+    tokens::{number, token},
     typography::TextToken,
 };
 
@@ -562,8 +562,7 @@ impl IntoElement for IconButton {
                 .border_curve(BorderCurve::Continuous)
                 .bg(move || token("chrome-pill"))
                 .border(px(0.5))
-                .border_color(move || token("chrome-pill-border"))
-                .shadow([shadow_box(SHADOW_SM, "shadow-sm")]),
+                .border_color(move || token("chrome-pill-border")),
         };
         if let Some(id) = &test_id {
             control = control.test_id(id);

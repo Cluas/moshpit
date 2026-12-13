@@ -33,7 +33,7 @@ use crate::{
         menu::{MenuEntry, menu},
         motion::{Duration, ENTER, LEAVE, distance, scale},
         status::{BadgeVariant, badge},
-        tokens::{SHADOW_LG, number, token},
+        tokens::{apply_shadow_lg, number, token},
         typography::TextToken,
     },
 };
@@ -188,26 +188,20 @@ where
 
 /// A panel's card.
 fn card(id: &'static str) -> View {
-    view()
-        .mx(px(8.0))
-        .mb(px(8.0))
-        .p(px(12.0))
-        .gap(px(12.0))
-        .rounded(px(number("radius-lg")))
-        .border_curve(BorderCurve::Continuous)
-        .bg(move || token("popover"))
-        .border(px(0.5))
-        .border_color(move || token("chrome-pill-border"))
-        .shadow([BoxShadow {
-            offset_x: px(0.0),
-            offset_y: px(SHADOW_LG.y),
-            blur: px(SHADOW_LG.blur),
-            spread: px(0.0),
-            color: color(token("shadow-lg")).into(),
-            inset: false,
-        }])
-        .pointer_events(PointerEvents::Auto)
-        .test_id(id)
+    apply_shadow_lg(
+        view()
+            .mx(px(8.0))
+            .mb(px(8.0))
+            .p(px(12.0))
+            .gap(px(12.0))
+            .rounded(px(number("radius-lg")))
+            .border_curve(BorderCurve::Continuous)
+            .bg(move || token("popover"))
+            .border(px(0.5))
+            .border_color(move || token("chrome-pill-border")),
+    )
+    .pointer_events(PointerEvents::Auto)
+    .test_id(id)
 }
 
 /// `content` in the text style `style` and the color token `tone`, its

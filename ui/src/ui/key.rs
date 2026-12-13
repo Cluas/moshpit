@@ -264,7 +264,7 @@ impl IntoElement for Key {
                 } else {
                     s.scale(scale::PRESS_ICON)
                 };
-                s.bg(move || token("key-pressed")).shadow([])
+                s.bg(move || token("key-pressed"))
             });
         match (spoken, label) {
             (Some(spoken), _) => control = control.accessibility_label(move || Some(spoken())),
@@ -293,7 +293,7 @@ fn key_look<E: Styled>(cap: E, armed: Rc<dyn Fn() -> bool>, disabled: Rc<dyn Fn(
         .px(px(10.0))
         .rounded(px(number("radius-sm")))
         .border_curve(BorderCurve::Continuous)
-        .border(px(1.0))
+        .border(px(0.5))
         .border_color(move || {
             token(if border_armed() {
                 "primary-border"

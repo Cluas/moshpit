@@ -30,7 +30,7 @@ use crate::ui::{
     icon::{IconSize, Tone, icon},
     motion::{Duration, ENTER, LEAVE, distance},
     notice::{BannerTone, banner},
-    tokens::{SHADOW_LG, number, token},
+    tokens::{apply_shadow_lg, number, token},
     typography::TextToken,
 };
 
@@ -416,38 +416,32 @@ pub(crate) fn link_chip(ctx: Ctx) -> AnyElement {
                 when(
                     move || mounted.get(),
                     move || {
-                        let mut chip = view()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(8.0))
-                            .min_h(px(44.0))
-                            .px(px(16.0))
-                            .py(px(10.0))
-                            .rounded(px(number("radius-lg")))
-                            .border_curve(BorderCurve::Continuous)
-                            .bg(move || token("popover"))
-                            .border(px(0.5))
-                            .border_color(move || token("border-strong"))
-                            .shadow([BoxShadow {
-                                offset_x: px(0.0),
-                                offset_y: px(SHADOW_LG.y),
-                                blur: px(SHADOW_LG.blur),
-                                spread: px(0.0),
-                                color: color(token("shadow-lg")).into(),
-                                inset: false,
-                            }])
-                            .role(AccessibilityRole::Link)
-                            .label(label.clone())
-                            .test_id("terminal-open-link")
-                            .active(|s| s.bg(move || token("accent")))
-                            .on_press(ctx.asking(Intent::OpenLink))
-                            .child(icon("link").size(IconSize::Sm).tone(Tone::Primary))
-                            .child(
-                                chrome_text(TextToken::Subhead, label.clone())
-                                    .number_of_lines(1u32)
-                                    .flex_shrink(1.0)
-                                    .text_color(move || token("popover-foreground")),
-                            );
+                        let mut chip = apply_shadow_lg(
+                            view()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(8.0))
+                                .min_h(px(44.0))
+                                .px(px(16.0))
+                                .py(px(10.0))
+                                .rounded(px(number("radius-lg")))
+                                .border_curve(BorderCurve::Continuous)
+                                .bg(move || token("popover"))
+                                .border(px(0.5))
+                                .border_color(move || token("border-strong")),
+                        )
+                        .role(AccessibilityRole::Link)
+                        .label(label.clone())
+                        .test_id("terminal-open-link")
+                        .active(|s| s.bg(move || token("accent")))
+                        .on_press(ctx.asking(Intent::OpenLink))
+                        .child(icon("link").size(IconSize::Sm).tone(Tone::Primary))
+                        .child(
+                            chrome_text(TextToken::Subhead, label.clone())
+                                .number_of_lines(1u32)
+                                .flex_shrink(1.0)
+                                .text_color(move || token("popover-foreground")),
+                        );
                         if !reduced {
                             let m = motion().entering(chip_enter());
                             moving.replace(Some(m));
@@ -478,50 +472,44 @@ pub(crate) fn scrollback_pill(ctx: Ctx) -> AnyElement {
     when(
         move || shown.get(),
         move || {
-            view()
-                .absolute()
-                .right(px(12.0))
-                .bottom(px(10.0))
-                .flex_row()
-                .items_center()
-                .rounded_full()
-                .border_curve(BorderCurve::Continuous)
-                .backdrop_blur(px(24.0))
-                .bg(move || token("chrome-pill"))
-                .border(px(0.5))
-                .border_color(move || token("chrome-pill-border"))
-                .shadow([BoxShadow {
-                    offset_x: px(0.0),
-                    offset_y: px(SHADOW_LG.y),
-                    blur: px(SHADOW_LG.blur),
-                    spread: px(0.0),
-                    color: color(token("shadow-lg")).into(),
-                    inset: false,
-                }])
-                .test_id("terminal-scrollback-pill")
-                .child(
-                    icon_button("magnifyingglass", t!("Find"))
-                        .variant(IconVariant::Ghost)
-                        .size(IconButtonSize::Md)
-                        .test_id("terminal-scrollback-find")
-                        .on_press(ctx.asking(Intent::Find)),
-                )
-                .child(
-                    view()
-                        .w(px(0.5))
-                        .h(px(20.0))
-                        .bg(move || token("border"))
-                        .accessibility_elements_hidden(true),
-                )
-                .child(
-                    icon_button("arrow.down.to.line", t!("Jump to bottom"))
-                        .variant(IconVariant::Ghost)
-                        .size(IconButtonSize::Md)
-                        .tone(Tone::Primary)
-                        .test_id("terminal-scrollback-bottom")
-                        .on_press(ctx.asking(Intent::ScrollToBottom)),
-                )
-                .into_element()
+            apply_shadow_lg(
+                view()
+                    .absolute()
+                    .right(px(12.0))
+                    .bottom(px(10.0))
+                    .flex_row()
+                    .items_center()
+                    .rounded_full()
+                    .border_curve(BorderCurve::Continuous)
+                    .backdrop_blur(px(24.0))
+                    .bg(move || token("chrome-pill"))
+                    .border(px(0.5))
+                    .border_color(move || token("chrome-pill-border")),
+            )
+            .test_id("terminal-scrollback-pill")
+            .child(
+                icon_button("magnifyingglass", t!("Find"))
+                    .variant(IconVariant::Ghost)
+                    .size(IconButtonSize::Md)
+                    .test_id("terminal-scrollback-find")
+                    .on_press(ctx.asking(Intent::Find)),
+            )
+            .child(
+                view()
+                    .w(px(0.5))
+                    .h(px(20.0))
+                    .bg(move || token("border"))
+                    .accessibility_elements_hidden(true),
+            )
+            .child(
+                icon_button("arrow.down.to.line", t!("Jump to bottom"))
+                    .variant(IconVariant::Ghost)
+                    .size(IconButtonSize::Md)
+                    .tone(Tone::Primary)
+                    .test_id("terminal-scrollback-bottom")
+                    .on_press(ctx.asking(Intent::ScrollToBottom)),
+            )
+            .into_element()
         },
     )
     .into_element()
@@ -547,53 +535,47 @@ pub(crate) fn voice_notice(ctx: Ctx) -> AnyElement {
                 let Some(text_msg) = text_msg else {
                     return view().into_element();
                 };
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .pl(px(12.0))
-                    .pr(px(8.0))
-                    .py(px(8.0))
-                    .rounded(px(number("radius-lg")))
-                    .border_curve(BorderCurve::Continuous)
-                    .bg(move || token("popover"))
-                    .border(px(0.5))
-                    .border_color(move || token("chrome-pill-border"))
-                    .shadow([BoxShadow {
-                        offset_x: px(0.0),
-                        offset_y: px(SHADOW_LG.y),
-                        blur: px(SHADOW_LG.blur),
-                        spread: px(0.0),
-                        color: color(token("shadow-lg")).into(),
-                        inset: false,
-                    }])
-                    .test_id("terminal-voice-notice")
-                    .child(
-                        icon("info.circle.fill")
-                            .size(IconSize::Sm)
-                            .tone(Tone::Warning),
-                    )
-                    .child(
-                        chrome_text(TextToken::Caption, text_msg)
-                            .flex_1()
-                            .text_color(move || token("popover-foreground")),
-                    )
-                    .child(
-                        button(t!("Send"))
-                            .variant(Variant::Primary)
-                            .size(Size::Sm)
-                            .icon("return")
-                            .test_id("voice-notice-send")
-                            .on_press(ctx.asking(Intent::VoiceSendReturn)),
-                    )
-                    .child(
-                        icon_button("xmark", t!("Dismiss"))
-                            .variant(IconVariant::Ghost)
-                            .size(IconButtonSize::Sm)
-                            .test_id("voice-notice-dismiss")
-                            .on_press(ctx.asking(Intent::VoiceNoticeDismiss)),
-                    )
-                    .into_element()
+                apply_shadow_lg(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .pl(px(12.0))
+                        .pr(px(8.0))
+                        .py(px(8.0))
+                        .rounded(px(number("radius-lg")))
+                        .border_curve(BorderCurve::Continuous)
+                        .bg(move || token("popover"))
+                        .border(px(0.5))
+                        .border_color(move || token("chrome-pill-border")),
+                )
+                .test_id("terminal-voice-notice")
+                .child(
+                    icon("info.circle.fill")
+                        .size(IconSize::Sm)
+                        .tone(Tone::Warning),
+                )
+                .child(
+                    chrome_text(TextToken::Caption, text_msg)
+                        .flex_1()
+                        .text_color(move || token("popover-foreground")),
+                )
+                .child(
+                    button(t!("Send"))
+                        .variant(Variant::Primary)
+                        .size(Size::Sm)
+                        .icon("return")
+                        .test_id("voice-notice-send")
+                        .on_press(ctx.asking(Intent::VoiceSendReturn)),
+                )
+                .child(
+                    icon_button("xmark", t!("Dismiss"))
+                        .variant(IconVariant::Ghost)
+                        .size(IconButtonSize::Sm)
+                        .test_id("voice-notice-dismiss")
+                        .on_press(ctx.asking(Intent::VoiceNoticeDismiss)),
+                )
+                .into_element()
             })
         }))
         .into_element()

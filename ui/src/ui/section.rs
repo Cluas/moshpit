@@ -12,7 +12,7 @@ use nsh_core::prelude::*;
 use crate::ui::{
     feedback::separator,
     row::{GAP, LEADING, PADDING_X, Row},
-    tokens::{SHADOW_CARD, number, shadow_box, token},
+    tokens::{number, token},
     typography::{TextToken, eyebrow},
 };
 
@@ -149,7 +149,7 @@ impl IntoElement for Section {
         });
         let mut body = view().w_full();
         let (border_width, border_token) = match variant {
-            SectionVariant::Attention => (1.0_f32, "attention-border"),
+            SectionVariant::Attention => (0.5_f32, "attention-border"),
             SectionVariant::Grouped | SectionVariant::Card => {
                 (number("card-border-width"), "card-border")
             }
@@ -194,36 +194,16 @@ impl IntoElement for Section {
         }
         let body = match variant {
             SectionVariant::Plain => body,
-            SectionVariant::Grouped | SectionVariant::Card => {
-                let clipped = body
-                    .relative()
-                    .bg(move || token("card-fill"))
-                    .rounded(px(number("radius-lg")))
-                    .border_curve(BorderCurve::Continuous)
-                    .backdrop_blur(px(number("card-blur")))
-                    // A row's press fills it inside the card's corners.
-                    .overflow_hidden();
-                view()
-                    .w_full()
-                    .rounded(px(number("radius-lg")))
-                    .border_curve(BorderCurve::Continuous)
-                    .shadow([shadow_box(SHADOW_CARD, "shadow-card")])
-                    .child(clipped)
-            }
-            SectionVariant::Attention => {
-                let clipped = body
-                    .relative()
-                    .bg(move || token("attention-fill"))
-                    .rounded(px(number("radius-lg")))
-                    .border_curve(BorderCurve::Continuous)
-                    .overflow_hidden();
-                view()
-                    .w_full()
-                    .rounded(px(number("radius-lg")))
-                    .border_curve(BorderCurve::Continuous)
-                    .shadow([shadow_box(SHADOW_CARD, "shadow-card")])
-                    .child(clipped)
-            }
+            // Attention shares card-fill so HostMark corner rings match cleanly;
+            // only its perimeter hairline carries the amber emphasis.
+            SectionVariant::Grouped | SectionVariant::Card | SectionVariant::Attention => body
+                .relative()
+                .bg(move || token("card-fill"))
+                .rounded(px(number("radius-lg")))
+                .border_curve(BorderCurve::Continuous)
+                .backdrop_blur(px(number("card-blur")))
+                // A row's press fills it inside the card's corners.
+                .overflow_hidden(),
         };
         let mut section = view().w_full().gap(px(8.0));
         if let Some(header) = header {

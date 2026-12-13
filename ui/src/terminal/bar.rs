@@ -33,7 +33,7 @@ use crate::{
         icon::{IconSize, Tone, icon},
         motion::Duration as Motion,
         status::{Status, status_dot},
-        tokens::{SHADOW_SM, shadow_box, token},
+        tokens::token,
     },
 };
 
@@ -60,7 +60,6 @@ fn capsule(view: View) -> View {
         .bg(move || token("chrome-pill"))
         .border(px(0.5))
         .border_color(move || token("chrome-pill-border"))
-        .shadow([shadow_box(SHADOW_SM, "shadow-sm")])
 }
 
 /// The bar.

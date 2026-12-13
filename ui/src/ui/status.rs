@@ -117,17 +117,11 @@ impl IntoElement for Badge {
             test_id,
         } = self;
         let (fill, ink) = variant.colors();
-        let (height, padding, radius) = match size {
-            BadgeSize::Sm => (
-                20.0,
-                if mono { 6.0 } else { 8.0 },
-                if mono { "radius-sm" } else { "radius-full" },
-            ),
-            BadgeSize::Md => (
-                24.0,
-                if mono { 8.0 } else { 10.0 },
-                if mono { "radius-sm" } else { "radius-full" },
-            ),
+        let bounded = mono || crate::face::category(font_scale()) >= crate::face::AX1;
+        let radius = if bounded { "radius-sm" } else { "radius-full" };
+        let (height, padding) = match size {
+            BadgeSize::Sm => (20.0, if mono { 6.0 } else { 8.0 }),
+            BadgeSize::Md => (24.0, if mono { 8.0 } else { 10.0 }),
         };
         let words = if mono {
             TextToken::MonoCaption

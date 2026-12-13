@@ -51,7 +51,7 @@ use crate::{
         icon::{IconSize, Tone, icon},
         motion::{Duration, ENTER, LEAVE},
         status::{Status, status_dot},
-        tokens::{SHADOW_LG, number, token},
+        tokens::{apply_shadow_lg, number, token},
         typography::TextToken,
     },
 };
@@ -763,39 +763,33 @@ pub(crate) fn hint(ctx: Ctx, order: Memo<Order>) -> AnyElement {
             (Duration::Slow, Duration::Base),
             move || {
                 let words = t!("Swipe sideways to switch panes");
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(10.0))
-                    .min_h(px(44.0))
-                    .px(px(16.0))
-                    .py(px(10.0))
-                    .rounded(px(number("radius-lg")))
-                    .border_curve(BorderCurve::Continuous)
-                    .bg(move || token("popover"))
-                    .border(px(0.5))
-                    .border_color(move || token("border-strong"))
-                    .shadow([BoxShadow {
-                        offset_x: px(0.0),
-                        offset_y: px(SHADOW_LG.y),
-                        blur: px(SHADOW_LG.blur),
-                        spread: px(0.0),
-                        color: color(token("shadow-lg")).into(),
-                        inset: false,
-                    }])
-                    .label(words.clone())
-                    .test_id("terminal-swipe-hint")
-                    .child(
-                        icon("arrow.left.and.right")
-                            .size(IconSize::Md)
-                            .tone(Tone::Muted),
-                    )
-                    .child(
-                        chrome_text(TextToken::Subhead, words)
-                            .flex_shrink(1.0)
-                            .text_color(move || token("popover-foreground")),
-                    )
-                    .into_element()
+                apply_shadow_lg(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(10.0))
+                        .min_h(px(44.0))
+                        .px(px(16.0))
+                        .py(px(10.0))
+                        .rounded(px(number("radius-lg")))
+                        .border_curve(BorderCurve::Continuous)
+                        .bg(move || token("popover"))
+                        .border(px(0.5))
+                        .border_color(move || token("border-strong")),
+                )
+                .label(words.clone())
+                .test_id("terminal-swipe-hint")
+                .child(
+                    icon("arrow.left.and.right")
+                        .size(IconSize::Md)
+                        .tone(Tone::Muted),
+                )
+                .child(
+                    chrome_text(TextToken::Subhead, words)
+                        .flex_shrink(1.0)
+                        .text_color(move || token("popover-foreground")),
+                )
+                .into_element()
             },
         ))
         .into_element()

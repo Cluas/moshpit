@@ -25,7 +25,7 @@ use crate::{
         button::{Size, Variant, button},
         icon::{IconSize, Tone, icon},
         status::{Status, status_dot},
-        tokens::{SHADOW_LG, shadow_box, token},
+        tokens::{apply_shadow_lg, token},
         typography::TextToken,
     },
 };
@@ -151,11 +151,10 @@ fn shown_popover(ctx: Ctx, shown: Memo<bool>, opacity: AnimatedValue) -> AnyElem
                 .bind_opacity(&opacity)
                 .test_id("mosh-diagnostics-overlay")
                 .child(
-                    view().child(arrow(arrow_x)).child(
+                    view().child(arrow(arrow_x)).child(apply_shadow_lg(
                         view()
                             .rounded(px(RADIUS))
                             .border_curve(BorderCurve::Continuous)
-                            .shadow([shadow_box(SHADOW_LG, "shadow-lg")])
                             .child(
                                 view()
                                     .rounded(px(RADIUS))
@@ -166,7 +165,7 @@ fn shown_popover(ctx: Ctx, shown: Memo<bool>, opacity: AnimatedValue) -> AnyElem
                                     .border_color(move || token("chrome-pill-border"))
                                     .child(content),
                             ),
-                    ),
+                    )),
                 ),
         )
         .into_element()

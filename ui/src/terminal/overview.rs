@@ -60,7 +60,7 @@ use crate::{
         menu::{MenuEntry, menu},
         motion::{Duration, ENTER},
         status::{Status, status_dot},
-        tokens::{SHADOW_CARD, SHADOW_SM, number, shadow_box, token},
+        tokens::{SHADOW_FOCUS, apply_shadow, number, token},
         typography::TextToken,
     },
 };
@@ -713,7 +713,6 @@ fn capsule(ctx: Ctx, window: Memo<String>, symbol: Memo<&'static str>) -> AnyEle
                 .bg(move || token("chrome-pill"))
                 .border(px(0.5))
                 .border_color(move || token("chrome-pill-border"))
-                .shadow([shadow_box(SHADOW_SM, "shadow-sm")])
                 .child(dynamic(move || {
                     let name = symbol.get();
                     untracked(move || {
@@ -957,19 +956,24 @@ fn pane_card(
     // The pane in its box (inner clip keeps text & corner border neat while
     // the outer wrapper preserves the focus glow on the active card).
     let inner = view()
+        .w_full()
         .h(px(BOX))
         .rounded(px(number("radius")))
         .border_curve(BorderCurve::Continuous)
         .overflow_hidden()
-        .bg(move || token("terminal-bg"))
+        .bg(move || token("card"))
         .child(cell_view(ctx, cell, status, now, anchor));
     let boxed = if cell.current {
-        view()
-            .rounded(px(number("radius")))
-            .border_curve(BorderCurve::Continuous)
-            .shadow([shadow_box(SHADOW_CARD, "primary-glow")])
-            .child(inner)
-            .into_element()
+        apply_shadow(
+            view()
+                .w_full()
+                .rounded(px(number("radius")))
+                .border_curve(BorderCurve::Continuous)
+                .child(inner),
+            SHADOW_FOCUS,
+            "primary-glow",
+        )
+        .into_element()
     } else {
         inner.into_element()
     };
@@ -1053,7 +1057,7 @@ fn cell_view(
         .min_h(px(44.0))
         .relative()
         .p(px(10.0))
-        .bg(move || token("terminal-bg"))
+        .bg(move || token("card"))
         .on_layout(move |b: &Bounds<Points>| {
             size.replace(Some(b.size));
             if let Some(tell) = &current {
@@ -1083,24 +1087,11 @@ fn cell_view(
                 });
                 pick_from(&ctx, &pane, rect)
             }
-        })
-        .child(picture(ctx, &cell.pane));
-    if let Some(status) = status {
-        v = v.child(
-            view()
-                .absolute()
-                .top(px(7.0))
-                .right(px(7.0))
-                .p(px(2.5))
-                .rounded_full()
-                .bg(move || token("terminal-bg"))
-                .child(status_dot(status)),
-        );
-    }
+        });
     if cell.current {
-        v = v.element_ref(&anchor.target);
-        // The accent's ring, concentric with the card's box.
-        v = v.child(
+        v = v.element_ref(&anchor.target).child(
+            // Drawn before foreground content (NSH-GAPS #24) so the accent
+            // ring frames the card without sitting over interactive elements.
             view()
                 .absolute()
                 .inset_0()
@@ -1108,7 +1099,8 @@ fn cell_view(
                 .border_curve(BorderCurve::Continuous)
                 .border(px(2.0))
                 .border_color(move || token("primary"))
-                .pointer_events(PointerEvents::None),
+                .pointer_events(PointerEvents::None)
+                .accessibility_elements_hidden(true),
         );
     } else {
         v = v.child(
@@ -1119,7 +1111,21 @@ fn cell_view(
                 .border_curve(BorderCurve::Continuous)
                 .border(px(0.5))
                 .border_color(move || token("border-strong"))
-                .pointer_events(PointerEvents::None),
+                .pointer_events(PointerEvents::None)
+                .accessibility_elements_hidden(true),
+        );
+    }
+    v = v.child(picture(ctx, &cell.pane));
+    if let Some(status) = status {
+        v = v.child(
+            view()
+                .absolute()
+                .top(px(7.0))
+                .right(px(7.0))
+                .p(px(2.5))
+                .rounded_full()
+                .bg(move || token("card"))
+                .child(status_dot(status)),
         );
     }
     v.into_element()
