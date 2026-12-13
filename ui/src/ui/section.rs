@@ -12,7 +12,7 @@ use nsh_core::prelude::*;
 use crate::ui::{
     feedback::separator,
     row::{GAP, LEADING, PADDING_X, Row},
-    tokens::{number, token},
+    tokens::{CARD_SHADOW, apply_shadow, number, token},
     typography::{TextToken, eyebrow},
 };
 
@@ -158,17 +158,29 @@ impl IntoElement for Section {
         if border_width > 0.0 {
             // Drawn behind the rows so the hairline/rim never shrinks row width
             // (NSH-GAPS #17) or intercepts touches (#24).
-            body = body.child(
-                view()
-                    .absolute()
-                    .inset_0()
-                    .rounded(px(number("radius-lg")))
-                    .border_curve(BorderCurve::Continuous)
-                    .border(px(border_width))
-                    .border_color(move || token(border_token))
-                    .pointer_events(PointerEvents::None)
-                    .accessibility_elements_hidden(true),
-            );
+            body = body
+                .child(
+                    view()
+                        .absolute()
+                        .top(px(0.0))
+                        .left(px(14.0))
+                        .right(px(14.0))
+                        .h(px(1.0))
+                        .bg(move || token("card-highlight"))
+                        .pointer_events(PointerEvents::None)
+                        .accessibility_elements_hidden(true),
+                )
+                .child(
+                    view()
+                        .absolute()
+                        .inset_0()
+                        .rounded(px(number("radius-lg")))
+                        .border_curve(BorderCurve::Continuous)
+                        .border(px(border_width))
+                        .border_color(move || token(border_token))
+                        .pointer_events(PointerEvents::None)
+                        .accessibility_elements_hidden(true),
+                );
         }
         let mut first = true;
         if let Some(head) =
@@ -196,14 +208,19 @@ impl IntoElement for Section {
             SectionVariant::Plain => body,
             // Attention shares card-fill so HostMark corner rings match cleanly;
             // only its perimeter hairline carries the amber emphasis.
-            SectionVariant::Grouped | SectionVariant::Card | SectionVariant::Attention => body
-                .relative()
-                .bg(move || token("card-fill"))
-                .rounded(px(number("radius-lg")))
-                .border_curve(BorderCurve::Continuous)
-                .backdrop_blur(px(number("card-blur")))
-                // A row's press fills it inside the card's corners.
-                .overflow_hidden(),
+            SectionVariant::Grouped | SectionVariant::Card | SectionVariant::Attention => {
+                apply_shadow(
+                    body.relative()
+                        .bg(move || token("card-fill"))
+                        .rounded(px(number("radius-lg")))
+                        .border_curve(BorderCurve::Continuous)
+                        .backdrop_blur(px(number("card-blur")))
+                        // A row's press fills it inside the card's corners.
+                        .overflow_hidden(),
+                    CARD_SHADOW,
+                    "card-shadow",
+                )
+            }
         };
         let mut section = view().w_full().gap(px(8.0));
         if let Some(header) = header {

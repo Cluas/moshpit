@@ -284,6 +284,8 @@ private final class SegmentedComponent: NSHComponent {
 
     init(context: NSHComponentContext) {
         self.context = context
+        control.backgroundColor = InkUI.segTrack
+        control.selectedSegmentTintColor = InkUI.segActive
         control.addAction(UIAction { [weak control, context] _ in
             guard let control, control.selectedSegmentIndex != UISegmentedControl.noSegment else { return }
             context.emit("change", control.selectedSegmentIndex)

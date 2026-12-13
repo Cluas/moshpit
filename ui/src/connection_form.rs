@@ -1672,6 +1672,7 @@ fn password(draft: &Draft) -> AnyElement {
         "moshpit/connection-password",
         "connection-form-password",
     )
+    .placeholder(t!("Enter password or passphrase"))
     .shown(move || {
         let s = secrets();
         SecretShown::of(s.password, s.stored_password)

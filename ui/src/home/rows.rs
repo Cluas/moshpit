@@ -16,13 +16,14 @@ use nsh_core::prelude::*;
 use super::{
     Ctx, Intent,
     model::{
-        AgentRow, AgentState, Connection, HostRow, Link, Mux, OtherPane, WaitingRow, pane_icon,
+        AgentRow, AgentState, Connection, GlobalAgentRow, HostRow, Link, Mux, OtherPane,
+        WaitingRow, pane_icon,
     },
     swipe::{self, Action, Tint},
 };
 use crate::ui::{
     icon::{Tone, icon},
-    mark::{MarkSize, agent_mark, host_mark},
+    mark::{MarkSize, agent_identity_mark, agent_mark, host_mark},
     row::{Row, row},
     section::{Inset, section},
     status::Status,
@@ -121,12 +122,13 @@ fn in_tray(r: Row, connection: &str, pane: &str, tray: Vec<Action>, ctx: &Ctx) -
 
 /// An agent's row; `host` named in its subtitle (NEEDS YOU's rows); its
 /// swipe tray `tray`.
-fn agent(
+fn agent_with_id(
     agent_row: AgentRow,
     user: String,
     host: Option<String>,
     tray: Vec<Action>,
     ctx: &Ctx,
+    test_id: String,
 ) -> Row {
     let AgentRow {
         connection,
@@ -136,20 +138,40 @@ fn agent(
         path,
         state,
         since,
+        window_index,
+        session_name,
+        task_title,
     } = agent_row;
     let now = ctx.now;
-    let words = match &host {
-        Some(host) => format!("{agent} · {host}"),
-        None => agent.clone(),
+    let location = match (&host, session_name.is_empty(), window_index) {
+        (Some(host), false, Some(idx)) => format!("{host} › {session_name}·#{idx}"),
+        (Some(host), true, Some(idx)) => format!("{host} › #{idx}"),
+        (Some(host), _, None) => host.clone(),
+        (None, _, _) => String::new(),
+    };
+    let lead = match (&task_title, &host) {
+        (Some(task), _) => task.clone(),
+        (None, Some(host)) => format!("{agent} · {host}"),
+        (None, None) => agent.clone(),
     };
     let shown_path = path.as_deref().map(|p| short_path(p, &user));
-    let mut r = row(title.clone()).leading(agent_mark(status_of(state)));
-    r = match shown_path.clone() {
-        Some(path) => {
-            let words = words.clone();
-            r.subtitle_parts(move || words.clone().into(), move || path.clone().into())
+    let trailing_mono = if !location.is_empty() && task_title.is_some() {
+        Some(location)
+    } else {
+        shown_path
+            .clone()
+            .or_else(|| (!location.is_empty()).then_some(location))
+    };
+    let mut r = row(title.clone()).leading(agent_identity_mark(&agent, status_of(state)));
+    r = match trailing_mono {
+        Some(right_meta) => {
+            let lead = lead.clone();
+            r.subtitle_parts(
+                move || lead.clone().into(),
+                move || right_meta.clone().into(),
+            )
         }
-        None => r.subtitle(words.clone()),
+        None => r.subtitle(lead.clone()),
     };
     r = match state {
         AgentState::NeedsYou => r
@@ -159,8 +181,8 @@ fn agent(
             .value_with(move || elapsed(since, now.get()).into())
             .value_dot(Status::Working)
             .value_tone(Tone::Foreground),
-        AgentState::Done => r.value(t!("done")).value_tone(Tone::Info),
-        AgentState::Idle => r,
+        AgentState::Done => r.value(t!("done")).value_token("done-text"),
+        AgentState::Idle => r.value(t!("idle")).value_tone(Tone::Subtle),
     };
     let said = {
         let (title, agent, host, path) = (title, agent, host, shown_path);
@@ -176,7 +198,6 @@ fn agent(
             words.join(", ").into()
         }
     };
-    let id = format!("home-pane-{connection}-{pane}");
     let r = in_tray(r, &connection, &pane, tray, ctx);
     let ctx = ctx.clone();
     r.label_with(said)
@@ -187,7 +208,24 @@ fn agent(
                 pane: pane.clone(),
             })
         })
-        .test_id(&id)
+        .test_id(&test_id)
+}
+
+fn agent(
+    agent_row: AgentRow,
+    user: String,
+    host: Option<String>,
+    tray: Vec<Action>,
+    ctx: &Ctx,
+) -> Row {
+    let id = format!("home-pane-{}-{}", agent_row.connection, agent_row.pane);
+    agent_with_id(agent_row, user, host, tray, ctx, id)
+}
+
+/// An agent row inside Home's cross-host Global Agent Radar.
+pub(crate) fn radar_row(item: GlobalAgentRow, tray: Vec<Action>, ctx: &Ctx) -> Row {
+    let id = format!("home-radar-pane-{}-{}", item.row.connection, item.row.pane);
+    agent_with_id(item.row, item.user, Some(item.host), tray, ctx, id)
 }
 
 /// A waiting agent in NEEDS YOU: its host in the middle of its subtitle

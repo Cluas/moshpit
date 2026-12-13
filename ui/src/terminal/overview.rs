@@ -42,21 +42,24 @@ use std::{
     rc::Rc,
 };
 
-use nsh_core::{EllipsizeMode, LineHeight, prelude::*};
+use nsh_core::{EllipsizeMode, LineHeight, color::Hsla, prelude::*};
 
 use super::{
     Crumb, Ctx, Intent,
     cover::chrome_text,
+    model::RemoteAgent,
     picker::{self, Kind, Row, Vocab},
     prompt::Prompts,
     switcher::{self, Words, stop},
 };
 use crate::{
-    home::model::{Control, Mux as HomeMux, Signal as AgentSignal},
+    home::model::{Control, Mux as HomeMux, Signal as AgentSignal, folder_name, pane_title},
     nav_bar,
     ui::{
         alert::alert_dialog,
+        empty::{EmptyVariant, empty},
         icon::{IconSize, Tone, icon},
+        mark::agent_identity_mark,
         menu::{MenuEntry, menu},
         motion::{Duration, ENTER},
         status::{Status, status_dot},
@@ -64,6 +67,16 @@ use crate::{
         typography::TextToken,
     },
 };
+
+/// What the overview shows: the active window's panes, all active agents
+/// across this session and connected hosts, or every window in this session.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Scope {
+    #[default]
+    Window,
+    Agents,
+    Session,
+}
 
 /// The narrowest a card may be: the grid takes as many columns as fit,
 /// two at least, four at most.
@@ -95,6 +108,7 @@ pub struct Cell {
     pub signal: Option<AgentSignal>,
     pub since: Option<f64>,
     pub current: bool,
+    pub is_agent: bool,
 }
 
 /// One window.
@@ -155,12 +169,15 @@ impl Overview {
                     .into_iter()
                     .map(|pane| {
                         let s = stop(tree, window, pane, words);
+                        let is_agent = s.signal.is_some()
+                            || pane_title(tree, pane, &words.agent).agent.is_some();
                         Cell {
                             current: tree.active_pane.as_deref() == Some(pane.id.as_str()),
                             pane: s.pane,
                             name: s.name,
                             signal: s.signal,
                             since: s.since,
+                            is_agent,
                         }
                     })
                     .collect();
@@ -518,7 +535,8 @@ pub(crate) fn tell_open(ctx: &Ctx) {
     // window that would land nowhere (B655).
     let switcher = ctx.switcher;
     effect(move || {
-        if switcher.with(|s| s.tree.is_none()) && open.get_untracked() {
+        if switcher.with(|s| s.tree.is_none() && s.remote_agents.is_empty()) && open.get_untracked()
+        {
             open.set(false);
         }
     });
@@ -542,6 +560,7 @@ pub(crate) fn tell_open(ctx: &Ctx) {
 /// on a tick (B658).
 pub(crate) fn ask_pictures(ctx: &Ctx, model: Memo<Overview>) {
     let open = ctx.overview;
+    let scope = ctx.overview_scope;
     let asked = stored(HashSet::<String>::new());
     let ctx = ctx.clone();
     effect(move || {
@@ -549,12 +568,28 @@ pub(crate) fn ask_pictures(ctx: &Ctx, model: Memo<Overview>) {
             asked.replace(HashSet::new());
             return;
         }
+        let active_scope = scope.get();
         let (panes, current) = model.with(|o| {
-            let panes: Vec<String> = o
-                .shown()
-                .iter()
-                .flat_map(|c| c.cells.iter().map(|c| c.pane.clone()))
-                .collect();
+            let panes: Vec<String> = match active_scope {
+                Scope::Window => o
+                    .shown()
+                    .iter()
+                    .flat_map(|c| c.cells.iter().map(|c| c.pane.clone()))
+                    .collect(),
+                Scope::Agents => o
+                    .cards
+                    .iter()
+                    .flat_map(|c| &c.cells)
+                    .filter(|c| c.is_agent || c.signal.is_some())
+                    .map(|c| c.pane.clone())
+                    .collect(),
+                Scope::Session => o
+                    .cards
+                    .iter()
+                    .flat_map(|c| &c.cells)
+                    .map(|c| c.pane.clone())
+                    .collect(),
+            };
             let current = o
                 .cards
                 .iter()
@@ -651,18 +686,21 @@ fn page(ctx: Ctx, model: Memo<Overview>, prompts: Prompts) -> AnyElement {
                         .px(px(number("space-page")))
                         .pt(px(4.0))
                         .gap(px(12.0))
-                        .child(summary(model))
+                        .child(summary(ctx.clone(), model))
                         .child(cards(ctx.clone(), model, prompts, anchor))
-                        .child(view().h(move || px(32.0 + safe_area().bottom.0))),
+                        .child(view().h(px(24.0))),
                 ),
         )
+        .child(scope_bar(ctx, model))
         .into_element()
 }
 
-/// The page's bar: the window shown (its quick picker), Done.
+/// The page's bar: active window capsule (in `Window` scope) or scope title, plus Done.
 fn bar(ctx: Ctx, model: Memo<Overview>) -> AnyElement {
     let window =
         computed(move || model.with(|o| o.shown().map(|c| c.place.clone()).unwrap_or_default()));
+    let has_tree = computed(move || model.with(|o| !o.cards.is_empty()));
+    let scope = ctx.overview_scope;
     // herdr's tab wears its own symbol, as in the breadcrumb (B656).
     let symbol = computed(move || model.with(|o| vocab(o.mux).window_icon));
     let close = {
@@ -678,7 +716,34 @@ fn bar(ctx: Ctx, model: Memo<Overview>) -> AnyElement {
                 .items_center()
                 .justify_between()
                 .px(px(number("space-page")))
-                .child(capsule(ctx, window, symbol))
+                .child(dynamic(move || {
+                    let s = scope.get();
+                    let tree = has_tree.get();
+                    let ctx = ctx.clone();
+                    untracked(move || {
+                        if !tree || s == Scope::Agents {
+                            chrome_text(TextToken::Headline, t!("Agents"))
+                                .text_color(move || token("foreground"))
+                                .test_id("terminal-overview-title")
+                                .into_element()
+                        } else if s == Scope::Session {
+                            let session = model.with_untracked(|o| o.session.clone());
+                            chrome_text(
+                                TextToken::Headline,
+                                if session.is_empty() {
+                                    t!("Session")
+                                } else {
+                                    session
+                                },
+                            )
+                            .text_color(move || token("foreground"))
+                            .test_id("terminal-overview-title")
+                            .into_element()
+                        } else {
+                            capsule(ctx, window, symbol)
+                        }
+                    })
+                }))
                 .child(nav_bar::close_button(
                     t!("Done"),
                     true,
@@ -736,26 +801,60 @@ fn capsule(ctx: Ctx, window: Memo<String>, symbol: Memo<&'static str>) -> AnyEle
         .into_element()
 }
 
-/// "trainer · 3 panes", and how many wait on you.
-fn summary(model: Memo<Overview>) -> AnyElement {
+/// Context summary under the overview bar: avoids repeating the window
+/// title when already shown in `terminal-overview-window`.
+fn summary(ctx: Ctx, model: Memo<Overview>) -> AnyElement {
+    let scope = ctx.overview_scope;
+    let switcher = ctx.switcher;
     dynamic(move || {
-        let (words, waiting) = model.with(|o| match o.shown() {
-            Some(card) => {
-                let waiting = card
-                    .cells
-                    .iter()
-                    .filter(|c| c.signal == Some(AgentSignal::Attention))
-                    .count();
-                (
-                    format!(
-                        "{} · {}",
-                        card.place,
-                        crate::plural!("%lld panes", card.cells.len() as i64)
-                    ),
-                    waiting,
-                )
+        let active_scope = scope.get();
+        let remote = switcher.with(|s| {
+            let total = s.remote_agents.len();
+            let attn = s
+                .remote_agents
+                .iter()
+                .filter(|r| r.state.eq_ignore_ascii_case("attention"))
+                .count();
+            (total, attn)
+        });
+        let (words, waiting) = model.with(|o| {
+            let effective = if o.cards.is_empty() {
+                Scope::Agents
+            } else {
+                active_scope
+            };
+            match effective {
+                Scope::Window => match o.shown() {
+                    Some(card) => {
+                        let waiting = card
+                            .cells
+                            .iter()
+                            .filter(|c| c.signal == Some(AgentSignal::Attention))
+                            .count();
+                        (
+                            format!(
+                                "{} · {}",
+                                card.place,
+                                crate::plural!("%lld panes", card.cells.len() as i64)
+                            ),
+                            waiting,
+                        )
+                    }
+                    None => (String::new(), 0),
+                },
+                Scope::Agents => {
+                    let local_count = o
+                        .cards
+                        .iter()
+                        .flat_map(|c| &c.cells)
+                        .filter(|c| c.is_agent || c.signal.is_some())
+                        .count();
+                    let total = local_count + remote.0;
+                    let waiting = o.waiting() + remote.1;
+                    (crate::plural!("%lld agents", total as i64), waiting)
+                }
+                Scope::Session => (crate::plural!("%lld panes", o.panes() as i64), o.waiting()),
             }
-            None => (String::new(), 0),
         });
         untracked(move || {
             // The badge goes under the count when the two don't fit
@@ -786,35 +885,458 @@ fn summary(model: Memo<Overview>) -> AnyElement {
     .into_element()
 }
 
-/// The shown window's pane cards. Another window shown (picked from the
-/// windows' picker while the page is up) cross-fades over `fast` (a plain
-/// cut under reduced motion, the token's time then 0).
+/// Bottom scope switcher bar (`Window` | `Agents (N)` | `Session`).
+fn scope_bar(ctx: Ctx, model: Memo<Overview>) -> AnyElement {
+    let scope = ctx.overview_scope;
+    let switcher = ctx.switcher;
+    dynamic(move || {
+        let has_tree = model.with(|o| !o.cards.is_empty());
+        if !has_tree {
+            return view().h(move || px(safe_area().bottom.0)).into_element();
+        }
+        let local_agents = model.with(|o| {
+            o.cards
+                .iter()
+                .flat_map(|c| &c.cells)
+                .filter(|c| c.is_agent || c.signal.is_some())
+                .count()
+        });
+        let remote_agents = switcher.with(|s| s.remote_agents.len());
+        let total_agents = local_agents + remote_agents;
+        let agents_label = if total_agents > 0 {
+            format!("{} ({total_agents})", t!("Agents"))
+        } else {
+            t!("Agents")
+        };
+        let active = scope.get();
+        let tab = |target: Scope, label: String, id: &'static str| {
+            let selected = active == target;
+            view()
+                .flex_grow(1.0)
+                .flex_shrink(1.0)
+                .min_h(px(44.0))
+                .px(px(6.0))
+                .rounded_full()
+                .border_curve(BorderCurve::Continuous)
+                .items_center()
+                .justify_center()
+                .role(AccessibilityRole::Button)
+                .accessibility_state(AccessibilityState {
+                    selected,
+                    ..AccessibilityState::default()
+                })
+                .label(label.clone())
+                .test_id(id)
+                .bg(move || {
+                    if selected {
+                        token("card")
+                    } else {
+                        AdaptiveColor::TRANSPARENT
+                    }
+                })
+                .border(px(if selected { 0.5 } else { 0.0 }))
+                .border_color(move || token("border-strong"))
+                .active(|s| s.opacity(0.75))
+                .on_press(move || scope.set(target))
+                .child(
+                    chrome_text(TextToken::Footnote, label)
+                        .font_weight(if selected {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::MEDIUM
+                        })
+                        .number_of_lines(1u32)
+                        .text_color(move || {
+                            token(if selected {
+                                "foreground"
+                            } else {
+                                "muted-foreground"
+                            })
+                        }),
+                )
+        };
+        view()
+            .w_full()
+            .bg(move || token("chrome"))
+            .border_t(px(0.5))
+            .border_color(move || token("border"))
+            .px(px(number("space-page")))
+            .pt(px(8.0))
+            .pb(move || px(8.0 + safe_area().bottom.0))
+            .child(
+                view()
+                    .w_full()
+                    .flex_row()
+                    .items_center()
+                    .p(px(3.0))
+                    .gap(px(4.0))
+                    .rounded_full()
+                    .border_curve(BorderCurve::Continuous)
+                    .bg(move || token("surface-recessed"))
+                    .border(px(0.5))
+                    .border_color(move || token("border"))
+                    .test_id("terminal-overview-scope")
+                    .child(tab(
+                        Scope::Window,
+                        t!("Window"),
+                        "terminal-overview-scope-window",
+                    ))
+                    .child(tab(
+                        Scope::Agents,
+                        agents_label,
+                        "terminal-overview-scope-agents",
+                    ))
+                    .child(tab(
+                        Scope::Session,
+                        t!("Session"),
+                        "terminal-overview-scope-session",
+                    )),
+            )
+            .into_element()
+    })
+    .into_element()
+}
+
+/// The active scope's cards (`Window`, `Agents`, or `Session`). Window
+/// transitions cross-fade over `fast` (instant under reduced motion).
 fn cards(ctx: Ctx, model: Memo<Overview>, prompts: Prompts, anchor: Anchor) -> AnyElement {
     let fade = animated_value(1.0_f32);
-    let level = stored(None::<String>);
+    let level = stored(None::<(Scope, Option<String>)>);
+    let scope = ctx.overview_scope;
+    let switcher = ctx.switcher;
     view()
         .bind_opacity(&fade)
         .child(dynamic(move || {
             let overview = model.get();
+            let active_scope = if overview.cards.is_empty() {
+                Scope::Agents
+            } else {
+                scope.get()
+            };
+            let remote = switcher.with(|s| s.remote_agents.clone());
             let card = overview.shown().cloned();
             let ctx = ctx.clone();
             let prompts = prompts.clone();
             untracked(move || {
-                let now_at = card.as_ref().map(|c| c.window.clone());
-                if level.replace(now_at.clone()) != now_at {
+                let now_key = (
+                    active_scope,
+                    if active_scope == Scope::Window {
+                        card.as_ref().map(|c| c.window.clone())
+                    } else {
+                        None
+                    },
+                );
+                if level.replace(Some(now_key.clone())) != Some(now_key) {
                     let ms = Duration::Fast.ms();
                     if ms > 0.0 {
                         fade.set(0.0);
                         drop(fade.timing(1.0, ms, ENTER));
                     }
                 }
-                match card {
-                    Some(card) => pane_grid(ctx, overview, card, prompts, anchor),
-                    None => view().into_element(),
+                match active_scope {
+                    Scope::Window => match card {
+                        Some(card) => pane_grid(ctx, overview, card, prompts, anchor),
+                        None => view().into_element(),
+                    },
+                    Scope::Agents => agents_view(ctx, overview, remote, prompts, anchor),
+                    Scope::Session => session_view(ctx, overview, prompts, anchor),
                 }
             })
         }))
         .into_element()
+}
+
+fn agent_signal_rank(signal: Option<AgentSignal>) -> u8 {
+    match signal {
+        Some(AgentSignal::Attention) => 0,
+        Some(AgentSignal::Working) => 1,
+        Some(AgentSignal::Done) => 2,
+        None => 3,
+    }
+}
+
+fn remote_state_rank(state: &str) -> u8 {
+    if state.eq_ignore_ascii_case("attention") {
+        0
+    } else if state.eq_ignore_ascii_case("working") {
+        1
+    } else if state.eq_ignore_ascii_case("done") {
+        2
+    } else {
+        3
+    }
+}
+
+fn remote_status(state: &str) -> Status {
+    if state.eq_ignore_ascii_case("attention") {
+        Status::Attention
+    } else if state.eq_ignore_ascii_case("working") {
+        Status::Working
+    } else if state.eq_ignore_ascii_case("done") {
+        Status::Done
+    } else {
+        Status::Idle
+    }
+}
+
+fn scope_section_header(title: String) -> AnyElement {
+    chrome_text(TextToken::Caption, title)
+        .font_weight(FontWeight::SEMIBOLD)
+        .letter_spacing(px(0.6))
+        .text_color(move || token("subtle-foreground"))
+        .into_element()
+}
+
+/// Global `Agents` view: urgent-first local agent pane cards + cross-host
+/// remote agent quick-jump cards.
+fn agents_view(
+    ctx: Ctx,
+    overview: Overview,
+    mut remote: Vec<RemoteAgent>,
+    prompts: Prompts,
+    anchor: Anchor,
+) -> AnyElement {
+    let mut local: Vec<(&Card, &Cell)> = overview
+        .cards
+        .iter()
+        .flat_map(|card| {
+            card.cells
+                .iter()
+                .filter(|c| c.is_agent || c.signal.is_some())
+                .map(move |cell| (card, cell))
+        })
+        .collect();
+    local.sort_by_key(|(_, cell)| agent_signal_rank(cell.signal));
+    remote.sort_by_key(|r| remote_state_rank(&r.state));
+
+    if local.is_empty() && remote.is_empty() {
+        return empty(t!("No active agents"))
+            .variant(EmptyVariant::Page)
+            .icon("sparkles")
+            .message(t!(
+                "Agents running in any open window or connected host appear here."
+            ))
+            .into_element();
+    }
+
+    let now = switcher::unix_now();
+    let words = Words::here();
+    let inner_w = (window().width.0 - 2.0 * number("space-page")).max(0.0);
+    let cols = columns(inner_w);
+    let col_w =
+        ((inner_w - GAP * (cols.saturating_sub(1) as f32)) / cols.max(1) as f32).max(CARD_MIN);
+    let box_h = box_height(col_w);
+
+    let mut stack = view().gap(px(16.0)).test_id("overview-agents-view");
+    if !local.is_empty() {
+        if !remote.is_empty() {
+            stack = stack.child(scope_section_header(t!("THIS HOST")));
+        }
+        let items: Vec<AnyElement> = local
+            .into_iter()
+            .map(|(card, cell)| {
+                pane_card(
+                    &ctx, &overview, card, cell, &prompts, now, &words, anchor, box_h,
+                )
+            })
+            .collect();
+        stack = stack.child(rows_of(items));
+    }
+    if !remote.is_empty() {
+        if !local_empty_check(&overview) {
+            stack = stack.child(scope_section_header(t!("OTHER HOSTS")));
+        }
+        let mut list = view()
+            .w_full()
+            .rounded(px(number("radius")))
+            .border_curve(BorderCurve::Continuous)
+            .overflow_hidden()
+            .bg(move || token("card"))
+            .border(px(0.5))
+            .border_color(move || token("border"));
+        let len = remote.len();
+        for (i, r) in remote.into_iter().enumerate() {
+            list = list.child(remote_agent_row(&ctx, r, now, i + 1 < len));
+        }
+        stack = stack.child(list);
+    }
+    stack.into_element()
+}
+
+fn local_empty_check(overview: &Overview) -> bool {
+    !overview
+        .cards
+        .iter()
+        .flat_map(|c| &c.cells)
+        .any(|c| c.is_agent || c.signal.is_some())
+}
+
+fn remote_agent_row(ctx: &Ctx, r: RemoteAgent, now: f64, divider_below: bool) -> AnyElement {
+    let status = remote_status(&r.state);
+    let state_word = match status {
+        Status::Attention => t!("Needs you"),
+        Status::Working => t!("Working"),
+        Status::Done => t!("Done"),
+        _ => String::new(),
+    };
+    let since_text = if status == Status::Idle {
+        String::new()
+    } else {
+        crate::home::model::elapsed_label(r.since, now, &t!("now")).unwrap_or_default()
+    };
+    let trailing_text = match (state_word.is_empty(), since_text.is_empty()) {
+        (false, false) => format!("{state_word} · {since_text}"),
+        (false, true) => state_word.clone(),
+        (true, false) => since_text,
+        (true, true) => String::new(),
+    };
+    let title = if let Some(idx) = r.window_index {
+        if r.title.is_empty() {
+            format!("#{idx} {}", r.agent)
+        } else {
+            r.title.clone()
+        }
+    } else if r.title.is_empty() {
+        r.agent.clone()
+    } else {
+        r.title.clone()
+    };
+    let path_short = r.path.as_deref().and_then(folder_name);
+    let mut sub_parts = vec![format!("@{}", r.host)];
+    if !r.session.is_empty() {
+        sub_parts.push(r.session.clone());
+    }
+    if let Some(p) = path_short {
+        sub_parts.push(p);
+    }
+    let subtitle = sub_parts.join(" · ");
+    let spoken = if trailing_text.is_empty() {
+        format!("{title}, {}, {subtitle}", r.agent)
+    } else {
+        format!("{title}, {}, {trailing_text}, {subtitle}", r.agent)
+    };
+    let id = format!("overview-remote-agent-{}-{}", r.connection, r.pane);
+    let conn = r.connection.clone();
+    let pane = r.pane.clone();
+    let open = ctx.overview;
+    let tell = ctx.tell.clone();
+    let mut row = view()
+        .w_full()
+        .min_h(px(64.0))
+        .px(px(14.0))
+        .py(px(10.0))
+        .flex_row()
+        .items_center()
+        .gap(px(12.0))
+        .role(AccessibilityRole::Button)
+        .label(spoken)
+        .test_id(&id)
+        .active(|s| s.bg(move || token("accent")))
+        .on_press(move || {
+            open.set(false);
+            tell(Intent::JumpAgent {
+                connection: conn.clone(),
+                pane: pane.clone(),
+            });
+        })
+        .child(agent_identity_mark(&r.agent, status))
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .gap(px(2.0))
+                .child(
+                    chrome_text(TextToken::Headline, title)
+                        .number_of_lines(1u32)
+                        .text_color(move || token("foreground")),
+                )
+                .child(
+                    chrome_text(TextToken::MonoCaption, subtitle)
+                        .number_of_lines(1u32)
+                        .text_color(move || token("muted-foreground")),
+                ),
+        );
+    if !trailing_text.is_empty() {
+        row = row.child(
+            chrome_text(TextToken::Footnote, trailing_text)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || token(tone(status))),
+        );
+    }
+    row = row.child(icon("chevron.right").size(IconSize::Sm).tone(Tone::Muted));
+    if divider_below {
+        view()
+            .child(row)
+            .child(
+                view()
+                    .h(px(0.5))
+                    .ml(px(54.0))
+                    .bg(move || token("border"))
+                    .accessibility_elements_hidden(true),
+            )
+            .into_element()
+    } else {
+        row.into_element()
+    }
+}
+
+/// Multi-window `Session` view: groups every window in the active session
+/// with its pane cards.
+fn session_view(ctx: Ctx, overview: Overview, prompts: Prompts, anchor: Anchor) -> AnyElement {
+    let win_icon = vocab(overview.mux).window_icon;
+    let mut stack = view().gap(px(20.0)).test_id("overview-session-view");
+    for card in &overview.cards {
+        let waiting = card
+            .cells
+            .iter()
+            .filter(|c| c.signal == Some(AgentSignal::Attention))
+            .count();
+        let mut header = view()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .min_w(px(0.0))
+                    .flex_shrink(1.0)
+                    .child(icon(win_icon).size(IconSize::Sm).tone(Tone::Muted))
+                    .child(
+                        chrome_text(
+                            TextToken::Subhead,
+                            format!("#{} {}", card.index, card.place),
+                        )
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .number_of_lines(1u32)
+                        .text_color(move || token("foreground")),
+                    )
+                    .child(
+                        chrome_text(
+                            TextToken::Footnote,
+                            crate::plural!("%lld panes", card.cells.len() as i64),
+                        )
+                        .text_color(move || token("muted-foreground")),
+                    ),
+            );
+        if waiting > 0 {
+            header = header.child(
+                crate::ui::status::badge(crate::plural!("%lld waiting", waiting as i64))
+                    .variant(crate::ui::status::BadgeVariant::Warning),
+            );
+        }
+        let section_box = view().gap(px(10.0)).child(header).child(pane_grid(
+            ctx.clone(),
+            overview.clone(),
+            card.clone(),
+            prompts.clone(),
+            anchor,
+        ));
+        stack = stack.child(section_box);
+    }
+    stack.into_element()
 }
 
 /// Items in rows of as many columns as fit, empty places filling the last.
@@ -1033,9 +1555,9 @@ fn new_pane_card(ctx: &Ctx, window: &str, box_h: f32) -> AnyElement {
                 .justify_center()
                 .rounded(px(number("radius")))
                 .border_curve(BorderCurve::Continuous)
-                .bg(move || token("card"))
+                .bg(move || token("surface-recessed"))
                 .border(px(1.0))
-                .border_color(move || token("border-strong"))
+                .border_color(move || token("border"))
                 .child(icon("plus").size(IconSize::Lg).tone(Tone::Muted)),
         )
         .child(
@@ -1106,19 +1628,32 @@ fn cell_view(ctx: &Ctx, cell: &Cell, now: f64, anchor: Anchor) -> AnyElement {
             }
         });
     if cell.current {
-        v = v.element_ref(&anchor.target).child(
-            // Drawn before foreground content (NSH-GAPS #24) so the accent
-            // ring frames the card without sitting over interactive elements.
-            view()
-                .absolute()
-                .inset_0()
-                .rounded(px(number("radius")))
-                .border_curve(BorderCurve::Continuous)
-                .border(px(2.0))
-                .border_color(move || token("primary"))
-                .pointer_events(PointerEvents::None)
-                .accessibility_elements_hidden(true),
-        );
+        v = v
+            .element_ref(&anchor.target)
+            .child(
+                // Drawn before foreground content (NSH-GAPS #24) so the accent
+                // double ring frames the card without sitting over interactive elements.
+                view()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(number("radius")))
+                    .border_curve(BorderCurve::Continuous)
+                    .border(px(2.0))
+                    .border_color(move || token("primary"))
+                    .pointer_events(PointerEvents::None)
+                    .accessibility_elements_hidden(true),
+            )
+            .child(
+                view()
+                    .absolute()
+                    .inset(px(2.0))
+                    .rounded(px((number("radius") - 2.0).max(0.0)))
+                    .border_curve(BorderCurve::Continuous)
+                    .border(px(1.5))
+                    .border_color(move || token("background"))
+                    .pointer_events(PointerEvents::None)
+                    .accessibility_elements_hidden(true),
+            );
     } else {
         v = v.child(
             view()
@@ -1195,6 +1730,20 @@ fn picture(ctx: &Ctx, pane: &str) -> AnyElement {
                 .test_id(&id)
                 .into_element()
         }))
+        .child(
+            view()
+                .absolute()
+                .left(px(0.0))
+                .right(px(0.0))
+                .bottom(px(0.0))
+                .h(px(24.0))
+                .gradient_from(move || token("card").map(|c| Hsla { a: 0.0, ..c }))
+                .gradient_via(move || token("card").map(|c| Hsla { a: 0.55, ..c }))
+                .gradient_to(move || token("card"))
+                .bg_linear_to_b()
+                .pointer_events(PointerEvents::None)
+                .accessibility_elements_hidden(true),
+        )
         .into_element()
 }
 
@@ -1349,18 +1898,21 @@ mod tests {
                     state: Some("working".into()),
                     agent: Some("codex".into()),
                     since: Some(1000.0),
+                    title: None,
                 },
                 Hook {
                     pane: "%2".into(),
                     state: Some("attention".into()),
                     agent: Some("claude".into()),
                     since: Some(1600.0),
+                    title: None,
                 },
                 Hook {
                     pane: "%7".into(),
                     state: Some("done".into()),
                     agent: None,
                     since: None,
+                    title: None,
                 },
             ],
             ..Control::default()

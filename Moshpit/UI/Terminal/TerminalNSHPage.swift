@@ -535,7 +535,7 @@ enum TerminalNSHIntent: Equatable {
     case dictation(Panel)
     case attachment(Panel)
     case preview(Panel)
-    case reconnect, switchHost, hostSetup, scrollToBottom, find
+    case reconnect, switchHost, jumpAgent(String, String), hostSetup, scrollToBottom, find
     case sendText(String)
     case dictationEdit(String)
     case dictationEngine(String)
@@ -606,6 +606,10 @@ enum TerminalNSHIntent: Equatable {
             self = .renameWindow(id, name)
         case "reconnect": self = .reconnect
         case "switch-host": self = .switchHost
+        case "jump-agent":
+            guard let connection = message["connection"] as? String,
+                  let pane = message["pane"] as? String else { return nil }
+            self = .jumpAgent(connection, pane)
         case "host-setup": self = .hostSetup
         case "scroll-to-bottom": self = .scrollToBottom
         case "find": self = .find
@@ -636,8 +640,38 @@ enum TerminalNSHIntent: Equatable {
 /// breadcrumb's is trimmed to the active pane); none while the breadcrumb
 /// has no live plan: a reconnect's kept tree isn't swiped through.
 struct TerminalNSHSwitcher: Equatable {
+    struct RemoteAgent: Equatable {
+        var connection: String
+        var host: String
+        var pane: String
+        var title: String
+        var agent: String
+        var state: String
+        var since: Double?
+        var path: String?
+        var windowIndex: Int?
+        var session: String
+
+        var json: [String: Any] {
+            var json: [String: Any] = [
+                "connection": connection,
+                "host": host,
+                "pane": pane,
+                "title": title,
+                "agent": agent,
+                "state": state,
+                "session": session,
+            ]
+            if let since { json["since"] = since }
+            if let path { json["path"] = path }
+            if let windowIndex { json["windowIndex"] = windowIndex }
+            return json
+        }
+    }
+
     var tree: BreadcrumbPlan.Tree?
     var hintSeen = false
+    var remoteAgents: [RemoteAgent] = []
 
     /// Where the hint's once-on-this-device is kept.
     static let hintSeenKey = "MoshpitPaneSwipeHintSeen"
@@ -654,7 +688,12 @@ struct TerminalNSHSwitcher: Equatable {
     }
 
     var message: [String: Any] {
-        ["op": "switcher", "tree": tree?.json ?? NSNull(), "hintSeen": hintSeen]
+        [
+            "op": "switcher",
+            "tree": tree?.json ?? NSNull(),
+            "hintSeen": hintSeen,
+            "remoteAgents": remoteAgents.map(\.json),
+        ]
     }
 }
 
@@ -751,6 +790,10 @@ struct TerminalNSHChrome: Equatable {
     var ground: String?
     /// Another host has an agent waiting (`Needs you`).
     var otherAttention = false
+    /// Agents waiting for attention in other panes or other hosts.
+    var otherAttentionCount = 0
+    /// Agents currently working in other panes or other hosts.
+    var otherWorking = 0
     /// Tapping the transport pill opens the unified connection health card.
     var healthCard = false
     /// The terminal is scrolled up into scrollback history.
@@ -826,6 +869,8 @@ struct TerminalNSHChrome: Equatable {
             "compact": compact,
             "still": still,
             "otherAttention": otherAttention,
+            "otherAttentionCount": otherAttentionCount,
+            "otherWorking": otherWorking,
             "healthCard": healthCard,
             "scrolledUp": scrolledUp,
         ]

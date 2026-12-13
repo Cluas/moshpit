@@ -24,7 +24,7 @@ use crate::{
     ui::{
         icon::{IconSize, Tone, icon},
         status::{Status, status_dot},
-        tokens::{apply_shadow_lg, token},
+        tokens::{apply_shadow_lg, number, token},
         typography::TextToken,
     },
 };
@@ -267,9 +267,9 @@ fn body(diag: Diagnostics, details_open: Signal<bool>, ctx: Ctx) -> AnyElement {
 
     if health_mode {
         let (status, headline, detail) = health_summary(&diag);
-        let telemetry = telemetry_line(&ctx, &diag);
+        let endpoint = host_endpoint(&ctx);
         let mut header = view()
-            .gap(px(4.0))
+            .gap(px(6.0))
             .px(px(14.0))
             .pt(px(14.0))
             .pb(px(12.0))
@@ -287,14 +287,14 @@ fn body(diag: Diagnostics, details_open: Signal<bool>, ctx: Ctx) -> AnyElement {
                             .flex_shrink(1.0),
                     ),
             );
-        if let Some(telemetry) = telemetry {
+        if let Some(endpoint) = endpoint {
             header = header.child(
                 TextToken::MonoCaption
-                    .apply(text(telemetry))
-                    .tabular_nums()
+                    .apply(text(endpoint))
                     .text_color(move || token("muted-foreground")),
             );
         }
+        header = header.child(telemetry_matrix(&diag));
         if let Some(detail) = detail {
             header = header.child(
                 TextToken::Caption
@@ -348,7 +348,7 @@ fn body(diag: Diagnostics, details_open: Signal<bool>, ctx: Ctx) -> AnyElement {
             column = column
                 .child(divider())
                 .child(view().py(px(4.0)).child(menu_row(
-                    "wrench.and.screwdriver",
+                    "slider.horizontal.3",
                     t!("Host setup"),
                     false,
                     true,
@@ -419,32 +419,83 @@ fn divider() -> AnyElement {
         .into_element()
 }
 
-fn telemetry_line(ctx: &Ctx, diag: &Diagnostics) -> Option<String> {
+fn host_endpoint(ctx: &Ctx) -> Option<String> {
     let (host, port) = ctx.chrome.with_untracked(|c| (c.host.clone(), c.port));
-    let mut parts = Vec::new();
-    if !host.is_empty() {
-        if port == 22 || port == 0 {
-            parts.push(host);
-        } else {
-            parts.push(format!("{host}:{port}"));
+    if host.is_empty() {
+        None
+    } else if port == 22 || port == 0 {
+        Some(host)
+    } else {
+        Some(format!("{host}:{port}"))
+    }
+}
+
+fn telemetry_matrix(diag: &Diagnostics) -> AnyElement {
+    let rtt = diag
+        .srtt
+        .map_or_else(|| "—".to_owned(), |ms| format!("{ms} ms"));
+    let uptime = diag.connected_at.map_or_else(
+        || "—".to_owned(),
+        |started| {
+            let now = super::switcher::unix_now().max(0.0) as u64;
+            let elapsed = now.saturating_sub(started);
+            if elapsed < 60 {
+                format!("{elapsed}s")
+            } else if elapsed < 3600 {
+                format!("{}m", elapsed / 60)
+            } else {
+                format!("{}h {}m", elapsed / 3600, (elapsed % 3600) / 60)
+            }
+        },
+    );
+    let mode = match diag.pill {
+        PillKind::MoshRoaming => "mosh roam",
+        PillKind::Mosh => "mosh",
+        PillKind::Ssh => {
+            if diag.mosh {
+                "mosh"
+            } else {
+                "SSH"
+            }
         }
     }
-    if let Some(ms) = diag.srtt {
-        parts.push(format!("RTT {ms} ms"));
-    }
-    if let Some(started) = diag.connected_at {
-        let now = super::switcher::unix_now().max(0.0) as u64;
-        let elapsed = now.saturating_sub(started);
-        let up = if elapsed < 60 {
-            format!("Up {elapsed}s")
-        } else if elapsed < 3600 {
-            format!("Up {}m", elapsed / 60)
-        } else {
-            format!("Up {}h {}m", elapsed / 3600, (elapsed % 3600) / 60)
-        };
-        parts.push(up);
-    }
-    (!parts.is_empty()).then(|| parts.join(" · "))
+    .to_owned();
+
+    let cell = |label: String, value: String| {
+        view()
+            .flex_1()
+            .min_w(px(0.0))
+            .gap(px(2.0))
+            .child(
+                TextToken::Caption
+                    .apply(text(label))
+                    .text_color(move || token("subtle-foreground")),
+            )
+            .child(
+                TextToken::MonoCaption
+                    .apply(text(value))
+                    .tabular_nums()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(move || token("foreground")),
+            )
+    };
+
+    view()
+        .w_full()
+        .flex_row()
+        .items_start()
+        .gap(px(8.0))
+        .px(px(10.0))
+        .py(px(8.0))
+        .rounded(px(number("radius-sm")))
+        .border_curve(BorderCurve::Continuous)
+        .bg(move || token("surface-recessed"))
+        .border(px(0.5))
+        .border_color(move || token("border"))
+        .child(cell(t!("RTT"), rtt))
+        .child(cell(t!("UPTIME"), uptime))
+        .child(cell(t!("MODE"), mode))
+        .into_element()
 }
 
 fn menu_row(

@@ -37,8 +37,7 @@ use crate::{
         alert::{AlertDialogOptions, alert_dialog, delete_title},
         empty::{EmptyVariant, empty},
         page::{content_width, page},
-        row::PADDING_X,
-        section::{Inset, Section, section},
+        section::{Inset, Section, SectionVariant, section},
         swatch::swatch,
         tokens::token,
     },
@@ -184,9 +183,8 @@ pub fn AccentScreen(props: ScreenProps) -> impl IntoElement {
         let tell = tell.clone();
         move || tell(json!({"ev": "add"}))
     };
-    // The card's content width: the page's centered column (capped at
-    // `content-max-width` on iPad), less the card's horizontal padding.
-    let width = move || (content_width() - 2.0 * PADDING_X).max(0.0);
+    // The grid sits directly on the canvas so showcase cards get full width.
+    let width = move || content_width().max(0.0);
     let built_in_section = {
         let select = select.clone();
         dynamic(move || {
@@ -336,6 +334,7 @@ fn grid_section(
         };
         let select = select.clone();
         let tint = accent.accent;
+        let bg = accent.screen_bg;
         let mut cell = view().w(column);
         if custom {
             cell = cell.test_id(&format!("accent-cell-{id}"));
@@ -343,6 +342,7 @@ fn grid_section(
         cell.child(
             swatch(accent.name.clone(), move || AdaptiveColor::from(tint))
                 .size(SWATCH)
+                .preview_bg(AdaptiveColor::from(bg))
                 .subtitle(format!("#{}", hex(tint)))
                 .selected(picked)
                 .on_press({
@@ -359,9 +359,10 @@ fn grid_section(
         .flex_wrap()
         .gap_x(px(COLUMN_GAP))
         .gap_y(px(ROW_GAP))
-        .p(px(PADDING_X))
         .children(cells.collect::<Vec<_>>());
-    section.item(grid, Inset::Content)
+    section
+        .variant(SectionVariant::Plain)
+        .item(grid, Inset::Content)
 }
 
 /// `#RRGGBB` of an opaque color, as the app stores an accent.

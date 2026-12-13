@@ -378,6 +378,72 @@ pub fn agent_mark(status: Status) -> AnyElement {
     icon(name).size(IconSize::Md).tone(tone).into_element()
 }
 
+/// 28x28 continuous squircle identity badge for known coding agents (`AGY`,
+/// `CLD`, `CDX`, `GEM`, `AID`, `OC`) with an ambient status pip at the corner.
+/// Falls back to [`agent_mark`] for unrecognized agents.
+pub fn agent_identity_mark(agent: &str, status: Status) -> AnyElement {
+    let normalized = agent.trim().to_ascii_lowercase();
+    let (code, fg, bg) = match normalized.as_str() {
+        "agy" => ("AGY", "agent-agy", "agent-agy-soft"),
+        "claude" => ("CLD", "agent-claude", "agent-claude-soft"),
+        "codex" => ("CDX", "agent-codex", "agent-codex-soft"),
+        "gemini" => ("GEM", "agent-gemini", "agent-gemini-soft"),
+        "aider" => ("AID", "primary-text", "primary-soft"),
+        "opencode" => ("OC", "primary-text", "primary-soft"),
+        _ => return agent_mark(status),
+    };
+    let pip_token = match status {
+        Status::Attention => "warning",
+        Status::Working => "success",
+        Status::Done => "done",
+        _ => "subtle-foreground",
+    };
+    let tile = view()
+        .w(px(28.0))
+        .h(px(28.0))
+        .rounded(px(7.5))
+        .border_curve(BorderCurve::Continuous)
+        .bg(move || token(bg))
+        .border(px(0.5))
+        .border_color(move || token("border"))
+        .items_center()
+        .justify_center()
+        .child(
+            text(code)
+                .font_family("monospace")
+                .text_size(px(9.5))
+                .font_weight(FontWeight::BOLD)
+                .text_color(move || token(fg)),
+        );
+    view()
+        .relative()
+        .w(px(28.0))
+        .h(px(28.0))
+        .flex_shrink_0()
+        .accessibility_elements_hidden(true)
+        .child(tile)
+        .child(
+            view()
+                .absolute()
+                .top(px(-2.0))
+                .right(px(-2.0))
+                .w(px(9.0))
+                .h(px(9.0))
+                .rounded_full()
+                .bg(move || token("card"))
+                .items_center()
+                .justify_center()
+                .child(
+                    view()
+                        .w(px(6.0))
+                        .h(px(6.0))
+                        .rounded_full()
+                        .bg(move || token(pip_token)),
+                ),
+        )
+        .into_element()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

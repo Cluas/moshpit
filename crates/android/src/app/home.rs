@@ -171,6 +171,7 @@ fn herdr_control(conn: &Conn) -> Option<Control> {
                 state: hook.state.map(|s| s.as_str().to_owned()),
                 agent: hook.agent.clone(),
                 since: None,
+                title: None,
             })
             .collect(),
         mismatch,
@@ -239,6 +240,7 @@ fn control(conn: &Conn) -> Option<Control> {
                 state: hook.state.clone(),
                 agent: hook.agent.clone(),
                 since: hook.since,
+                title: None,
             })
             .collect(),
         mismatch: None,

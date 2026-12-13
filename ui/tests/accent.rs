@@ -116,11 +116,11 @@ fn the_accents_show_as_named_swatches_the_pick_selected() {
 #[test]
 fn the_grid_fits_its_columns_in_the_card() {
     use moshpit_ui::accent::{COLUMN_GAP, COLUMN_MIN, columns};
-    // An iPhone 16 Pro: 402 pt, less the page's and the card's insets.
-    let (count, each) = columns(402.0 - 64.0);
+    // An iPhone 16 Pro: 402 pt, less the page's insets.
+    let (count, each) = columns(402.0 - 32.0);
     assert_eq!(count, 2);
     assert!(each >= COLUMN_MIN);
-    assert!((count as f32 * each + (count as f32 - 1.0) * COLUMN_GAP - 338.0).abs() < 1e-3);
+    assert!((count as f32 * each + (count as f32 - 1.0) * COLUMN_GAP - 370.0).abs() < 1e-3);
     assert_eq!(columns(10.0).0, 1);
 }
 

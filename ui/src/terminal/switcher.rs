@@ -884,18 +884,21 @@ mod tests {
                     state: Some("working".into()),
                     agent: Some("codex".into()),
                     since: Some(1000.0),
+                    title: None,
                 },
                 Hook {
                     pane: "%2".into(),
                     state: Some("attention".into()),
                     agent: Some("claude".into()),
                     since: Some(1600.0),
+                    title: None,
                 },
                 Hook {
                     pane: "%7".into(),
                     state: Some("done".into()),
                     agent: None,
                     since: None,
+                    title: None,
                 },
             ],
             ..Control::default()

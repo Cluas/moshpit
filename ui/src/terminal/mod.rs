@@ -6,8 +6,14 @@
 //! `docs/nsh/DESIGN.md` §3.2).
 //!
 //! - The top bar ([`bar`]): back (or the iPad's sidebar toggle), the
-//!   transport pill, the breadcrumb on glass with its session segment that
-//!   gives up its name only when three full segments do not fit.
+//!   breadcrumb on glass with its session segment that gives up its name
+//!   only when three full segments do not fit, a background agent radar
+//!   pulse badge when other panes or hosts have active agents, and the
+//!   transport pill.
+//! - The unified pane & agent overview ([`overview`]): `Window`, `Agents`,
+//!   and `Session` scopes over the active tree and cross-host remote
+//!   agents (`switcher.remoteAgents`), able to jump across hosts via
+//!   `{"ev": "jump-agent", "connection", "pane"}`.
 //! - The pane area ([`cover`]): the terminal slot, the multiplexer's empty
 //!   state, and over them a reconnect's veil with its capsule (never a
 //!   full-screen cover, a first connect none at all: the old frame stays
@@ -57,7 +63,9 @@ use crate::{
     face::{self, TextStyle},
     screen::Screen,
 };
-pub use model::{Attachment, Bar, Chrome, Counters, Diagnostics, Dictation, Preview, Switcher};
+pub use model::{
+    Attachment, Bar, Chrome, Counters, Diagnostics, Dictation, Preview, RemoteAgent, Switcher,
+};
 
 /// A message from the host.
 #[derive(Debug, Clone, PartialEq)]
@@ -366,6 +374,11 @@ pub enum Intent {
     Reconnect,
     /// Open cross-host quick switcher (long-press back button).
     SwitchHost,
+    /// Jump straight to an agent pane on another connected host.
+    JumpAgent {
+        connection: String,
+        pane: String,
+    },
     /// Open Host Setup from the connection health card.
     HostSetup,
     /// Jump terminal scrollback to bottom.
@@ -451,6 +464,9 @@ impl Intent {
             Intent::Prompt(event) => event.clone(),
             Intent::Reconnect => ev("reconnect"),
             Intent::SwitchHost => ev("switch-host"),
+            Intent::JumpAgent { connection, pane } => {
+                json!({"ev": "jump-agent", "connection": connection, "pane": pane})
+            }
             Intent::HostSetup => ev("host-setup"),
             Intent::ScrollToBottom => ev("scroll-to-bottom"),
             Intent::Find => ev("find"),
@@ -499,6 +515,8 @@ pub(crate) struct Ctx {
     pub swiping: Signal<bool>,
     /// The pane overview is open.
     pub overview: Signal<bool>,
+    /// The overview's active scope (`Window`, `Agents`, or `Session`).
+    pub overview_scope: Signal<overview::Scope>,
     /// The overview's pane pictures, by pane id, while it is open.
     pub pictures: Signal<HashMap<String, Vec<String>>>,
     /// The pictures of the panes either side, for the swipe's strip.
@@ -621,6 +639,7 @@ pub fn TerminalScreen(props: ScreenProps) -> impl IntoElement {
         switcher: signal(Switcher::default()),
         swiping: signal(false),
         overview: signal(false),
+        overview_scope: signal(overview::Scope::default()),
         pictures: signal(HashMap::new()),
         swipe_pictures: signal(HashMap::new()),
     };
@@ -676,9 +695,17 @@ pub fn TerminalScreen(props: ScreenProps) -> impl IntoElement {
                     }
                 }
                 Message::Overview(open) => {
-                    // Only with a live tree to show (⌘K's rule).
-                    let live = ctx.switcher.with_untracked(|s| s.tree.is_some());
-                    ctx.overview.set(open && live);
+                    let available = ctx
+                        .switcher
+                        .with_untracked(|s| s.tree.is_some() || !s.remote_agents.is_empty());
+                    if open
+                        && ctx
+                            .switcher
+                            .with_untracked(|s| s.tree.is_none() && !s.remote_agents.is_empty())
+                    {
+                        ctx.overview_scope.set(overview::Scope::Agents);
+                    }
+                    ctx.overview.set(open && available);
                 }
                 Message::OverviewAct { action, pane } => {
                     overview::hear_act(&ctx, &prompts, panes, &action, &pane)

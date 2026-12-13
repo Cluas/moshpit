@@ -79,6 +79,7 @@ fn control() -> Control {
             state: Some("attention".into()),
             agent: Some("claude".into()),
             since: None,
+            title: None,
         }],
         ..Control::default()
     }
@@ -601,6 +602,7 @@ fn past_eight_sessions_active_agent_groups_auto_expand() {
         state: Some("working".into()),
         agent: Some("claude".into()),
         since: None,
+        title: None,
     });
     show(&mut app, &channel, host(Link::Live, Some(many)));
     assert!(

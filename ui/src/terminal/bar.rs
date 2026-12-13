@@ -47,6 +47,104 @@ pub(crate) fn height(compact: bool) -> f32 {
 /// the bar's row.
 const PIECE: f32 = 36.0;
 
+/// What sits on the right side of the top bar: optional background agent
+/// radar pulse badge + the transport pill (without leaving any trailing gap
+/// when no background agents are active).
+fn trailing_actions(ctx: Ctx) -> AnyElement {
+    view()
+        .flex_row()
+        .items_center()
+        .flex_shrink_0()
+        .child(radar_badge(ctx.clone()))
+        .child(pill(ctx))
+        .into_element()
+}
+
+/// Pulsing radar pill in the terminal bar whenever other panes or other
+/// hosts have an agent needing attention or working.
+fn radar_badge(ctx: Ctx) -> AnyElement {
+    let counts = {
+        let ctx = ctx.clone();
+        computed(move || {
+            ctx.chrome
+                .with(|c| (c.other_attention_count, c.other_working))
+        })
+    };
+    dynamic(move || {
+        let (attention, working) = counts.get();
+        if attention == 0 && working == 0 {
+            return view().into_element();
+        }
+        let ctx = ctx.clone();
+        untracked(move || {
+            let is_attention = attention > 0;
+            let count = if is_attention { attention } else { working };
+            let status = if is_attention {
+                Status::Attention
+            } else {
+                Status::Working
+            };
+            let bg_tok = if is_attention {
+                "warning-soft"
+            } else {
+                "primary-soft"
+            };
+            let border_tok = if is_attention {
+                "warning-text"
+            } else {
+                "primary-border"
+            };
+            let text_tok = if is_attention {
+                "warning-text"
+            } else {
+                "primary-text"
+            };
+            let spoken = if is_attention {
+                crate::plural!("%lld agent waiting", count as i64)
+            } else {
+                crate::plural!("%lld agent working", count as i64)
+            };
+            capsule(view())
+                .mr(px(6.0))
+                .min_w(px(44.0))
+                .px(px(10.0))
+                .justify_center()
+                .gap(px(5.0))
+                .bg(move || token(bg_tok))
+                .border_color(move || token(border_tok))
+                .flex_shrink_0()
+                .hit_slop(EdgeInsets {
+                    top: Points((TARGET - PIECE) / 2.0),
+                    right: Points(0.0),
+                    bottom: Points((TARGET - PIECE) / 2.0),
+                    left: Points(0.0),
+                })
+                .role(AccessibilityRole::Button)
+                .label(spoken)
+                .hint(t!("Show all active agents"))
+                .test_id("terminal-radar-badge")
+                .active(|s| s.opacity(CAPSULE_PRESSED))
+                .on_press(move || {
+                    ctx.overview_scope.set(super::overview::Scope::Agents);
+                    ctx.overview.set(true);
+                })
+                .child(status_dot(status))
+                .child(
+                    line(
+                        count.to_string(),
+                        Design::Monospaced,
+                        12.0,
+                        FontWeight::SEMIBOLD,
+                    )
+                    .tabular_nums()
+                    .text_color(move || token(text_tok)),
+                )
+                .into_element()
+        })
+    })
+    .into_element()
+}
+
 /// The bar's capsule: [`PIECE`] tall, its words 12 pt in from its ends,
 /// `chrome` under a `border-strong` hairline (back's circle, an
 /// [`IconVariant::Capsule`] button, is drawn the same).
@@ -86,7 +184,7 @@ pub(crate) fn top_bar(ctx: Ctx) -> AnyElement {
                     .px(px(16.0))
                     .child(leading_button(ctx.clone()))
                     .child(breadcrumb(ctx.clone()))
-                    .child(pill(ctx.clone())),
+                    .child(trailing_actions(ctx.clone())),
             ),
         )
         // The hairline at the bar's bottom, over it.
@@ -298,6 +396,7 @@ fn pill(ctx: Ctx) -> AnyElement {
         })
     });
     capsule(view())
+        .px(px(10.0))
         .bg(move || match (state.get(), kind.get()) {
             (LinkState::Offline, _) => token("destructive-soft"),
             (LinkState::Reconnecting | LinkState::Connecting, _)
@@ -317,7 +416,7 @@ fn pill(ctx: Ctx) -> AnyElement {
             bottom: Points((TARGET - PIECE) / 2.0),
             left: Points(0.0),
         })
-        .gap(px(8.0))
+        .gap(px(6.0))
         .role(AccessibilityRole::Button)
         .label(move || word.get())
         .hint(t!("Double tap to switch between SSH and Mosh"))

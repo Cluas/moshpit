@@ -76,15 +76,19 @@ const INK: u32 = 0x16171B;
 /// Signal Room's screen color, and the dark surfaces above it: the steps
 /// every theme's dark surfaces keep ([`follow`]).
 const SIGNAL_ROOM_SCREEN: Rgba = rgb(0x06070A);
-const DARK_CARD: Rgba = rgb(0x13161C);
+const DARK_CARD: Rgba = rgb(0x12141A);
+const DARK_ELEVATED: Rgba = rgb(0x171A22);
+const DARK_RECESSED: Rgba = rgb(0x0B0D11);
 const DARK_POPOVER: Rgba = rgb(0x1B1E25);
 const DARK_MUTED: Rgba = rgb(0x1E222A);
 const DARK_SECONDARY: Rgba = rgb(0x262A33);
-const DARK_THUMB: Rgba = rgb(0x3A3F4A);
+const DARK_THUMB: Rgba = rgb(0x2F3544);
 
 /// The light page: warm paper, the same for every theme.
 const LIGHT_BACKGROUND: Rgba = rgb(0xF3F2EE);
 const LIGHT_SURFACE: Rgba = rgb(WHITE);
+const LIGHT_ELEVATED: Rgba = rgb(0xFAF9F5);
+const LIGHT_RECESSED: Rgba = rgb(0xEAE7E0);
 const LIGHT_MUTED: Rgba = rgb(0xECEBE6);
 const LIGHT_SECONDARY: Rgba = rgb(0xE7E6E1);
 /// The terminal's background in light chrome (a light terminal theme's
@@ -118,6 +122,34 @@ fn fixed() -> Vec<(&'static str, Rgba, Rgba)> {
         ("info", rgb(0x2F6FEB), rgb(0x7AA7FF)),
         ("info-text", rgb(0x2558C9), rgb(0x9DBDFF)),
         ("info-soft", alpha(0x2F6FEB, 0.12), alpha(0x7AA7FF, 0.16)),
+        ("done", rgb(0x14804A), rgb(0x4ADE9B)),
+        ("done-text", rgb(0x14804A), rgb(0x5AE8A8)),
+        ("done-soft", alpha(0x14804A, 0.10), alpha(0x4ADE9B, 0.12)),
+        // Agent identity badges (AGY / CLD / CDX / GEM).
+        ("agent-agy", rgb(0x4E4CD8), rgb(0x9896FF)),
+        (
+            "agent-agy-soft",
+            alpha(0x4E4CD8, 0.12),
+            alpha(0x6E6CF8, 0.18),
+        ),
+        ("agent-claude", rgb(0xB8561A), rgb(0xF59D67)),
+        (
+            "agent-claude-soft",
+            alpha(0xB8561A, 0.12),
+            alpha(0xF59D67, 0.16),
+        ),
+        ("agent-codex", rgb(0x14804A), rgb(0x4ADE9B)),
+        (
+            "agent-codex-soft",
+            alpha(0x14804A, 0.12),
+            alpha(0x4ADE9B, 0.16),
+        ),
+        ("agent-gemini", rgb(0x0E7490), rgb(0x4FD1E8)),
+        (
+            "agent-gemini-soft",
+            alpha(0x0E7490, 0.12),
+            alpha(0x4FD1E8, 0.16),
+        ),
         ("destructive", rgb(0xD93A3F), rgb(0xE5484D)),
         ("destructive-text", rgb(0xBC262C), rgb(0xFF7B7B)),
         (
@@ -126,11 +158,13 @@ fn fixed() -> Vec<(&'static str, Rgba, Rgba)> {
             alpha(0xE5484D, 0.16),
         ),
         // Terminal chrome (its appearance follows the terminal theme's, R12).
-        ("key", rgb(WHITE), rgb(0x22262E)),
+        ("key", rgb(WHITE), rgb(0x242934)),
         ("key-foreground", rgb(INK), rgb(0xECE8DF)),
+        ("key-recessed", LIGHT_RECESSED, rgb(0x181C24)),
+        ("key-highlight", alpha(WHITE, 0.70), alpha(WHITE, 0.16)),
         ("key-pressed", rgb(0xE4E3DE), rgb(0x353A45)),
         ("key-border", alpha(INK, 0.14), alpha(WHITE, 0.10)),
-        ("key-shadow", alpha(INK, 0.12), alpha(BLACK, 0.45)),
+        ("key-shadow", alpha(INK, 0.12), alpha(BLACK, 0.55)),
         ("grid-line", alpha(INK, 0.06), alpha(0x26303C, 0.24)),
         // A host key's face (the host mark, §4.13): eight hues, each a
         // colour for its pattern and a wash for its disc, the pattern
@@ -184,10 +218,12 @@ fn fixed() -> Vec<(&'static str, Rgba, Rgba)> {
             alpha(0xBE2F78, 0.14),
             alpha(0xF283B8, 0.18),
         ),
-        // Shadows (their geometry: [`SHADOW_LG`], [`SHADOW_FOCUS`], [`SHADOW_SM`], [`SHADOW_KEY`]).
+        // Shadows (their geometry: [`SHADOW_LG`], [`CARD_SHADOW`], [`SHADOW_FOCUS`], [`SHADOW_SM`], [`SHADOW_KEY`]).
         ("shadow-lg", alpha(BLACK, 0.14), alpha(BLACK, 0.56)),
         ("shadow-sm", alpha(BLACK, 0.14), alpha(BLACK, 0.35)),
-        ("pet-shadow", alpha(INK, 0.12), alpha(BLACK, 0.0)),
+        ("card-shadow", alpha(0x18140E, 0.045), alpha(BLACK, 0.0)),
+        ("card-highlight", alpha(WHITE, 0.0), alpha(WHITE, 0.13)),
+        ("pet-shadow", alpha(0x18140E, 0.14), alpha(BLACK, 0.45)),
     ];
     tokens.extend(creatures());
     tokens
@@ -358,6 +394,8 @@ pub const SHADOW_LG: Shadow = Shadow {
     y: 12.0,
     blur: 32.0,
 };
+/// Directional top-lit soft ambient shadow shared by light-mode cards.
+pub const CARD_SHADOW: Shadow = Shadow { y: 2.0, blur: 10.0 };
 /// Subtle focused glow under selected cards (e.g. active pane in overview).
 pub const SHADOW_FOCUS: Shadow = Shadow { y: 2.0, blur: 6.0 };
 /// A control's thumb: a switch's, a segmented control's selected segment.
@@ -571,6 +609,16 @@ pub fn colors(app: &AppTheme) -> Vec<(&'static str, Rgba, Rgba)> {
         // Surfaces.
         ("background", LIGHT_BACKGROUND, screen),
         ("card", LIGHT_SURFACE, dark_card),
+        (
+            "surface-elevated",
+            LIGHT_ELEVATED,
+            follow(screen, DARK_ELEVATED),
+        ),
+        (
+            "surface-recessed",
+            LIGHT_RECESSED,
+            follow(screen, DARK_RECESSED),
+        ),
         ("card-foreground", foreground.0, foreground.1),
         ("popover", LIGHT_SURFACE, dark_popover),
         ("popover-foreground", foreground.0, foreground.1),
@@ -621,6 +669,7 @@ pub fn colors(app: &AppTheme) -> Vec<(&'static str, Rgba, Rgba)> {
         ("primary-soft", light_soft, dark_soft),
         ("primary-border", soft(0.32), soft(0.42)),
         ("primary-glow", soft(0.14), soft(0.18)),
+        ("pet-glow", alpha(BLACK, 0.0), soft(0.18)),
         ("selection", soft(0.22), soft(0.32)),
         ("ring", light_text, dark_text),
         // The terminal's own color: the theme's, dark.
@@ -822,6 +871,8 @@ mod tests {
         let mut expected = vec![
             "background",
             "card",
+            "surface-elevated",
+            "surface-recessed",
             "card-foreground",
             "popover",
             "popover-foreground",
@@ -850,6 +901,7 @@ mod tests {
             "primary-soft",
             "primary-border",
             "primary-glow",
+            "pet-glow",
             "selection",
             "success",
             "success-text",
@@ -861,12 +913,25 @@ mod tests {
             "info",
             "info-text",
             "info-soft",
+            "done",
+            "done-text",
+            "done-soft",
+            "agent-agy",
+            "agent-agy-soft",
+            "agent-claude",
+            "agent-claude-soft",
+            "agent-codex",
+            "agent-codex-soft",
+            "agent-gemini",
+            "agent-gemini-soft",
             "destructive",
             "destructive-text",
             "destructive-soft",
             "terminal-bg",
             "key",
             "key-foreground",
+            "key-recessed",
+            "key-highlight",
             "key-pressed",
             "key-border",
             "key-shadow",
@@ -874,6 +939,8 @@ mod tests {
             "glass",
             "card-fill",
             "card-border",
+            "card-highlight",
+            "card-shadow",
             "attention-border",
             "shadow-lg",
             "shadow-sm",
@@ -913,11 +980,13 @@ mod tests {
         };
         for (name, light, dark) in [
             ("background", "F3F2EE", "06070A"),
-            ("card", "FFFFFF", "13161C"),
+            ("card", "FFFFFF", "12141A"),
+            ("surface-elevated", "FAF9F5", "171A22"),
+            ("surface-recessed", "EAE7E0", "0B0D11"),
             ("popover", "FFFFFF", "1B1E25"),
             ("muted", "ECEBE6", "1E222A"),
             ("secondary", "E7E6E1", "262A33"),
-            ("thumb", "FFFFFF", "3A3F4A"),
+            ("thumb", "FFFFFF", "2F3544"),
             ("foreground", "16171B", "F2EFE8"),
             ("muted-foreground", "5E5C56", "A7A398"),
             ("primary", "5E5CE6", "5E5CE6"),

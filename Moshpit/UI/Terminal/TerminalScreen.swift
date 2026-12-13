@@ -2017,12 +2017,111 @@ extension TerminalScreen {
         .onChange(of: activeIdentity) { _, _ in sessionSwapped() }
     }
 
+    /// Background agent counts across other panes on this host and other connected hosts.
+    private var backgroundAgentCounts: (attention: Int, working: Int) {
+        var attention = 0
+        var working = 0
+        let currentPane = tmuxSnapshot?.activePaneId
+        let currentHerdr = active?.herdrControl != nil
+        for (paneId, hook) in multiplexerAgentHooks where paneId != currentPane {
+            switch hook.dot(herdr: currentHerdr) {
+            case .attention?: attention += 1
+            case .working?: working += 1
+            default: break
+            }
+        }
+        for (id, session) in hub.sessions where id != connection.id {
+            if let tmux = session.tmuxControl {
+                for hook in tmux.agentHooks.values {
+                    switch hook.dot(herdr: false) {
+                    case .attention?: attention += 1
+                    case .working?: working += 1
+                    default: break
+                    }
+                }
+            } else if let herdr = session.herdrControl {
+                for hook in herdr.agentHooks.values {
+                    switch hook.dot(herdr: true) {
+                    case .attention?: attention += 1
+                    case .working?: working += 1
+                    default: break
+                    }
+                }
+            }
+        }
+        return (attention, working)
+    }
+
+    /// Agents running on other connected hosts, formatted for Overview's `Agents` scope.
+    private func collectRemoteAgents() -> [TerminalNSHSwitcher.RemoteAgent] {
+        var result: [TerminalNSHSwitcher.RemoteAgent] = []
+        for (id, session) in hub.sessions where id != connection.id {
+            let hostName = connectionHolder.store.connections
+                .first(where: { $0.id == id })?
+                .displayName ?? id.uuidString
+            let snapshot: TmuxSnapshot
+            let hooks: [String: AgentHook]
+            let isHerdr: Bool
+            if let tmux = session.tmuxControl {
+                snapshot = tmux.snapshot
+                hooks = tmux.agentHooks
+                isHerdr = false
+            } else if let herdr = session.herdrControl {
+                snapshot = herdr.snapshot
+                hooks = herdr.agentHooks
+                isHerdr = true
+            } else {
+                continue
+            }
+            for (paneId, hook) in hooks {
+                let dot = hook.dot(herdr: isHerdr)
+                let hasNamedAgent = hook.agent.map { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? false
+                guard dot != nil || hasNamedAgent else { continue }
+                let state = switch dot {
+                case .attention?: "attention"
+                case .working?: "working"
+                case .done?: "done"
+                case nil: "idle"
+                }
+                let pane = snapshot.panes[paneId]
+                let window = pane.flatMap { snapshot.windows[$0.windowId] }
+                let sessionName = window.flatMap { snapshot.sessions[$0.sessionId]?.name } ?? ""
+                let agentName = (hook.agent?.isEmpty == false ? hook.agent : nil)
+                    ?? pane?.displayCommand
+                    ?? "agent"
+                let hookTitle = hook.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let winName = window?.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                let folderName = pane?.path.map { ($0 as NSString).lastPathComponent }
+                let title = (hookTitle?.isEmpty == false ? hookTitle : nil)
+                    ?? (winName?.isEmpty == false ? winName : nil)
+                    ?? (folderName?.isEmpty == false ? folderName : nil)
+                    ?? agentName
+                result.append(TerminalNSHSwitcher.RemoteAgent(
+                    connection: id.uuidString,
+                    host: hostName,
+                    pane: paneId,
+                    title: title,
+                    agent: agentName,
+                    state: state,
+                    since: hook.since?.timeIntervalSince1970,
+                    path: pane?.path,
+                    windowIndex: window?.index,
+                    session: sessionName))
+            }
+        }
+        return result.sorted {
+            if $0.connection != $1.connection { return $0.connection < $1.connection }
+            return $0.pane < $1.pane
+        }
+    }
+
     /// The session's panes a sideways swipe walks (`ui/src/terminal/
     /// switcher.rs`): the live controller's whole session, once the
     /// breadcrumb's plan is live. The page decides the order and the
     /// neighbours; the stage moves the terminal.
     private var nshSwitcher: TerminalNSHSwitcher {
         var switcher = TerminalNSHSwitcher(hintSeen: nshModel.hintSeen)
+        switcher.remoteAgents = collectRemoteAgents()
         guard livePlan != nil, let snapshot = tmuxSnapshot else { return switcher }
         switcher.tree = TerminalNSHSwitcher.tree(
             snapshot: snapshot, hooks: multiplexerAgentHooks,
@@ -2106,7 +2205,10 @@ extension TerminalScreen {
         chrome.compact = compactChrome
         // The page's ground follows the grid's (B496).
         chrome.ground = nshModel.ground.map { String(format: "#%06X", $0) }
+        let bgCounts = backgroundAgentCounts
         chrome.otherAttention = hasOtherHostAttention
+        chrome.otherAttentionCount = bgCounts.attention
+        chrome.otherWorking = bgCounts.working
         chrome.healthCard = true
         chrome.scrolledUp = nshModel.scrolledUp
         chrome.voiceNotice = voiceNotice
@@ -2378,6 +2480,11 @@ extension TerminalScreen {
         case .switchHost:
             Haptics.select()
             presentSheet { showHostSwitcher = true }
+        case .jumpAgent(let connectionId, let paneId):
+            if let uuid = UUID(uuidString: connectionId) {
+                Haptics.select()
+                router.request(connectionId: uuid, paneId: paneId)
+            }
         case .hostSetup:
             presentSheet { showHostSetup = true }
         case .scrollToBottom:

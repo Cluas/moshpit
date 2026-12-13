@@ -673,3 +673,65 @@ fn a_panes_snapshot_replaces_the_fragments_its_terminal_had() {
     );
     channel.close();
 }
+
+#[test]
+fn radar_badge_opens_agents_scope_and_jumps_to_remote_host() {
+    let (mut app, channel, heard, _) = open_screen("tmux", "%2");
+    let mut ch = chrome("tmux", "%2");
+    ch["otherAttention"] = json!(true);
+    ch["otherAttentionCount"] = json!(1);
+    ch["otherWorking"] = json!(2);
+    post(&mut app.0, &channel, &ch.to_string());
+
+    let remote_conn = "conn-beta";
+    let sw = json!({
+        "op": "switcher",
+        "tree": work("tmux", "%2"),
+        "hintSeen": true,
+        "remoteAgents": [
+            {
+                "connection": remote_conn,
+                "host": "build-box",
+                "pane": "%9",
+                "title": "api refactor",
+                "agent": "codex",
+                "state": "attention",
+                "path": "/home/dev/src/api",
+                "windowIndex": 3,
+                "session": "main"
+            }
+        ]
+    });
+    post(&mut app.0, &channel, &sw.to_string());
+
+    app.0.wait_for("id:terminal-radar-badge").unwrap();
+    app.0.press("id:terminal-radar-badge").unwrap();
+    app.0.wait_for("id:terminal-overview").unwrap();
+    app.0.wait_for("id:overview-agents-view").unwrap();
+    app.0
+        .wait_for(&format!("id:overview-remote-agent-{remote_conn}-%9"))
+        .unwrap();
+
+    // Tapping a remote agent closes the overview and emits jump-agent.
+    app.0
+        .press(&format!("id:overview-remote-agent-{remote_conn}-%9"))
+        .unwrap();
+    assert_eq!(
+        next_of(&heard, "jump-agent"),
+        json!({"ev": "jump-agent", "connection": remote_conn, "pane": "%9"})
+    );
+    channel.close();
+}
+
+#[test]
+fn scope_tabs_switch_between_window_agents_and_session() {
+    let (mut app, channel, _heard, _) = open_screen("tmux", "%2");
+    open_page(&mut app, &channel);
+    app.0.wait_for("id:terminal-overview-scope").unwrap();
+    app.0.press("id:terminal-overview-scope-session").unwrap();
+    app.0.wait_for("id:overview-session-view").unwrap();
+    // Session scope renders panes across multiple windows (%1 from @1 and %2 from @2).
+    app.0.wait_for("id:overview-pane-%1").unwrap();
+    app.0.wait_for("id:overview-pane-%2").unwrap();
+    channel.close();
+}

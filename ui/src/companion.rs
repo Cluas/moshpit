@@ -86,11 +86,16 @@ fn pet_name(info: &PetInfo) -> String {
 /// app chrome styling.
 pub(crate) fn entry_row(pet: PetSignal, tell: &Tell) -> AnyElement {
     let figure = view()
-        .w(px(28.0))
-        .h(px(28.0))
+        .w(px(44.0))
+        .h(px(32.0))
+        .rounded(px(8.0))
+        .border_curve(BorderCurve::Continuous)
+        .bg(move || token("surface-recessed"))
+        .border(px(0.5))
+        .border_color(move || token("border"))
         .items_center()
         .justify_center()
-        .child(companion(pet_figure(pet), 28.0));
+        .child(companion(pet_figure(pet), 26.0));
     let value = move || -> SharedString {
         if !is_shown(pet) {
             return t!("Off").into();

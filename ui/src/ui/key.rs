@@ -228,21 +228,19 @@ impl IntoElement for Key {
             ),
             Face::Content { content, label } => (*content, Some(label)),
         };
-        // A `Toggle` key is drawn as any symbol key; its pinned place, the
-        // hairline before it and the fade under it are the bar's (R12).
-        let _ = variant;
         if on_press.is_none() && on_press_down.is_none() && on_press_up.is_none() {
             // Display only: drawn the same; no press, no focus, no pressed
             // look, nothing for screen readers.
-            let mut cap = key_look(view(), armed, disabled)
+            let mut cap = key_look(view(), variant, armed, disabled)
                 .accessibility_elements_hidden(true)
+                .child(key_highlight())
                 .child(content);
             if let Some(id) = &test_id {
                 cap = cap.test_id(id);
             }
             return cap.into_element();
         }
-        let mut control = key_look(nsh_base::button(), armed.clone(), disabled.clone())
+        let mut control = key_look(nsh_base::button(), variant, armed.clone(), disabled.clone())
             .selected(move || armed())
             .disabled(move || disabled())
             .hit_slop(slop(KEY_HEIGHT, false))
@@ -274,17 +272,40 @@ impl IntoElement for Key {
         if let Some(id) = &test_id {
             control = control.test_id(id);
         }
-        control.child(content).into_element()
+        control.child(key_highlight()).child(content).into_element()
     }
 }
 
+/// Top 1pt specular highlight on a physical keycap (`NSH-GAPS #24`: added
+/// before foreground content).
+fn key_highlight() -> AnyElement {
+    view()
+        .absolute()
+        .top(px(0.0))
+        .left(px(0.0))
+        .right(px(0.0))
+        .h(px(1.0))
+        .bg(move || token("key-highlight"))
+        .pointer_events(PointerEvents::None)
+        .accessibility_elements_hidden(true)
+        .into_element()
+}
+
 /// A keycap's look, pressable or not: 36 pt tall, at least 44 wide, the
-/// key's fill (the accent's wash while armed), a crisp key edge and soft
-/// contact shadow, dimmed while disabled.
-fn key_look<E: Styled>(cap: E, armed: Rc<dyn Fn() -> bool>, disabled: Rc<dyn Fn() -> bool>) -> E {
+/// key's fill (the accent's wash while armed, recessed for non-armed toggles),
+/// a crisp key edge, top highlight, and soft contact shadow, dimmed while
+/// disabled.
+fn key_look<E: Styled>(
+    cap: E,
+    variant: KeyVariant,
+    armed: Rc<dyn Fn() -> bool>,
+    disabled: Rc<dyn Fn() -> bool>,
+) -> E {
     let border_armed = armed.clone();
     let shadow_disabled = disabled.clone();
-    cap.flex_row()
+    cap.relative()
+        .overflow_hidden()
+        .flex_row()
         .flex_shrink_0()
         .items_center()
         .justify_center()
@@ -301,7 +322,15 @@ fn key_look<E: Styled>(cap: E, armed: Rc<dyn Fn() -> bool>, disabled: Rc<dyn Fn(
                 "key-border"
             })
         })
-        .bg(move || token(if armed() { "primary-soft" } else { "key" }))
+        .bg(move || {
+            token(if armed() {
+                "primary-soft"
+            } else if variant == KeyVariant::Toggle {
+                "key-recessed"
+            } else {
+                "key"
+            })
+        })
         .style_with(move |s| {
             if shadow_disabled() {
                 s

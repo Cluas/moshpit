@@ -46,6 +46,7 @@ use crate::{
         button::{IconButtonSize, IconVariant, icon_button},
         control::{option, segmented, select, switch},
         empty::{EmptyVariant, empty},
+        feedback::touch_target,
         field::{field, number_input},
         icon::{IconSize, Tone, icon},
         page,
@@ -1062,7 +1063,7 @@ fn about(state: State, tell: &Tell) -> AnyElement {
         .test_id("settings-version");
     view()
         .w_full()
-        .gap(px(4.0))
+        .gap(px(8.0))
         .child(
             section()
                 .row(version)
@@ -1611,22 +1612,28 @@ fn appearance_title(choice: AppearanceChoice) -> String {
 /// The appearance's row: the segmented control of system, light, dark.
 fn appearance_choice(state: State, tell: &Tell) -> AnyElement {
     let pick = set(tell, Setting::Appearance);
-    labelled(
-        t!("Appearance"),
-        segmented(
-            AppearanceChoice::ALL.map(appearance_title),
-            move || {
-                let picked = state.read(|s| s.appearance);
-                AppearanceChoice::ALL.iter().position(|a| *a == picked)
-            },
-            move |index| pick(AppearanceChoice::ALL[index]),
+    view()
+        .w_full()
+        .min_h(px(touch_target()))
+        .px(px(PADDING_X))
+        .py(px(10.0))
+        .justify_center()
+        .child(
+            segmented(
+                AppearanceChoice::ALL.map(appearance_title),
+                move || {
+                    let picked = state.read(|s| s.appearance);
+                    AppearanceChoice::ALL.iter().position(|a| *a == picked)
+                },
+                move |index| pick(AppearanceChoice::ALL[index]),
+            )
+            .label(t!("Appearance"))
+            .test_id("settings-appearance"),
         )
-        .label(t!("Appearance"))
-        .test_id("settings-appearance"),
-    )
+        .into_element()
 }
 
-/// The accent row's dot and the app icon's thumbnail.
+/// The accent row's swatch and the app icon's thumbnail.
 const ACCENT_DOT: f32 = 24.0;
 const ICON_THUMB: f32 = 24.0;
 
@@ -1662,9 +1669,9 @@ fn appearance(
                 .test_id("settings-app-icon"),
         );
     }
-    // The appearance (R18): the system's, or light, or dark — in its own
-    // standalone card below Accent & App Icon.
+    // The appearance (R18): the system's, or light, or dark — under COLOR MODE.
     let appearance_card = section()
+        .header(t!("COLOR MODE"))
         .item(appearance_choice(state, tell), Inset::Content)
         .into_element();
     vec![
@@ -1679,21 +1686,22 @@ fn appearance(
     ]
 }
 
-/// The accent in a circle, edged.
+/// The accent in a continuous rounded square matching App Icon, edged.
 fn accent_dot(state: State) -> AnyElement {
     view()
         .w(px(ACCENT_DOT))
         .h(px(ACCENT_DOT))
         .flex_shrink_0()
-        .rounded_full()
+        .rounded(px(6.5))
+        .border_curve(BorderCurve::Continuous)
         .bg(move || {
             state
                 .read(|s| Some(s.accent.color))
                 .map(AdaptiveColor::from)
                 .unwrap_or_else(|| token("primary"))
         })
-        .border(px(1.0))
-        .border_color(move || token("border"))
+        .border(px(0.5))
+        .border_color(move || token("border-strong"))
         .into_element()
 }
 

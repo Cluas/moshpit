@@ -393,7 +393,11 @@ fn head(connection: ReadSignal<Connection>, ctx: Ctx) -> AnyElement {
         .child(target)
         .child(inline_waiting)
         .child(more(connection, &named, ctx.clone()));
-    let row = view().w_full().child(top_row).child(stacked_waiting);
+    let row = view()
+        .w_full()
+        .bg(move || token("surface-elevated"))
+        .child(top_row)
+        .child(stacked_waiting);
     let dead_initial = connection.with_untracked(|c| c.link == Link::Dead);
     let tray = vec![
         Action {

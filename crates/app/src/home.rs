@@ -384,6 +384,7 @@ fn tmux_control(tmux: &TmuxView, since: &BTreeMap<String, f64>) -> Control {
                 state: hook.state.as_deref().map(|raw| shown_state(raw, hook)),
                 agent: hook.agent.clone(),
                 since: hook.since.or_else(|| since.get(pane).copied()),
+                title: None,
             })
             .collect(),
         mismatch: None,
@@ -448,6 +449,7 @@ fn herdr_control(herdr: &HerdrView, since: &BTreeMap<String, f64>, locale: &str)
                 state: hook.state.map(|s| s.as_str().to_owned()),
                 agent: hook.agent.clone(),
                 since: since.get(pane).copied(),
+                title: None,
             })
             .collect(),
         mismatch,

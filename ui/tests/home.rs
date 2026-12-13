@@ -545,9 +545,9 @@ fn the_idle_group_opens_and_the_host_keeps_it() {
     channel.close();
 }
 
-/// §6.1 structure 2: nobody waits, a line of facts that is no button;
-/// nothing at all with no host up. No version, tagline or grid on a Home
-/// with hosts (§6.1, §10.1).
+/// §6.1 structure 2: when no host waits, interactive status filter pills
+/// and active agent radar replace the static summary line whenever agents
+/// exist; plain shells still show the passive connection summary line.
 #[test]
 fn the_summary_says_the_facts_and_takes_no_tap() {
     let (mut app, channel, natives) = phone(Params::default());
@@ -558,16 +558,14 @@ fn the_summary_says_the_facts_and_takes_no_tap() {
         }
     }
     show(&mut app, &channel, quiet_hosts);
-    find(&mut app, "id:home-summary");
+    find(&mut app, "id:home-agent-filter");
     assert!(!app.screen().matches("id:home-needs-you").unwrap());
-    assert!(
-        app.screen()
-            .matches("label:Nothing needs you · 4 working · 2 done · 10 idle")
-            .unwrap(),
-        "{:?}",
-        app.screen().texts()
-    );
-    assert_eq!(app.screen().press_target("id:home-summary"), Ok(None));
+    assert!(!app.screen().matches("id:home-agent-radar").unwrap());
+    assert!(app.screen().matches("id:home-filter-working").unwrap());
+    assert!(app.screen().matches("id:home-filter-done").unwrap());
+    assert!(app.screen().matches("id:home-filter-idle").unwrap());
+    app.press("id:home-filter-all").unwrap();
+    find(&mut app, "id:home-agent-radar");
     for gone in ["v1.0.9 (1)", "THE PIT NEVER CLOSES", "The pit never closes"] {
         assert!(!app.screen().shows(gone), "{gone} on a Home with hosts");
     }
@@ -577,7 +575,7 @@ fn the_summary_says_the_facts_and_takes_no_tap() {
         "no grid with hosts"
     );
 
-    // Only a plain shell up: how many are online.
+    // Only a plain shell up: how many are online, passive summary line.
     let plain = Connection {
         id: "c-plain".into(),
         name: "plain".into(),
@@ -589,6 +587,8 @@ fn the_summary_says_the_facts_and_takes_no_tap() {
     };
     show(&mut app, &channel, vec![plain]);
     find(&mut app, "id:card-open-terminal-plain");
+    find(&mut app, "id:home-summary");
+    assert_eq!(app.screen().press_target("id:home-summary"), Ok(None));
     assert!(app.screen().matches("label:1 connection online").unwrap());
     // Nothing up: nothing at the top, CONNECTIONS has nothing, SAVED first.
     let mut saved = hosts();
@@ -2229,5 +2229,95 @@ fn inline_host_care_consent_lists_detected_agents_and_tells_the_host() {
     post(&mut app, &channel, r#"{"op":"consent","consent":null}"#);
     app.wait_for_gone("id:card-consent-gpu-01", std::time::Duration::from_secs(2))
         .unwrap();
+    channel.close();
+}
+
+#[test]
+fn agent_filter_pills_filter_radar_and_disambiguate_duplicate_windows() {
+    use moshpit_ui::home::model::{PaneInfo, SessionInfo, WindowInfo};
+
+    let (mut app, channel, _) = phone(Params::default());
+    let heard = hear(&channel);
+    let ctrl = Control {
+        mux: Mux::Tmux,
+        attached: true,
+        sessions: vec![SessionInfo {
+            id: "$0".into(),
+            name: "work".into(),
+        }],
+        windows: vec![
+            WindowInfo {
+                id: "@1".into(),
+                session: "$0".into(),
+                index: 1,
+                name: "claude".into(),
+                pane_count: 1,
+            },
+            WindowInfo {
+                id: "@2".into(),
+                session: "$0".into(),
+                index: 2,
+                name: "claude".into(),
+                pane_count: 1,
+            },
+        ],
+        panes: vec![
+            PaneInfo {
+                id: "%1".into(),
+                window: "@1".into(),
+                index: 0,
+                command: "claude".into(),
+                path: Some("/home/dev/src/app".into()),
+            },
+            PaneInfo {
+                id: "%2".into(),
+                window: "@2".into(),
+                index: 0,
+                command: "claude".into(),
+                path: Some("/home/dev/src/app".into()),
+            },
+        ],
+        hooks: vec![
+            home_fixture::hook("%1", "working", Some("claude"), Some(NOW - 120.0)),
+            home_fixture::hook("%2", "done", Some("claude"), Some(NOW - 60.0)),
+        ],
+        ..Control::default()
+    };
+    show(
+        &mut app,
+        &channel,
+        vec![home_fixture::live(GPU, "gpu-01", ctrl)],
+    );
+
+    // Filter starts collapsed until a state pill is pressed.
+    assert!(!app.screen().matches("id:home-agent-radar").unwrap());
+    app.press("id:home-filter-all").unwrap();
+    find(&mut app, &format!("id:home-radar-pane-{GPU}-%1"));
+    find(&mut app, &format!("id:home-radar-pane-{GPU}-%2"));
+
+    // Filter to Done only: %1 (working) disappears while %2 (done) stays.
+    app.press("id:home-filter-done").unwrap();
+    app.wait_for_gone(
+        &format!("id:home-radar-pane-{GPU}-%1"),
+        std::time::Duration::from_secs(2),
+    )
+    .unwrap();
+    find(&mut app, &format!("id:home-radar-pane-{GPU}-%2"));
+
+    // Tapping a radar row opens that connection's pane directly.
+    app.press(&format!("id:home-radar-pane-{GPU}-%2")).unwrap();
+    assert_eq!(
+        next(&heard),
+        json!({"ev": "pane", "connection": GPU, "pane": "%2"})
+    );
+
+    // Filter to Working, verify %1 returns and duplicate window titles are disambiguated with #index.
+    app.press("id:home-filter-working").unwrap();
+    find(&mut app, &format!("id:home-radar-pane-{GPU}-%1"));
+    assert!(
+        app.screen().shows("#1 app") || app.screen().texts().iter().any(|t| t.starts_with("#1 ")),
+        "expected #1 disambiguation prefix in {:?}",
+        app.screen().texts()
+    );
     channel.close();
 }

@@ -425,10 +425,10 @@ struct AppAppearanceWindowTests {
         let dark = UITraitCollection(userInterfaceStyle: .dark)
         let side = { (color: UIColor, traits: UITraitCollection) in Self.bytes(color.resolvedColor(with: traits)) }
         // The segmented control's track and pill (Chrome.installAppearance).
-        #expect(side(InkUI.segTrack, light) == [0xEC, 0xEB, 0xE6, 255])
-        #expect(side(InkUI.segTrack, dark) == Self.bytes(UIColor(Color(hex: "090B10").opacity(0.70))))
+        #expect(side(InkUI.segTrack, light) == [0xEA, 0xE7, 0xE0, 255])
+        #expect(side(InkUI.segTrack, dark) == Self.bytes(UIColor(Color(hex: "080A0E").opacity(0.92))))
         #expect(side(InkUI.segActive, light) == [0xFF, 0xFF, 0xFF, 255])
-        #expect(side(InkUI.segActive, dark) == Self.bytes(UIColor(Color(hex: "2A303A").opacity(0.98))))
+        #expect(side(InkUI.segActive, dark) == Self.bytes(UIColor(Color(hex: "2D3342"))))
         // The words on them read in both.
         #expect(side(InkUI.primary, light) != side(InkUI.primary, dark))
         #expect(side(InkUI.secondary, light) != side(InkUI.secondary, dark))

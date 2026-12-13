@@ -131,7 +131,25 @@ pub fn project_name(window_name: &str, command: &str, path: Option<&str>) -> Opt
     }
 }
 
-/// `{"op": "switcher", …}`: what a sideways swipe walks (`switcher.rs`).
+/// An agent running on another connected host, shown in Overview's global
+/// `Agents` scope (`Switcher::remote_agents`).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase", default)]
+pub struct RemoteAgent {
+    pub connection: String,
+    pub host: String,
+    pub pane: String,
+    pub title: String,
+    pub agent: String,
+    pub state: String,
+    pub since: Option<f64>,
+    pub path: Option<String>,
+    pub window_index: Option<i64>,
+    pub session: String,
+}
+
+/// `{"op": "switcher", …}`: what a sideways swipe walks (`switcher.rs`),
+/// plus cross-host agent entries for the unified overview (`overview.rs`).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase", default)]
 pub struct Switcher {
@@ -141,6 +159,8 @@ pub struct Switcher {
     pub tree: Option<crate::home::model::Control>,
     /// The swipe's one-time hint was shown on this device already.
     pub hint_seen: bool,
+    /// Agents running on other connected hosts.
+    pub remote_agents: Vec<RemoteAgent>,
 }
 
 /// The breadcrumb's three names (UI-DESIGN §6.3): `session › project ›
@@ -397,6 +417,10 @@ pub struct Chrome {
     /// Another host has an agent waiting (`Needs you`): lights an amber
     /// badge on the back button.
     pub other_attention: bool,
+    /// Number of agents waiting for attention in other panes or other hosts.
+    pub other_attention_count: u32,
+    /// Number of agents currently working in other panes or other hosts.
+    pub other_working: u32,
     /// When set by the host, tapping the transport pill opens the unified
     /// connection health & actions card instead of jumping straight to the
     /// protocol switch sheet.

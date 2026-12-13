@@ -136,7 +136,11 @@ pub fn chrome(app: &App, page: &TerminalPage) -> Chrome {
     chrome.banner = if conn.return_path_dead {
         // What was typed waiting for mosh-server (B854) isn't followed on
         // Android yet: the banner says the outage alone.
-        Some(Banner::ReturnPath { typed: false, route: None, ports: String::new() })
+        Some(Banner::ReturnPath {
+            typed: false,
+            route: None,
+            ports: String::new(),
+        })
     } else if conn.roaming {
         Some(Banner::Roam {
             srtt: conn.srtt_ms,
@@ -187,7 +191,47 @@ pub fn chrome(app: &App, page: &TerminalPage) -> Chrome {
                     action: action.map(|a| a.english().to_owned()),
                 })
         });
+    let (bg_attention, bg_working) = background_agent_counts(app, page.connection);
+    chrome.other_attention_count = bg_attention;
+    chrome.other_working = bg_working;
     chrome
+}
+
+fn background_agent_counts(app: &App, current: Uuid) -> (u32, u32) {
+    let mut attention = 0_u32;
+    let mut working = 0_u32;
+    for (conn_id, conn) in &app.sessions.by_connection {
+        if let Some(tmux) = conn.tmux.as_ref() {
+            let active = (*conn_id == current)
+                .then(|| tmux.snapshot.active_pane_id.as_deref())
+                .flatten();
+            for (pane, hook) in &tmux.agent_hooks {
+                if active == Some(pane.as_str()) {
+                    continue;
+                }
+                match hook.state.as_deref() {
+                    Some("attention") => attention += 1,
+                    Some("working") => working += 1,
+                    _ => {}
+                }
+            }
+        } else if let Some(herdr) = conn.herdr.as_ref() {
+            let active = (*conn_id == current)
+                .then(|| herdr.snapshot.active_pane_id.as_deref())
+                .flatten();
+            for (pane, hook) in &herdr.agent_hooks {
+                if active == Some(pane.as_str()) {
+                    continue;
+                }
+                match hook.state.map(|s| s.as_str()) {
+                    Some("attention") => attention += 1,
+                    Some("working") => working += 1,
+                    _ => {}
+                }
+            }
+        }
+    }
+    (attention, working)
 }
 
 fn banner_key(banner: &Banner) -> String {
@@ -497,6 +541,22 @@ pub fn on_event(app: &mut App, core: &Core, surface: u64, ev: &str, event: &Valu
                 Some(ms) => format!("mosh: smoothed round trip {ms:.0} ms"),
                 None => "No mosh counters for this session".to_owned(),
             });
+        }
+        "jump-agent" => {
+            if let Some(target) = super::uuid(event, "connection") {
+                if let Some(pane) = super::text(event, "pane") {
+                    app.mux_action(
+                        target,
+                        TmuxAction::SelectPane(pane.clone()),
+                        HerdrAction::SelectPane(pane),
+                    );
+                }
+                if target != connection {
+                    app.close(surface);
+                    app.enter(core, target);
+                    return;
+                }
+            }
         }
         "notice-action" => {
             let conn = app.sessions.conn(connection);

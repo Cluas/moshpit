@@ -531,15 +531,29 @@ pub(crate) fn on(ctx: Ctx, at: Perch, child: AnyElement) -> AnyElement {
                 let pet = pet.clone();
                 view()
                     .absolute()
-                    .top(px(1.0))
+                    .top(px(0.0))
                     .right(move || {
-                        px(FROM_END - x_of(pet.spot(), width.get()) + (TARGET - 22.0) / 2.0)
+                        px(FROM_END - x_of(pet.spot(), width.get()) + (TARGET - 28.0) / 2.0)
                     })
-                    .w(px(22.0))
-                    .h(px(3.0))
-                    .rounded_full()
-                    .bg(move || token("pet-shadow"))
+                    .w(px(28.0))
+                    .h(px(6.0))
+                    .items_center()
                     .pointer_events(PointerEvents::None)
+                    .child(
+                        view()
+                            .w(px(28.0))
+                            .h(px(3.0))
+                            .rounded_full()
+                            .bg(move || token("pet-glow")),
+                    )
+                    .child(
+                        view()
+                            .mt(px(-2.0))
+                            .w(px(20.0))
+                            .h(px(3.0))
+                            .rounded_full()
+                            .bg(move || token("pet-shadow")),
+                    )
                     .into_element()
             },
         ))

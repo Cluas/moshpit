@@ -117,6 +117,7 @@ pub struct Row {
     mono_value: bool,
     whole_value: bool,
     value_tone: Tone,
+    value_token: Option<&'static str>,
     leading: Option<AnyElement>,
     reserve_leading: bool,
     accessory: Accessory,
@@ -156,6 +157,7 @@ pub fn row(title: impl Into<SharedString>) -> Row {
         mono_value: false,
         whole_value: false,
         value_tone: Tone::Muted,
+        value_token: None,
         leading: None,
         reserve_leading: false,
         accessory: Accessory::None,
@@ -264,6 +266,12 @@ impl Row {
     /// waiting").
     pub fn value_tone(mut self, tone: Tone) -> Self {
         self.value_tone = tone;
+        self
+    }
+
+    /// Explicit semantic color token for the value text (e.g. `"done-text"`).
+    pub fn value_token(mut self, color_token: &'static str) -> Self {
+        self.value_token = Some(color_token);
         self
     }
 
@@ -516,6 +524,7 @@ impl Row {
             mono_value,
             whole_value,
             value_tone,
+            value_token,
             leading,
             reserve_leading,
             accessory,
@@ -642,7 +651,7 @@ impl Row {
                     text(move || value()),
                     mono_value,
                 )
-                .text_color(move || token(value_tone.token()))
+                .text_color(move || token(value_token.unwrap_or_else(|| value_tone.token())))
                 .tabular_nums();
                 if under {
                     words = words.number_of_lines(lines_at_text_size).min_w(px(0.0));

@@ -10,7 +10,10 @@
 //! rows a collapsed session hides, who is waiting) is worked out here, from
 //! that data, the way `HomeView.swift`'s `ConnectionCard` works it out.
 
-use std::{cmp::Ordering, collections::HashMap};
+use std::{
+    cmp::Ordering,
+    collections::{HashMap, HashSet},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -365,6 +368,9 @@ pub struct Hook {
     /// when the app first saw it there (the island's clock).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<f64>,
+    /// Optional task/topic title from the agent's hook or prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1047,6 +1053,37 @@ pub struct AgentRow {
     pub state: AgentState,
     /// Since when it is in this state (Unix seconds); none for an idle one.
     pub since: Option<f64>,
+    /// Window index on the multiplexer for disambiguating same-named panes.
+    pub window_index: Option<i64>,
+    /// Session or workspace display name for compact location breadcrumbs.
+    pub session_name: String,
+    /// Optional task summary from `@moshpit_title` when more specific than `agent`.
+    pub task_title: Option<String>,
+}
+
+/// A cross-host agent entry in Home's global Agent Radar.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GlobalAgentRow {
+    pub row: AgentRow,
+    /// The connection's display name.
+    pub host: String,
+    /// Login user for abbreviating `~` in paths.
+    pub user: String,
+}
+
+/// Counts of agents across every online host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AgentCounts {
+    pub needs_you: usize,
+    pub working: usize,
+    pub done: usize,
+    pub idle: usize,
+}
+
+impl AgentCounts {
+    pub fn total(self) -> usize {
+        self.needs_you + self.working + self.done + self.idle
+    }
 }
 
 /// An agent waiting on a human, in Home's NEEDS YOU section: its host named
@@ -1279,7 +1316,7 @@ pub fn agent_rows(connection: &Connection, fallback: &str) -> Vec<AgentRow> {
     let Some(control) = &connection.control else {
         return Vec::new();
     };
-    control
+    let mut rows: Vec<AgentRow> = control
         .panes_in_tree_order()
         .into_iter()
         .filter_map(|pane| {
@@ -1287,6 +1324,16 @@ pub fn agent_rows(connection: &Connection, fallback: &str) -> Vec<AgentRow> {
             let state = AgentState::of(hook);
             let named = pane_title(control, pane, fallback);
             let agent = named.agent?;
+            let window = control.window(&pane.window);
+            let session_name = window
+                .and_then(|w| control.sessions.iter().find(|s| s.id == w.session))
+                .map(|s| control.session_display_name(s))
+                .unwrap_or_default();
+            let task_title = hook
+                .and_then(|h| h.title.as_deref())
+                .map(str::trim)
+                .filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case(&agent))
+                .map(str::to_owned);
             Some(AgentRow {
                 connection: connection.id.clone(),
                 pane: pane.id.clone(),
@@ -1297,9 +1344,106 @@ pub fn agent_rows(connection: &Connection, fallback: &str) -> Vec<AgentRow> {
                 since: (state != AgentState::Idle)
                     .then(|| hook.and_then(|h| h.since))
                     .flatten(),
+                window_index: window.map(|w| w.index),
+                session_name,
+                task_title,
             })
         })
-        .collect()
+        .collect();
+    disambiguate_titles(&mut rows);
+    rows
+}
+
+fn disambiguate_titles(rows: &mut [AgentRow]) {
+    let mut windows_by_title: HashMap<String, HashSet<i64>> = HashMap::new();
+    for row in rows.iter() {
+        if let Some(idx) = row.window_index {
+            windows_by_title
+                .entry(row.title.clone())
+                .or_default()
+                .insert(idx);
+        }
+    }
+    for row in rows.iter_mut() {
+        if windows_by_title
+            .get(&row.title)
+            .is_some_and(|w| w.len() > 1)
+            && let Some(idx) = row.window_index
+        {
+            row.title = format!("#{idx} {}", row.title);
+        }
+    }
+}
+
+/// Counts of every agent state across all connected hosts.
+pub fn agent_counts(connections: &[Connection], fallback: &str) -> AgentCounts {
+    let mut counts = AgentCounts::default();
+    for connection in connections.iter().filter(|c| lists_agents(c)) {
+        for row in agent_rows(connection, fallback) {
+            match row.state {
+                AgentState::NeedsYou => counts.needs_you += 1,
+                AgentState::Working => counts.working += 1,
+                AgentState::Done => counts.done += 1,
+                AgentState::Idle => counts.idle += 1,
+            }
+        }
+    }
+    counts
+}
+
+/// Every agent across all connected hosts sorted by urgency and recency:
+/// NeedsYou (oldest first) > Working > Done (newest first) > Idle.
+pub fn all_agents(connections: &[Connection], fallback: &str) -> Vec<GlobalAgentRow> {
+    let rank = |s: AgentState| match s {
+        AgentState::NeedsYou => 0,
+        AgentState::Working => 1,
+        AgentState::Done => 2,
+        AgentState::Idle => 3,
+    };
+    let mut items: Vec<(usize, usize, GlobalAgentRow)> = connections
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| lists_agents(c))
+        .flat_map(|(host_idx, connection)| {
+            agent_rows(connection, fallback)
+                .into_iter()
+                .enumerate()
+                .map(move |(pane_idx, row)| {
+                    (
+                        host_idx,
+                        pane_idx,
+                        GlobalAgentRow {
+                            row,
+                            host: connection.name.clone(),
+                            user: connection.user.clone(),
+                        },
+                    )
+                })
+        })
+        .collect();
+    items.sort_by(|a, b| {
+        let state_ord = rank(a.2.row.state).cmp(&rank(b.2.row.state));
+        if state_ord != Ordering::Equal {
+            return state_ord;
+        }
+        let time_ord = match a.2.row.state {
+            AgentState::NeedsYou => {
+                a.2.row
+                    .since
+                    .unwrap_or(f64::INFINITY)
+                    .total_cmp(&b.2.row.since.unwrap_or(f64::INFINITY))
+            }
+            AgentState::Working | AgentState::Done => {
+                b.2.row
+                    .since
+                    .unwrap_or(f64::NEG_INFINITY)
+                    .total_cmp(&a.2.row.since.unwrap_or(f64::NEG_INFINITY))
+            }
+            AgentState::Idle => Ordering::Equal,
+        };
+        time_ord.then(a.0.cmp(&b.0)).then(a.1.cmp(&b.1))
+    });
+    items.into_iter().map(|(_, _, item)| item).collect()
 }
 
 /// Whether Home lists `connection`'s agents: it is live with a multiplexer
@@ -1664,12 +1808,14 @@ mod tests {
                     state: Some("attention".into()),
                     agent: Some("claude".into()),
                     since: Some(1000.0),
+                    title: None,
                 },
                 Hook {
                     pane: "%9".into(),
                     state: Some("working".into()),
                     agent: None,
                     since: Some(2000.0),
+                    title: None,
                 },
             ],
             ..Control::default()
@@ -1772,18 +1918,21 @@ mod tests {
             state: Some("idle".into()),
             agent: Some("codex".into()),
             since: Some(5.0),
+            title: None,
         });
         control.hooks.push(Hook {
             pane: "%3".into(),
             state: Some("idle".into()),
             agent: None,
             since: None,
+            title: None,
         });
         control.hooks.push(Hook {
             pane: "%gone".into(),
             state: Some("attention".into()),
             agent: None,
             since: None,
+            title: None,
         });
         let entries = agent_entries(&control, "agent");
         let panes: Vec<&str> = entries.iter().map(|e| e.pane.as_str()).collect();
@@ -1807,6 +1956,7 @@ mod tests {
             state: Some("working".into()),
             agent: agent.map(Into::into),
             since: None,
+            title: None,
         };
         let mut control = control();
         control.hooks = vec![
@@ -1985,12 +2135,14 @@ mod tests {
                 state: Some("attention".into()),
                 agent: Some("claude".into()),
                 since: Some(200.0),
+                title: None,
             },
             Hook {
                 pane: "%1".into(),
                 state: Some("attention".into()),
                 agent: Some("codex".into()),
                 since: Some(100.0),
+                title: None,
             },
         ];
         let live = Connection {

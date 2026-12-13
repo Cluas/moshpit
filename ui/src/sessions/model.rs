@@ -412,12 +412,14 @@ mod tests {
             state: Some("working".into()),
             agent: Some("claude".into()),
             since: None,
+            title: None,
         });
         control.hooks.push(Hook {
             pane: "%7".into(),
             state: Some("attention".into()),
             agent: Some("codex".into()),
             since: None,
+            title: None,
         });
         let words = Words {
             window: "Window".into(),

@@ -74,10 +74,10 @@ enum InkUI {
                                  dark: UIColor(Color(hex: "F2EFE8")))
     static let secondary = UIColor(light: UIColor(Color(hex: "5E5C56")),
                                    dark: UIColor(Color(hex: "A7A398")))
-    static let segTrack = UIColor(light: UIColor(Color(hex: "ECEBE6")),
-                                  dark: UIColor(Color(hex: "1E222A")))
+    static let segTrack = UIColor(light: UIColor(Color(hex: "EAE7E0")),
+                                  dark: UIColor(Color(hex: "080A0E").opacity(0.92)))
     static let segActive = UIColor(light: UIColor(Color(hex: "FFFFFF")),
-                                   dark: UIColor(Color(hex: "3A3F4A")))
+                                   dark: UIColor(Color(hex: "2D3342")))
 }
 
 extension Color {
