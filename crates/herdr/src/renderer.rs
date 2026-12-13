@@ -186,6 +186,10 @@ pub struct Budgets {
     pub cover_repaint: u64,
     /// The veil's cap, for a pane that paints nothing (3 s).
     pub cover_cap: u64,
+    /// Maximum time the veil stays up while a pane actively streams
+    /// bytes (for example raw-stream replay on `herdr terminal attach`:
+    /// 15 s).
+    pub stream_cap: u64,
     /// How long the screen must stay quiet after the redraw's bytes before
     /// the first pane's veil lifts (100 ms: a full-screen program writes
     /// its frame in one burst).
@@ -210,6 +214,7 @@ impl Default for Budgets {
             cover_quiet: 150,
             cover_repaint: 400,
             cover_cap: 3_000,
+            stream_cap: 15_000,
             redraw_quiet: 100,
             redraw_cap: 800,
             boot_lines: 4,
@@ -305,19 +310,22 @@ struct Cover {
 
 impl Cover {
     fn lifts_at(&self, budgets: &Budgets) -> u64 {
-        let cap = self.since + budgets.cover_cap;
+        let silent_cap = self.since + budgets.cover_cap;
+        let stream_cap = self.since + budgets.stream_cap.max(budgets.cover_cap);
         if self.redraw {
             return match self.last {
-                Some(last) => cap.min(last + budgets.redraw_quiet),
+                Some(last) => stream_cap.min(last + budgets.redraw_quiet),
                 None => self.since + budgets.redraw_cap,
             };
         }
         match self.landed {
-            Some(landed) => {
-                let quiet = self.last.map_or(0, |last| last + budgets.cover_quiet);
-                cap.min((landed + budgets.cover_repaint).max(quiet))
-            }
-            None => cap,
+            Some(landed) => match self.last {
+                Some(last) => {
+                    stream_cap.min((landed + budgets.cover_repaint).max(last + budgets.cover_quiet))
+                }
+                None => silent_cap.min(landed + budgets.cover_repaint),
+            },
+            None => silent_cap,
         }
     }
 }
@@ -685,6 +693,7 @@ impl Renderer {
         self.down = None;
         self.target = None;
         self.applied = None;
+        self.redrawn = false;
         self.lane.clear();
         self.outputs.push_back(Output::ClearNotice);
         let line = format!(

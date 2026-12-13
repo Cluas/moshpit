@@ -722,21 +722,28 @@ enum CoreTerminalHost {
         /// When the veil that is up went up (B386: a veil still up long
         /// after its safety cap is a stuck one).
         private var veiledAt: CFTimeInterval = 0
+        /// Queued switch veil requested before ``attach(_:)`` wired a surface.
+        private var pendingSwitchVeil = false
+        private var pendingCoverSeconds: TimeInterval?
+        /// Deadline pushed out by ``extendCoverTimeout(by:)`` so
+        /// ``liftStaleVeil(olderThan:now:)`` respects actively extended covers.
+        private var coverExtendedUntil: CFTimeInterval = 0
 
         /// How long the pane-switch veil has been up; nil when none is
         /// (B445: the terminal stage's check).
         func veilAge(now: CFTimeInterval = CACurrentMediaTime()) -> TimeInterval? {
-            transitionCover == nil ? nil : now - veiledAt
+            guard transitionCover != nil else { return nil }
+            return now > coverExtendedUntil ? now - veiledAt : 0
         }
 
         /// What a pane-switch veil is called in the view tree: a veil left
         /// in a terminal no coordinator lifts any more can still be found.
         static let veilIdentifier = "terminal-switch-veil"
 
-        /// Whether a pane-switch cover is currently up.
+        /// Whether a pane-switch cover is currently up (or queued for mount).
         /// Internal (not private) purely so `@testable import` can assert on
         /// the resize/resync reveal-timing contract without UIKit-snooping.
-        var isCoverPresented: Bool { transitionCover != nil }
+        var isCoverPresented: Bool { transitionCover != nil || pendingSwitchVeil }
 
         // MARK: Keyboard-transition frame lock
 
@@ -983,17 +990,7 @@ enum CoreTerminalHost {
             }
         }
 
-        /// Cover the terminal with its background colour — used when switching
-        /// TO this pane, whose buffer may hold stale content until the resync
-        /// frame arrives. A deliberate clean veil reads as a transition; a beat
-        /// of garbled stale text reads as a bug.
-        func veilForSwitch() {
-            #if DEBUG
-            // The director's positive control: a switch with nothing covering
-            // it, so its repaint shows (`-MOSHPIT_DEBUG_NO_VEIL 1`).
-            if UserDefaults.standard.bool(forKey: "MOSHPIT_DEBUG_NO_VEIL") { return }
-            #endif
-            guard let tv = withSurface({ $0.view }) else { return }
+        private func mountTransitionCover(on tv: UIView) {
             if transitionCover == nil {
                 let veil = UIView()
                 veil.backgroundColor = tv.backgroundColor ?? .black
@@ -1005,7 +1002,37 @@ enum CoreTerminalHost {
                 transitionCover = veil
                 veiledAt = CACurrentMediaTime()
             }
-            scheduleCoverTimeout()
+        }
+
+        /// Cover the terminal with its background colour — used when switching
+        /// TO this pane, whose buffer may hold stale content until the resync
+        /// frame arrives. A deliberate clean veil reads as a transition; a beat
+        /// of garbled stale text reads as a bug.
+        func veilForSwitch() {
+            #if DEBUG
+            // The director's positive control: a switch with nothing covering
+            // it, so its repaint shows (`-MOSHPIT_DEBUG_NO_VEIL 1`).
+            if UserDefaults.standard.bool(forKey: "MOSHPIT_DEBUG_NO_VEIL") { return }
+            #endif
+            guard let tv = withSurface({ $0.view }) else {
+                if !pendingSwitchVeil {
+                    pendingSwitchVeil = true
+                    veiledAt = CACurrentMediaTime()
+                    coverExtendedUntil = veiledAt
+                    pendingCoverSeconds = 0.8
+                    scheduleCoverTimeout(after: 0.8)
+                }
+                return
+            }
+            let wasFresh = transitionCover == nil && !pendingSwitchVeil
+            let seconds = pendingCoverSeconds ?? 0.8
+            pendingSwitchVeil = false
+            pendingCoverSeconds = nil
+            mountTransitionCover(on: tv)
+            if wasFresh {
+                coverExtendedUntil = veiledAt
+            }
+            scheduleCoverTimeout(after: seconds)
         }
 
         /// The app came back (B386): a veil up longer than `age` is stuck
@@ -1016,7 +1043,7 @@ enum CoreTerminalHost {
         @discardableResult
         func liftStaleVeil(olderThan age: TimeInterval, now: CFTimeInterval = CACurrentMediaTime()) -> Bool {
             var lifted = false
-            if transitionCover != nil, now - veiledAt > age {
+            if transitionCover != nil, now - veiledAt > age, now > coverExtendedUntil {
                 NSHDiagnostics.error("terminal: a pane-switch veil was still up \(Int(now - veiledAt)) s after it went up; lifted")
                 reveal()
                 lifted = true
@@ -1032,8 +1059,9 @@ enum CoreTerminalHost {
         }
 
         /// Push the cover's auto-reveal deadline `seconds` further out, IF a
-        /// cover is currently up. No-op otherwise — this must never itself
-        /// start a veil that wasn't already requested by ``veilForSwitch()``.
+        /// cover is currently up (or queued for mount). No-op otherwise — this
+        /// must never itself start a veil that wasn't already requested by
+        /// ``veilForSwitch()``.
         ///
         /// The default 0.8s safety cap assumes a near-instant resync
         /// round-trip; the tmux resize/resync schedule (debounce + a settled
@@ -1044,7 +1072,9 @@ enum CoreTerminalHost {
         /// this as it schedules each resync pass so the cap tracks the
         /// ACTUAL schedule instead of a fixed guess.
         func extendCoverTimeout(by seconds: TimeInterval) {
-            guard transitionCover != nil else { return }
+            guard transitionCover != nil || pendingSwitchVeil else { return }
+            if pendingSwitchVeil { pendingCoverSeconds = seconds }
+            coverExtendedUntil = max(coverExtendedUntil, CACurrentMediaTime() + seconds)
             scheduleCoverTimeout(after: seconds)
         }
 
@@ -1062,6 +1092,9 @@ enum CoreTerminalHost {
         func reveal() {
             coverTimeout?.cancel()
             coverTimeout = nil
+            pendingSwitchVeil = false
+            pendingCoverSeconds = nil
+            coverExtendedUntil = 0
             // Told whether or not a cover was up: a reveal means "the frame
             // on this pane is the one to look at", and the tmux controller
             // reports the first of those per attach to the hub.
@@ -1089,6 +1122,14 @@ enum CoreTerminalHost {
                 surface.pathLinks = pathLinks
                 if isNew, prediction != nil { surface.attachPrediction(prediction) }
                 observeKeyboard(of: surface.view)
+                if pendingSwitchVeil {
+                    pendingSwitchVeil = false
+                    let seconds = pendingCoverSeconds ?? 0.8
+                    pendingCoverSeconds = nil
+                    mountTransitionCover(on: surface.view)
+                    coverExtendedUntil = max(coverExtendedUntil, veiledAt)
+                    scheduleCoverTimeout(after: seconds)
+                }
                 if !pendingFeed.isEmpty {
                     // One feed of everything, in order: the same bytes as
                     // the chunks one by one, one pass of the fix-ups after.

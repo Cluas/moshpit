@@ -395,7 +395,6 @@ impl Client {
                 return;
             }
         }
-        let had_target = self.attach.target.is_some();
         if self.attach.held.pane.as_deref() != Some(pane) {
             self.drop_all_held(true);
         }
@@ -409,18 +408,15 @@ impl Client {
         if user {
             self.hold_for(pane);
         }
-        if had_target {
-            // Cover the pane for the length of the swap: the release, the
-            // reattach and the repaint are round trips. What is under the
-            // cover is wiped with the new attach's first full frame, not now
-            // (B445): an attach refused, taken over or closed before it
-            // painted lifted the cover onto a wiped screen, blank until a
-            // resize made herdr paint again.
-            self.view(pane, ViewAction::Veil);
-            let grace = self.cover_grace();
-            self.view(pane, ViewAction::ExtendCover { seconds: grace });
-            self.attach.awaiting_full = Some(pane.to_owned());
-        }
+        // Cover the pane for the length of the attach or swap: what is under
+        // the cover is wiped with the new attach's first full frame, not now
+        // (B445), so an attach refused, taken over or closed before it painted
+        // lifts the cover onto what the pane showed, while a fresh or
+        // re-attached full frame clears stale history too.
+        self.view(pane, ViewAction::Veil);
+        let grace = self.cover_grace();
+        self.view(pane, ViewAction::ExtendCover { seconds: grace });
+        self.attach.awaiting_full = Some(pane.to_owned());
         self.timers.cancel(&Slot::Settle);
         if let Some(live) = self.attach.attached.take() {
             // Release the attach that is reading. Whoever reads the channel

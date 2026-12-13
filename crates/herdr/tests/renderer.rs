@@ -538,7 +538,11 @@ fn the_desktops_focus_moves_the_loop_only_at_first() {
     assert!(rig.renderer.typed(b"x", rig.now), "typing goes on");
     rig.show("t-3");
     rig.run_for(100);
-    assert_eq!(rig.host.landed, ["t-1", "t-3"], "the person's own move does");
+    assert_eq!(
+        rig.host.landed,
+        ["t-1", "t-3"],
+        "the person's own move does"
+    );
 }
 
 #[test]
@@ -1550,4 +1554,55 @@ fn a_terminal_the_other_device_left_comes_back_with_a_plain_retarget() {
         "their focus doesn't pull us after it"
     );
     assert!(rig.host.asked.iter().all(|(terminal, _)| terminal != "t-2"));
+}
+
+#[test]
+fn a_streaming_replay_under_the_veil_keeps_the_veil_up_past_the_silent_cap() {
+    let mut rig = on_first_pane();
+    settle_first_veil(&mut rig);
+    rig.host.delay = Box::new(|_| 100);
+    rig.show("t-2");
+    // Attach lands at +100.
+    rig.run_for(120);
+    // Raw-stream replay keeps painting for 4.5s (> 3s silent cover_cap).
+    for _ in 0..45 {
+        rig.paint();
+        rig.run_for(100);
+    }
+    assert!(
+        rig.renderer.veiled(),
+        "veil lifted mid-replay while bytes were still painting"
+    );
+    // Replay settles: veil lifts once quiet elapses.
+    rig.run_for(300);
+    assert!(
+        !rig.renderer.veiled(),
+        "veil stayed up after replay settled"
+    );
+    assert!(rig.revealed_at().is_some());
+}
+
+#[test]
+fn a_first_attach_streaming_replay_keeps_the_veil_up_until_replay_settles() {
+    let mut rig = Rig::new();
+    rig.host.delay = Box::new(|_| 60);
+    rig.show("t-1");
+    rig.run_for(100);
+    for _ in 0..40 {
+        rig.paint();
+        rig.run_for(80);
+    }
+    assert!(
+        rig.renderer.veiled(),
+        "first-pane veil lifted mid-replay while bytes were still painting"
+    );
+    // Replay settles -> Output::Redraw triggers the post-replay SIGWINCH draw.
+    rig.run_for(200);
+    assert!(rig.renderer.veiled(), "must stay veiled through redraw");
+    rig.paint();
+    rig.run_for(150);
+    assert!(
+        !rig.renderer.veiled(),
+        "first-pane veil stayed up after redraw settled"
+    );
 }

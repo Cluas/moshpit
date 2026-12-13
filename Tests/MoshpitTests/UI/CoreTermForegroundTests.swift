@@ -219,6 +219,30 @@ struct CoreTermForegroundTests {
         #expect(orphan.superview == nil)
     }
 
+    @Test("A switch veil delivered before the surface attaches covers pending replay bytes")
+    func veilBeforeSurfaceAttachesCoversPendingFeed() {
+        let view = makeView()
+        let coordinator = CoreTerminalHost.Coordinator()
+        coordinator.feed(mark: TerminalMark(code: TerminalMark.Code.veil, arg: 0))
+        coordinator.feed(mark: TerminalMark(code: TerminalMark.Code.extendCover, arg: 15_000))
+        coordinator.feed(Data("stale replay\r\n".utf8))
+        #expect(coordinator.isCoverPresented, "veil queued before surface attaches must stay armed")
+        coordinator.attach(view)
+        #expect(coordinator.isCoverPresented, "veil must be mounted over the attached surface while replay lands")
+        let insideExtendedGrace = coordinator.liftStaleVeil(
+            olderThan: 5,
+            now: CACurrentMediaTime() + 8
+        )
+        #expect(!insideExtendedGrace, "actively extended veil must not be stripped at 5s")
+        #expect(coordinator.isCoverPresented)
+        let wayPastGrace = coordinator.liftStaleVeil(
+            olderThan: 5,
+            now: CACurrentMediaTime() + 60
+        )
+        #expect(wayPastGrace, "safety net must still clear an abandoned veil")
+        #expect(!coordinator.isCoverPresented)
+    }
+
     // MARK: B445: a first open's frame, drawn whole
 
     @Test("B445: into a window, every row is encoded and drawn again, whatever was drawn before")

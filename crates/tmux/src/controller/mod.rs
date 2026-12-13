@@ -1328,9 +1328,8 @@ impl Controller {
         };
         self.pop_counter = self.pop_counter.wrapping_add(1);
         if let Some(fence) = &entry.fence {
-            let is_fence = !response.is_error
-                && response.lines.len() == 1
-                && response.lines[0] == *fence;
+            let is_fence =
+                !response.is_error && response.lines.len() == 1 && response.lines[0] == *fence;
             if !is_fence {
                 if !entry.answered {
                     entry.answered = true;
@@ -2159,12 +2158,19 @@ impl Controller {
         } else {
             on_screen
         };
+        let fresh_active = if fresh_attach {
+            self.snapshot.active_pane_id.clone()
+        } else {
+            None
+        };
+        if let Some(active) = fresh_active.as_deref() {
+            self.view(active, ViewAction::Veil);
+            self.view(active, ViewAction::ExtendCover { seconds: 2.0 });
+        }
         for pane in &fill {
             self.backfill(pane);
         }
-        if fresh_attach && let Some(active) = self.snapshot.active_pane_id.clone() {
-            self.view(&active, ViewAction::Veil);
-            self.view(&active, ViewAction::ExtendCover { seconds: 2.0 });
+        if let Some(active) = fresh_active {
             // Unclaimed, `window-size latest` leaves the window at whatever
             // an attached desktop made it: claim it for our grid here.
             if !self.size.pins_released
@@ -2296,9 +2302,16 @@ impl Controller {
     fn restore_clients_answered(&mut self, session: &str, response: &CommandResponse) {
         self.restore_check_in_flight = false;
         self.restore_checked = true;
-        let me = self.restore_self.take().or_else(|| self.size.our_client_name.clone());
+        let me = self
+            .restore_self
+            .take()
+            .or_else(|| self.size.our_client_name.clone());
         let renderer_pid = self.sidecar.renderer_pid;
-        let renderer_name = self.sidecar.renderer_client.as_ref().map(|r| r.name.clone());
+        let renderer_name = self
+            .sidecar
+            .renderer_client
+            .as_ref()
+            .map(|r| r.name.clone());
         let others = !response.is_error
             && response
                 .lines
