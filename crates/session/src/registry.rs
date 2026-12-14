@@ -96,6 +96,7 @@ impl Sessions {
             resume_in_place: self.inner.resume_in_place.load(Ordering::SeqCst),
             ..self.inner.timing.clone()
         };
+        let interactive = !spec.non_interactive;
         let actor = Actor::new(
             id,
             spec,
@@ -107,7 +108,7 @@ impl Sessions {
             self.inner.events.clone(),
             view.clone(),
         );
-        let _ = mailbox.send(Msg::Connect);
+        let _ = mailbox.send(Msg::Connect { interactive });
         self.inner.runtime.spawn(actor.run());
         self.lock().insert(id, Entry { mailbox, view });
         id
@@ -115,7 +116,7 @@ impl Sessions {
 
     /// The person's "try again" (after a failure or an end).
     pub fn reconnect(&self, id: SessionId) {
-        self.send(id, Msg::Connect);
+        self.send(id, Msg::Connect { interactive: true });
     }
 
     /// The session's connection was saved while it runs (B329): its next

@@ -82,7 +82,9 @@ const OWED_BOUND: Duration = Duration::from_secs(9);
 
 /// What a session's task is told.
 pub(crate) enum Msg {
-    Connect,
+    Connect {
+        interactive: bool,
+    },
     /// The person closed it: tear down, then the task ends.
     Disconnect(Option<oneshot::Sender<()>>),
     SwitchToSsh,
@@ -867,12 +869,16 @@ impl Actor {
         view: Arc<Mutex<SessionView>>,
     ) -> Self {
         let clock = Clock::new();
-        let life = Lifecycle::new(
+        let now = clock.now();
+        let mut life = Lifecycle::new(
             timing.clone(),
             spec.dialled_protocol(spec.protocol),
             foreground,
-            clock.now(),
+            now,
         );
+        if spec.non_interactive {
+            life.set_visible(false, now);
+        }
         let grid = spec.initial_grid;
         // A jump host connection of the session's own (F1).
         let mut services = services;
@@ -1123,7 +1129,12 @@ impl Actor {
     async fn handle(&mut self, message: Msg) {
         let now = self.now();
         match message {
-            Msg::Connect => self.life.connect(now),
+            Msg::Connect { interactive } => {
+                if interactive {
+                    self.spec.non_interactive = false;
+                }
+                self.life.connect(now);
+            }
             Msg::Disconnect(_) => unreachable!("handled by the loop"),
             Msg::SwitchToSsh => self.life.switch_to_ssh(now),
             Msg::Foreground => {
@@ -1557,6 +1568,10 @@ impl Actor {
     /// terminal screen does on disappear and on return. In the background
     /// the lifecycle's own background/foreground handle them.
     fn set_visible(&mut self, visible: bool) {
+        self.life.set_visible(visible, self.now());
+        if visible {
+            self.spec.non_interactive = false;
+        }
         if self.visible == visible {
             return;
         }
@@ -1793,7 +1808,7 @@ impl Actor {
                 }
                 Action::Background { generation } => match self.leg_of(generation) {
                     Some(Leg::Tmux { tmux, .. }) => {
-                        let _ = tmux.commands.send(TmuxCommand::Background);
+                        let _ = tmux.commands.send(TmuxCommand::AppBackground);
                     }
                     Some(Leg::Herdr { herdr, .. }) => {
                         let _ = herdr.commands.send(HerdrCommand::Background);
@@ -1802,7 +1817,7 @@ impl Actor {
                         if let Some(sidecar) =
                             self.control.as_ref().and_then(|c| c.sidecar.as_ref())
                         {
-                            let _ = sidecar.commands.send(TmuxCommand::Background);
+                            let _ = sidecar.commands.send(TmuxCommand::AppBackground);
                         }
                         if let Some(plane) = &self.herdr_mosh {
                             let _ = plane.leg.commands.send(HerdrMoshCommand::Background);
@@ -1813,19 +1828,29 @@ impl Actor {
                 Action::Foreground { generation } => {
                     let visible = self.visible;
                     match self.leg_of(generation) {
-                        // Pins only for the terminal on screen.
-                        Some(Leg::Tmux { tmux, .. }) if visible => {
-                            let _ = tmux.commands.send(TmuxCommand::Foreground);
+                        // Pins only for the terminal on screen; non-visible
+                        // controllers only clear background no-output suppression.
+                        Some(Leg::Tmux { tmux, .. }) => {
+                            let cmd = if visible {
+                                TmuxCommand::Foreground
+                            } else {
+                                TmuxCommand::AppForeground
+                            };
+                            let _ = tmux.commands.send(cmd);
                         }
                         Some(Leg::Herdr { herdr, .. }) => {
                             let _ = herdr.commands.send(HerdrCommand::Foreground);
                         }
                         Some(Leg::Mosh { .. }) => {
-                            if visible
-                                && let Some(sidecar) =
-                                    self.control.as_ref().and_then(|c| c.sidecar.as_ref())
+                            if let Some(sidecar) =
+                                self.control.as_ref().and_then(|c| c.sidecar.as_ref())
                             {
-                                let _ = sidecar.commands.send(TmuxCommand::Foreground);
+                                let cmd = if visible {
+                                    TmuxCommand::Foreground
+                                } else {
+                                    TmuxCommand::AppForeground
+                                };
+                                let _ = sidecar.commands.send(cmd);
                             }
                             if let Some(plane) = &self.herdr_mosh {
                                 let _ = plane.leg.commands.send(HerdrMoshCommand::Foreground);
@@ -1881,6 +1906,33 @@ impl Actor {
             .filter(|leg| leg.generation() == generation)
     }
 
+    fn attempt_prompts(
+        &self,
+        generation: u64,
+    ) -> (Arc<dyn HostKeyPrompt>, Option<Arc<dyn SignInQuestions>>) {
+        if self.spec.non_interactive {
+            (Arc::new(DenyAll), None)
+        } else {
+            let prompt = Arc::new(Prompt {
+                session: self.me.clone(),
+                generation,
+            });
+            let questions: Arc<dyn SignInQuestions> = prompt.clone();
+            let prompt: Arc<dyn HostKeyPrompt> = prompt;
+            (prompt, Some(questions))
+        }
+    }
+
+    async fn ping_ssh(ssh: &Ssh, timeout: Duration) -> Probe {
+        if ssh.ping(timeout).await {
+            Probe::Alive
+        } else if ssh.is_closed() {
+            Probe::Failed
+        } else {
+            Probe::TimedOut
+        }
+    }
+
     fn dial(&mut self, generation: u64, protocol: crate::spec::Protocol) {
         if let Some((_, task)) = self.attempt.take() {
             task.abort();
@@ -1891,12 +1943,7 @@ impl Actor {
             self.spec.proxy = proxy;
             self.spec.hop = hop;
         }
-        let prompt = Arc::new(Prompt {
-            session: self.me.clone(),
-            generation,
-        });
-        let questions: Arc<dyn SignInQuestions> = prompt.clone();
-        let prompt: Arc<dyn HostKeyPrompt> = prompt;
+        let (prompt, questions) = self.attempt_prompts(generation);
         // The credential read says while it may wait on the person (B395).
         let mut services = self.services.clone();
         services.credentials = Arc::new(ReadingCredentials {
@@ -1912,7 +1959,7 @@ impl Actor {
             services,
             grid: self.grid,
             prompt,
-            questions: Some(questions),
+            questions,
         };
         let me = self.me.clone();
         let task = tokio::spawn(async move {
@@ -1928,11 +1975,7 @@ impl Actor {
         };
         let me = self.me.clone();
         tokio::spawn(async move {
-            let result = match tokio::time::timeout(timeout, ssh.run("true")).await {
-                Ok(Ok(output)) if output.closed => Probe::Alive,
-                Ok(_) => Probe::Failed,
-                Err(_) => Probe::TimedOut,
-            };
+            let result = Self::ping_ssh(&ssh, timeout).await;
             let _ = me.send(Msg::Probe {
                 generation,
                 probe,
@@ -1981,24 +2024,17 @@ impl Actor {
         let me = self.me.clone();
         tokio::spawn(async move {
             let started = tokio::time::Instant::now();
-            let ask_ssh = |left: Duration| async move {
-                if ssh.ping(left).await {
-                    Probe::Alive
-                } else if ssh.is_closed() {
-                    Probe::Failed
-                } else {
-                    Probe::TimedOut
-                }
-            };
             let result = match tmux {
                 Some(answer) => match tokio::time::timeout(timeout, answer).await {
                     Ok(Ok(Some(true))) => Probe::Alive,
                     Ok(Ok(Some(false))) | Ok(Err(_)) => Probe::Failed,
                     // Nothing attached to ask (an attach that stalled).
-                    Ok(Ok(None)) => ask_ssh(timeout.saturating_sub(started.elapsed())).await,
+                    Ok(Ok(None)) => {
+                        Self::ping_ssh(&ssh, timeout.saturating_sub(started.elapsed())).await
+                    }
                     Err(_) => Probe::TimedOut,
                 },
-                None => ask_ssh(timeout).await,
+                None => Self::ping_ssh(&ssh, timeout).await,
             };
             let _ = me.send(Msg::Probe {
                 generation,
@@ -7481,5 +7517,61 @@ mod tests {
         assert_eq!(prefix_bytes("C-]"), [0x1d]);
         assert_eq!(prefix_bytes("M-a"), [0x02]);
         assert_eq!(prefix_bytes(""), [0x02]);
+    }
+
+    #[tokio::test]
+    async fn non_interactive_dial_denies_host_key_and_questions_without_prompting() {
+        struct NoKeys;
+        impl crate::services::Credentials for NoKeys {
+            fn auth<'a>(
+                &'a self,
+                _: &'a str,
+            ) -> crate::mosh_udp::BoxFuture<'a, Result<moshpit_ssh::Auth, crate::CredentialError>>
+            {
+                Box::pin(async { Err(crate::CredentialError::Cancelled) })
+            }
+        }
+        let services = Services::new(
+            Arc::new(NoKeys),
+            Arc::new(moshpit_ssh::KnownHosts::in_memory(BTreeMap::new())),
+        );
+        let mut spec = ConnectionSpec::ssh(
+            "0F2E2C4A-6E1B-4D8A-9C5B-2A7D3E9F1B12",
+            moshpit_ssh::Target::new("dev", "192.0.2.1", 22),
+        );
+        spec.non_interactive = true;
+        let (me, mailbox) = mpsc::unbounded_channel();
+        let (events, mut seen) = mpsc::unbounded_channel();
+        let mut actor = Actor::new(
+            9,
+            spec,
+            Timing::default(),
+            services,
+            true,
+            mailbox,
+            me,
+            events,
+            Arc::new(Mutex::new(SessionView::initial())),
+        );
+
+        let (prompt, questions) = actor.attempt_prompts(1);
+        assert!(questions.is_none());
+        let host_key = moshpit_ssh::HostKey::from_openssh(
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl",
+        )
+        .expect("valid openssh host key");
+        assert!(!prompt.trust_new_host("192.0.2.1", 22, &host_key).await);
+        assert!(
+            !prompt
+                .accept_changed_host("192.0.2.1", 22, &host_key, "SHA256:old")
+                .await
+        );
+        assert!(seen.try_recv().is_err(), "no HostKeyPrompt emitted");
+
+        // Promoting to interactive restores prompting.
+        actor.handle(Msg::Visible(true)).await;
+        assert!(!actor.spec.non_interactive);
+        let (_interactive_prompt, interactive_questions) = actor.attempt_prompts(2);
+        assert!(interactive_questions.is_some());
     }
 }

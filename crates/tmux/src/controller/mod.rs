@@ -58,7 +58,7 @@ use crate::model::{PaneInfo, Selection, SessionInfo, Snapshot, WindowInfo, id_cm
 
 pub use group::{
     GROUP_MARK, GROUP_OF_OPTION, GROUPS_FROM, VERSION_READ, groups_are_safe_on, is_group_name,
-    tmux_version,
+    supports_flow_control, tmux_version,
 };
 use group::{GroupState, PhoneGroup};
 pub use input::{InputFlags, PixelScroll, ScrollRoute, click_bytes, wheel_bytes, wheel_cell};
@@ -679,6 +679,10 @@ pub struct Controller {
     size: size::SizeState,
     sidecar: sidecar::SidecarState,
     group: GroupState,
+    flow_control_supported: bool,
+    app_backgrounded: bool,
+    no_output_active: bool,
+    paused_panes: BTreeSet<String>,
 }
 
 impl Controller {
@@ -754,6 +758,10 @@ impl Controller {
             size: size::SizeState::default(),
             sidecar: sidecar::SidecarState::default(),
             group: GroupState::default(),
+            flow_control_supported: false,
+            app_backgrounded: false,
+            no_output_active: false,
+            paused_panes: BTreeSet::new(),
         }
     }
 
@@ -1086,6 +1094,9 @@ impl Controller {
         // The next connection makes a group of its own (this one tmux
         // destroys with the client).
         self.group = GroupState::default();
+        self.flow_control_supported = false;
+        self.no_output_active = false;
+        self.paused_panes.clear();
         self.backfills_in_flight.clear();
         self.pane_mode_watchers.clear();
         self.forget_snapshots();
@@ -1233,14 +1244,21 @@ impl Controller {
             }
             Event::Pause { pane_id } => {
                 if is_valid_id(&pane_id) {
-                    // `on/off/continue/pause` is the vocabulary: the `:+`
-                    // this once sent earned an %error and the pane stayed
-                    // paused for good.
-                    self.send(format!("refresh-client -A {pane_id}:continue"));
+                    if self.size.pins_released {
+                        // Background / non-visible pane flooding output: hold it paused
+                        // until the session becomes visible again.
+                        self.paused_panes.insert(pane_id);
+                    } else {
+                        // `on/off/continue/pause` is the vocabulary: the `:+`
+                        // this once sent earned an %error and the pane stayed
+                        // paused for good.
+                        self.send(format!("refresh-client -A {pane_id}:continue"));
+                    }
                 }
             }
             Event::Continue { pane_id } => {
                 if is_valid_id(&pane_id) {
+                    self.paused_panes.remove(&pane_id);
                     // tmux dropped this pane's output while it was paused.
                     self.resync_pane(&pane_id, true);
                 }
@@ -1253,6 +1271,9 @@ impl Controller {
             Event::ClientDetached { payload } => self.client_detached(&payload),
             Event::Exit { reason } => {
                 self.snap().is_attached = false;
+                self.flow_control_supported = false;
+                self.no_output_active = false;
+                self.paused_panes.clear();
                 self.close_pending_commands();
                 self.notify(Notification::ControlExited { reason });
             }

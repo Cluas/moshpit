@@ -269,6 +269,13 @@ struct MoshpitApp: App {
                 for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
                 reloadStoresIfNeeded()
             }
+            // Start foreground return & store reloads during the SpringBoard zoom
+            // transition (~300–500 ms before SwiftUI updates scenePhase to .active).
+            .onReceive(NotificationCenter.default.publisher(
+                for: UIApplication.willEnterForegroundNotification)) { _ in
+                reloadStoresIfNeeded()
+                hub.setForeground(true)
+            }
             .onChange(of: scenePhase, initial: true) { _, phase in
                 // iOS kills TCP during suspension; run a foreground keepalive
                 // while active, and on return force a reconnect if we were away
@@ -294,8 +301,14 @@ struct MoshpitApp: App {
                     // deliver the ones whose sessions are live, leave the
                     // rest for the next drain (session start re-drains too).
                     Task { await ShareQueueDrainer.drain(hub: hub) }
+                    if !suppressAutoConnect {
+                        AutoConnectCoordinator.shared.onForeground(
+                            connections: store.connections, store: store, keys: sshKeys,
+                            hub: hub, settings: settings, themes: themes, monitor: monitor)
+                    }
                 case .background:
                     hub.setForeground(false)
+                    AutoConnectCoordinator.shared.onBackground()
                     // The widget's horizon starts now (B701).
                     monitor.leftForeground()
                 case .inactive:   break
@@ -303,6 +316,15 @@ struct MoshpitApp: App {
                 }
             }
         }
+    }
+
+    private var suppressAutoConnect: Bool {
+        #if DEBUG
+        if HomeSeed.store != nil || !HomeSeed.autoConnect.isEmpty || CaptureScreen.requested != nil {
+            return true
+        }
+        #endif
+        return false
     }
 }
 

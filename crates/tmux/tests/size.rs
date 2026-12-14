@@ -929,7 +929,9 @@ fn a_window_another_device_pinned_is_recorded_as_it_was_before_that_pin() {
 fn the_layout_found_is_shared_with_the_next_device() {
     let rig = pinned_split(&format!("3 0 %0 {SPLIT} latest"));
     assert!(
-        rig.has(&format!("set-option -w -t @0 @moshpit_layout '3|-|{SPLIT}'")),
+        rig.has(&format!(
+            "set-option -w -t @0 @moshpit_layout '3|-|{SPLIT}'"
+        )),
         "{:#?}",
         rig.commands
     );
@@ -1797,4 +1799,89 @@ fn the_hand_back_script_runs_as_it_reads() {
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
+}
+
+#[test]
+fn background_flow_control_holds_paused_panes_and_suppresses_output_until_visible() {
+    let mut rig = Rig::new(Config {
+        size_owner_label: "iPhone".into(),
+        foreign_quiet_repin_delay: 30.0,
+        ..Config::default()
+    });
+    rig.with(|c, _| {
+        c.set_initial_client_size(70, 35);
+        c.set_our_client_name(Some("moshpit-a".into()));
+    });
+    rig.respond(Box::new(|command, _| {
+        if command == moshpit_tmux::controller::VERSION_READ {
+            return ok(["v=3.4"]);
+        }
+        if command.starts_with("list-sessions") {
+            return ok(["$0 1 main"]);
+        }
+        if command.starts_with("list-windows") && !command.contains("zoom=") {
+            return ok(["$0 @0 0 200x50,0,0,0 1 1 main"]);
+        }
+        if command.starts_with("list-panes") {
+            return ok(["%0 @0 0 200 50 1 0 0 bash"]);
+        }
+        if command.starts_with("display-message") {
+            return ok(["0 0"]);
+        }
+        None
+    }));
+    rig.boot();
+    rig.push("%session-changed $0 main\n");
+    rig.settle();
+    assert!(rig.has("refresh-client -f pause-after=2"));
+
+    // While backgrounded to another host (`release_window_pins`), %pause holds until repin.
+    let before_pause = rig.commands.len();
+    rig.with(|c, now| c.release_window_pins(now));
+    rig.push("%pause %0\n");
+    assert!(
+        !rig.since(before_pause)
+            .iter()
+            .any(|c| c == "refresh-client -A %0:continue"),
+        "paused pane stays quiet while off-screen: {:?}",
+        rig.since(before_pause)
+    );
+
+    // App background emits no-output; app foreground clears no-output without pinning.
+    let before_bg = rig.commands.len();
+    rig.with(|c, now| c.app_background(now));
+    assert!(
+        rig.since(before_bg)
+            .iter()
+            .any(|c| c == "refresh-client -f no-output")
+    );
+    let before_fg = rig.commands.len();
+    rig.with(|c, now| c.app_foreground(now));
+    assert!(
+        rig.since(before_fg)
+            .iter()
+            .any(|c| c == "refresh-client -f !no-output")
+    );
+    assert!(
+        !rig.since(before_fg)
+            .iter()
+            .any(|c| c == "refresh-client -f !ignore-size"),
+        "app_foreground should not claim window sizing"
+    );
+
+    // Coming back visible clears any held paused panes and !no-output if still active.
+    rig.with(|c, now| c.app_background(now));
+    let before_repin = rig.commands.len();
+    rig.with(|c, now| c.repin_active_window(now));
+    let repin_cmds = rig.since(before_repin);
+    assert!(
+        repin_cmds
+            .iter()
+            .any(|c| c == "refresh-client -f !no-output")
+    );
+    assert!(
+        repin_cmds
+            .iter()
+            .any(|c| c == "refresh-client -A %0:continue")
+    );
 }

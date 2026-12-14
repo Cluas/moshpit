@@ -193,6 +193,10 @@ pub struct SessionSpec {
     /// `viaJump`; the connection's `jumpMoshRoute`); none reads as `ssh`.
     #[uniffi(default = None)]
     pub jump_mosh_route: Option<String>,
+    /// Non-interactive background auto-connect: denies unknown/changed host keys
+    /// and interactive sign-in questions without prompting the user.
+    #[uniffi(default = false)]
+    pub non_interactive: bool,
 }
 
 /// How a session reaches its host when not straight there (F1).
@@ -310,6 +314,7 @@ impl SessionSpec {
         }
         spec.initial_grid = (self.cols.max(1), self.rows.max(1));
         spec.connected_before = self.connected_before;
+        spec.non_interactive = self.non_interactive;
         spec.hop = match &self.hop {
             // Fail closed (F1): a connection the store knows to go through
             // another, reaching here without its way (a caller that left it
@@ -1906,28 +1911,31 @@ mod tests {
                 proxy_port: None,
             })
         };
-        let spec = |route: Option<&str>| SessionSpec {
-            connection_id: "C0FFEE00-0000-4000-8000-000000000001".into(),
-            user: "me".into(),
-            host: "node01.example.com".into(),
-            port: 22,
-            proxy_host: None,
-            proxy_port: None,
-            mosh: true,
-            multiplexer: SessionMultiplexer::None,
-            tmux_path: None,
-            mosh_server_path: None,
-            mosh_port_low: None,
-            mosh_port_high: None,
-            herdr_path: None,
-            locale: String::new(),
-            cols: 80,
-            rows: 24,
-            connected_before: false,
-            hop: through(),
-            jump_mosh_route: route.map(str::to_owned),
-        }
-        .core();
+        let spec = |route: Option<&str>| {
+            SessionSpec {
+                connection_id: "C0FFEE00-0000-4000-8000-000000000001".into(),
+                user: "me".into(),
+                host: "node01.example.com".into(),
+                port: 22,
+                proxy_host: None,
+                proxy_port: None,
+                mosh: true,
+                multiplexer: SessionMultiplexer::None,
+                tmux_path: None,
+                mosh_server_path: None,
+                mosh_port_low: None,
+                mosh_port_high: None,
+                herdr_path: None,
+                locale: String::new(),
+                cols: 80,
+                rows: 24,
+                connected_before: false,
+                hop: through(),
+                jump_mosh_route: route.map(str::to_owned),
+                non_interactive: false,
+            }
+            .core()
+        };
         for (route, want) in [
             (None, Protocol::Ssh),
             (Some("ssh"), Protocol::Ssh),
@@ -1992,6 +2000,7 @@ mod tests {
             connected_before: false,
             hop: Some(hop),
             jump_mosh_route: None,
+            non_interactive: false,
         }
         .core();
         let Hop::Through(via) = &spec.hop else {
@@ -2121,6 +2130,7 @@ mod tests {
             connected_before: false,
             hop: None,
             jump_mosh_route: None,
+            non_interactive: false,
         };
         let core = spec.core();
         assert_eq!(core.connection_id, spec.connection_id);
@@ -2163,6 +2173,7 @@ mod tests {
             connected_before: false,
             hop: None,
             jump_mosh_route: None,
+            non_interactive: false,
         };
         let core = spec.core();
         assert_eq!(core.target, Target::new("me", "2001:db8::1", 22));

@@ -450,7 +450,10 @@ impl Controller {
     pub(super) fn sweep_dead_pins(&mut self) {
         self.size.sweep_pending = true;
         self.size.sweep_clients = None;
-        self.send_command(format!("list-windows -a -F '{SWEEP_FORMAT}'"), Reply::SweepWindows);
+        self.send_command(
+            format!("list-windows -a -F '{SWEEP_FORMAT}'"),
+            Reply::SweepWindows,
+        );
     }
 
     pub(super) fn sweep_windows_answered(&mut self, response: &CommandResponse) {
@@ -986,7 +989,9 @@ impl Controller {
             && let Some((cols, rows)) = self.hand_back_size(&layouts)
         {
             steps.push(format!("{tmux} refresh-client -t '{name}' -f ignore-size"));
-            steps.push(format!("{tmux} refresh-client -t '{name}' -C {cols}x{rows}"));
+            steps.push(format!(
+                "{tmux} refresh-client -t '{name}' -C {cols}x{rows}"
+            ));
         }
         let mut restores = 0;
         for (index, (window, pristine)) in layouts.iter().enumerate() {
@@ -1619,6 +1624,35 @@ impl Controller {
         self.finish_input();
     }
 
+    /// The app left the foreground: hand our windows back and, on tmux 3.2+,
+    /// suppress `%output` floods until the app returns to the foreground.
+    pub fn app_background(&mut self, now: u64) {
+        self.release_window_pins(now);
+        self.begin_input(now);
+        self.app_backgrounded = true;
+        if self.snapshot.is_attached
+            && self.config.renders_output
+            && self.flow_control_supported
+            && !self.no_output_active
+        {
+            self.send("refresh-client -f no-output".to_owned());
+            self.no_output_active = true;
+        }
+        self.finish_input();
+    }
+
+    /// The app returned to the foreground while this controller stays off
+    /// screen: resume `%output` streams without taking window pins.
+    pub fn app_foreground(&mut self, now: u64) {
+        self.begin_input(now);
+        self.app_backgrounded = false;
+        if self.snapshot.is_attached && self.no_output_active {
+            self.send("refresh-client -f !no-output".to_owned());
+            self.no_output_active = false;
+        }
+        self.finish_input();
+    }
+
     /// Back in the foreground: rejoin the sizing math, re-assert our size,
     /// ask who holds the window (a device may have taken it meanwhile), pin,
     /// and repaint (`repinActiveWindow`).
@@ -1629,6 +1663,18 @@ impl Controller {
     }
 
     fn repin_active_window_now(&mut self) {
+        self.app_backgrounded = false;
+        if self.snapshot.is_attached && self.config.renders_output {
+            if self.no_output_active {
+                self.send("refresh-client -f !no-output".to_owned());
+                self.no_output_active = false;
+            }
+            let paused: Vec<String> = self.paused_panes.iter().cloned().collect();
+            self.paused_panes.clear();
+            for pane in paused {
+                self.send(format!("refresh-client -A {pane}:continue"));
+            }
+        }
         // What moved while away, numbers and order included (B586).
         self.relist_now();
         let Some(window) = self

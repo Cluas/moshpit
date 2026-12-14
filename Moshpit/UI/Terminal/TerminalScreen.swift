@@ -1406,8 +1406,10 @@ struct TerminalScreen: View {
         // this screen's copy from when it opened (B429); a debug seed's
         // connection is saved nowhere, and dials as given.
         guard !ConnectionDeletion.isUnderWay(connection.id) else { return }
+        AutoConnectCoordinator.shared.markActive(connection.id)
         connection = connectionHolder.store.saved(connection.id) ?? connection
         let session = hub.prepare(connection)
+        hub.promoteToInteractive(connection.id)
         active = session
         // Foreground/background transitions re-pin/release for the terminal
         // the user is actually looking at.

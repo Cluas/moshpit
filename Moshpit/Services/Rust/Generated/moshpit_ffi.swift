@@ -14554,6 +14554,11 @@ public struct SessionSpec: Equatable, Hashable {
      * `viaJump`; the connection's `jumpMoshRoute`); none reads as `ssh`.
      */
     public var jumpMoshRoute: String?
+    /**
+     * Non-interactive background auto-connect: denies unknown/changed host keys
+     * and interactive sign-in questions without prompting the user.
+     */
+    public var nonInteractive: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -14582,7 +14587,11 @@ public struct SessionSpec: Equatable, Hashable {
         /**
          * Where mosh's UDP goes through a jump host (`ssh`, `direct`,
          * `viaJump`; the connection's `jumpMoshRoute`); none reads as `ssh`.
-         */jumpMoshRoute: String? = nil) {
+         */jumpMoshRoute: String? = nil, 
+        /**
+         * Non-interactive background auto-connect: denies unknown/changed host keys
+         * and interactive sign-in questions without prompting the user.
+         */nonInteractive: Bool = false) {
         self.connectionId = connectionId
         self.user = user
         self.host = host
@@ -14602,6 +14611,7 @@ public struct SessionSpec: Equatable, Hashable {
         self.connectedBefore = connectedBefore
         self.hop = hop
         self.jumpMoshRoute = jumpMoshRoute
+        self.nonInteractive = nonInteractive
     }
 
     
@@ -14638,7 +14648,8 @@ public struct FfiConverterTypeSessionSpec: FfiConverterRustBuffer {
                 rows: FfiConverterUInt16.read(from: &buf), 
                 connectedBefore: FfiConverterBool.read(from: &buf), 
                 hop: FfiConverterOptionTypeSessionHop.read(from: &buf), 
-                jumpMoshRoute: FfiConverterOptionString.read(from: &buf)
+                jumpMoshRoute: FfiConverterOptionString.read(from: &buf), 
+                nonInteractive: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -14662,6 +14673,7 @@ public struct FfiConverterTypeSessionSpec: FfiConverterRustBuffer {
         FfiConverterBool.write(value.connectedBefore, into: &buf)
         FfiConverterOptionTypeSessionHop.write(value.hop, into: &buf)
         FfiConverterOptionString.write(value.jumpMoshRoute, into: &buf)
+        FfiConverterBool.write(value.nonInteractive, into: &buf)
     }
 }
 

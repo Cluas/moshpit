@@ -120,6 +120,21 @@ enum HomeNSHMenus {
                 : action(String(localized: "Connect"), "terminal") { perform(.connect(id)) },
             action(String(localized: "Edit…"), "pencil") { perform(.edit(id)) },
         ]
+        let currentPolicy = AutoConnectCoordinator.shared.policy(for: id)
+        let autoMenu = UIMenu(
+            title: String(localized: "Auto-Connect"),
+            image: UIImage(systemName: "bolt.horizontal"),
+            children: AutoConnectPolicy.allCases.map { policy in
+                let act = UIAction(
+                    title: policy.label,
+                    state: currentPolicy == policy ? .on : .off
+                ) { _ in
+                    AutoConnectCoordinator.shared.setPolicy(policy, for: id)
+                }
+                return act
+            }
+        )
+        items.append(autoMenu)
         if live {
             items.append(action(String(localized: "Disconnect"), "bolt.slash") { perform(.disconnect(id)) })
         }

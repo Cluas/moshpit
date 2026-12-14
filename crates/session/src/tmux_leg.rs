@@ -295,10 +295,16 @@ pub(crate) enum TmuxCommand {
         rows: u16,
     },
     Action(TmuxAction),
-    /// Hand the windows back (the app left the foreground).
+    /// Hand the windows back (the terminal left the screen).
     Background,
     /// Take them again.
     Foreground,
+    /// The app left the foreground: release window pins and suppress tmux
+    /// control-mode `%output` floods while suspended.
+    AppBackground,
+    /// The app returned to the foreground without showing this terminal on
+    /// screen: resume `%output` streams without taking window pins.
+    AppForeground,
     /// Answer once everything asked of tmux so far has been written to the
     /// connection (the pins handed back on the way to the background).
     Flush(oneshot::Sender<()>),
@@ -1031,6 +1037,12 @@ impl Task {
                 self.synced = None;
                 c.repin_active_window(now)
             }
+            TmuxCommand::AppBackground => {
+                self.pinned = false;
+                self.synced = None;
+                c.app_background(now)
+            }
+            TmuxCommand::AppForeground => c.app_foreground(now),
             TmuxCommand::MoshGrid { cols, rows } => {
                 self.mosh_grid = Some((cols, rows));
             }

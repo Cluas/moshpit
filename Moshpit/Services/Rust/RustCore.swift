@@ -44,6 +44,9 @@ final class RustCore {
     /// ``HomeNSHPage``): it changes after each batch of the sessions'
     /// events, once their listeners have taken them.
     let changes = RustCoreChanges()
+    /// Called after `sessions.networkChanged()` on the main actor so
+    /// background auto-connect schedulers can wake dormant hosts.
+    var onNetworkChanged: (@MainActor () -> Void)?
     private var listeners: [UInt64: WeakListener] = [:]
     private var flushes: [UInt64: () -> Void] = [:]
     private var pathWatch: NetworkPathWatch?
@@ -193,6 +196,7 @@ final class RustCore {
             guard !Task.isCancelled, let self else { return }
             Log.ssh.debug("rust core: network path changed")
             self.sessions.networkChanged()
+            self.onNetworkChanged?()
         }
     }
 }

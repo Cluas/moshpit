@@ -310,6 +310,19 @@ final class SessionHub {
         /// concurrent keepalive / death callback doesn't fight it by reconnecting.
         @ObservationIgnored var isStopping = false
 
+        /// True while this session was started by background auto-connect without
+        /// user interaction (suppresses host-key / passphrase prompts and error cards).
+        @ObservationIgnored var quietAuto = false
+
+        /// Promotes a quiet background auto-connect session to full interactive mode
+        /// when the user opens its terminal.
+        func promoteToInteractive() {
+            quietAuto = false
+        }
+
+        var lastFailureRetryable: Bool { rust?.lastFailureRetryable ?? false }
+        var lastFailureBiometryCancelled: Bool { rust?.lastFailureBiometryCancelled ?? false }
+
         /// Called on the main actor with (srttMs, roaming) from the mosh
         /// transport so the hub can mirror it into `SessionMetrics`.
         @ObservationIgnored var metricsSink: ((Double, Bool) -> Void)?
@@ -569,7 +582,8 @@ final class SessionHub {
         ///   `isAutoReconnectInFlight`.
         func start(theme: TerminalTheme, fontSize: Double, fontName: String = "system",
                    cursorShape: CursorShape = .block, cursorColorId: String = "teal",
-                   cursorBlink: Bool = true, automatic: Bool = false) async {
+                   cursorBlink: Bool = true, automatic: Bool = false, quietAuto: Bool = false) async {
+            self.quietAuto = quietAuto
             if await startOnRustCore(theme: theme, fontSize: fontSize, fontName: fontName,
                                      cursorShape: cursorShape, cursorColorId: cursorColorId,
                                      cursorBlink: cursorBlink, automatic: automatic) { return }
@@ -751,15 +765,18 @@ final class SessionHub {
     /// that is already past `.idle` is left untouched by ActiveSession.start).
     func start(_ active: ActiveSession, theme: TerminalTheme, fontSize: Double, fontName: String = "system",
                cursorShape: CursorShape = .block, cursorColorId: String = "teal",
-               cursorBlink: Bool = true) async {
+               cursorBlink: Bool = true, quietAuto: Bool = false) async {
         await active.start(theme: theme, fontSize: fontSize, fontName: fontName,
-                            cursorShape: cursorShape, cursorColorId: cursorColorId, cursorBlink: cursorBlink)
+                           cursorShape: cursorShape, cursorColorId: cursorColorId,
+                           cursorBlink: cursorBlink, quietAuto: quietAuto)
 
         var m = metrics.metrics[active.connection.id] ?? SessionMetrics()
         if case .connected = active.viewModel.status {
             m.state = .live
             m.connectedAt = Date()
-            signedIn(active.connection)
+            if !quietAuto {
+                signedIn(active.connection)
+            }
         } else {
             m.state = .offline
         }
@@ -790,6 +807,29 @@ final class SessionHub {
         guard let rust = sessions[id]?.rust, !rust.hasClosed else { return false }
         rust.releaseAfterReconnect(release)
         return true
+    }
+
+    /// Promotes any active or connecting session for `connectionId` to interactive mode.
+    func promoteToInteractive(_ connectionId: UUID) {
+        guard let active = sessions[connectionId] else { return }
+        let wasQuiet = active.quietAuto
+        active.promoteToInteractive()
+        if wasQuiet, case .connected = active.viewModel.status {
+            signedIn(active.connection)
+        }
+    }
+
+    /// Removes a quiet auto-connect failure silently so Home stays clean until the
+    /// next network change, foreground return, or manual tap.
+    func retireQuietFailure(_ connectionId: UUID) async {
+        guard let active = sessions[connectionId],
+              visibleSession !== active else { return }
+        switch active.viewModel.status {
+        case .failed, .disconnected, .ended:
+            await disconnect(connectionId)
+        default:
+            break
+        }
     }
 
     func disconnect(_ connectionId: UUID) async {

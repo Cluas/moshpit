@@ -87,6 +87,9 @@ final class RustSessionDriver: RustSessionListener {
     private var deliveries: [UInt64: CheckedContinuation<Bool, Never>] = [:]
     private var closed = false
     private var firstFrameFallback: Task<Void, Never>?
+    /// Latest failure flags preserved across a dial attempt for quiet auto-connect.
+    private(set) var lastFailureRetryable = false
+    private(set) var lastFailureBiometryCancelled = false
 
     /// The session's connection, lent to what runs beside its terminal
     /// (W14b): the preview, uploads, the path probe, host maintenance.
@@ -149,6 +152,8 @@ final class RustSessionDriver: RustSessionListener {
     func start(appearance: RustTmuxController.Appearance, automatic: Bool) async {
         self.appearance = appearance
         tmux?.configure(appearance)
+        lastFailureRetryable = false
+        lastFailureBiometryCancelled = false
         if let id {
             switch state {
             case .failed, .ended:
@@ -176,7 +181,8 @@ final class RustSessionDriver: RustSessionListener {
         if isMosh { attachPrediction() }
         let grid = session.coordinator.lastReportedSize
             ?? SessionHub.ActiveSession.estimateGrid(fontSize: appearance.fontSize)
-        let id = core.sessions.connect(spec: Self.spec(for: connection, grid: grid))
+        let id = core.sessions.connect(spec: Self.spec(for: connection, grid: grid,
+                                                       nonInteractive: session.quietAuto))
         self.id = id
         core.listen(id, self)
         if RustCore.visibleSession === session { core.setVisible(id) }
@@ -221,7 +227,8 @@ final class RustSessionDriver: RustSessionListener {
     }
 
     static func spec(for connection: ServerConnection, grid: (cols: Int, rows: Int),
-                     udp: (low: Int, high: Int) = AppSettings.shared.udpRange) -> SessionSpec {
+                     udp: (low: Int, high: Int) = AppSettings.shared.udpRange,
+                     nonInteractive: Bool = false) -> SessionSpec {
         let proxy = connection.useSOCKSProxy == true ? connection.socksProxyHost : nil
         return SessionSpec(
             connectionId: connection.id.uuidString,
@@ -249,7 +256,8 @@ final class RustSessionDriver: RustSessionListener {
             // B783: a new host's card says it was connected to before.
             connectedBefore: connection.lastConnectedAt != nil,
             hop: hop(for: connection),
-            jumpMoshRoute: connection.jumpMoshRoute)
+            jumpMoshRoute: connection.jumpMoshRoute,
+            nonInteractive: nonInteractive)
     }
 
     /// Closes the session for good, holding the process awake while the
@@ -458,6 +466,8 @@ final class RustSessionDriver: RustSessionListener {
             session.coordinator.dropPredictions()
             viewModel.adoptRustStatus(.reconnecting, automatic: true)
         case .connected:
+            lastFailureRetryable = false
+            lastFailureBiometryCancelled = false
             if adoptedPending, previous != .connected {
                 // Connected again as the connection was saved: what it
                 // started with is no longer read.
@@ -488,6 +498,12 @@ final class RustSessionDriver: RustSessionListener {
             settle()
         case .failed(let kind, let cause, let log, let retryable, let leg):
             endFirstFrameWait()
+            lastFailureRetryable = retryable
+            if case .credentials(let why) = cause {
+                lastFailureBiometryCancelled = why == .cancelled
+            } else {
+                lastFailureBiometryCancelled = false
+            }
             Log.ssh.notice("rust session: failed (\(String(describing: kind), privacy: .public)): \(log, privacy: .public)")
             if kind == .hostKey && refusedHostKey {
                 // The person's own no to the server's key (B151): the
@@ -503,8 +519,8 @@ final class RustSessionDriver: RustSessionListener {
             // nothing will try again on its own (rejected credentials, a
             // refused key: the core leaves them failed), whoever started the
             // attempt: an automatic redial that ends there is news, not a
-            // "Line dropped" with no reason forever (B163, B335). A failure
-            // the core retries stays quiet behind the redial.
+            // "Line dropped" with no reason forever (B163, B335). Quiet
+            // background auto-connect stays silent and is retired if off screen.
             let asked = previous == .connecting
             // On the jump host's leg, the connection a sign-in failure
             // names is the jump host's (F1).
@@ -513,7 +529,7 @@ final class RustSessionDriver: RustSessionListener {
             }
             let message = RustCopy.failure(kind: kind, cause: cause, connection: named, leg: leg)
             viewModel.adoptRustStatus(.failed(message), automatic: false,
-                                      error: asked || !retryable ? message : nil)
+                                      error: session.quietAuto ? nil : (asked || !retryable ? message : nil))
             settle()
         }
     }
@@ -1152,7 +1168,8 @@ final class RustSessionDriver: RustSessionListener {
     /// - A late answer from a card already answered touches the next one
     ///   not at all.
     private func askPassphrase(wrong: Bool) async -> String? {
-        await withCheckedContinuation { continuation in
+        if session.quietAuto { return nil }
+        return await withCheckedContinuation { continuation in
             passphraseWaiters.append(continuation)
             guard viewModel.keyPassphrasePrompt == nil else { return }
             passphraseCard += 1

@@ -96,6 +96,7 @@
 > display-message -p -t %6 '#{cursor_x} #{cursor_y} #{mouse_any_flag} #{alternate_on}'
 > list-clients -F '#{client_name}'
 > show-options -wqv -t @1 @moshpit_size_owner
+> refresh-client -f pause-after=2
 > set-option -s -a -F @moshpit_cc ' #{client_name}'
 > new-session -t '$0' -s '0~mp-iPhone-0-1hc' -P -F '#{session_id}'
 > set-option -t '=0~mp-iPhone-0-1hc:' @moshpit_group_of '$0'

@@ -45,6 +45,7 @@
 . view %0 reveal
 . note first-frame
 . pane %0 \x1b[2;3H
+> refresh-client -f pause-after=2
 > set-option -s -a -F @moshpit_cc ' #{client_name}'
 > new-session -t '$0' -s 'main~mp-iPhone-0-1hc' -P -F '#{session_id}'
 > set-option -t '=main~mp-iPhone-0-1hc:' @moshpit_group_of '$0'

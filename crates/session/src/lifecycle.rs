@@ -191,6 +191,7 @@ pub struct Lifecycle {
     /// automatic: the state reads `Reconnecting`, failures are not news.
     automatic: bool,
     foreground: bool,
+    visible: bool,
     backgrounded_at: Option<u64>,
     /// How long the app was away, at the last return.
     away: u64,
@@ -232,6 +233,7 @@ impl Lifecycle {
             phase: Phase::Idle,
             automatic: false,
             foreground,
+            visible: true,
             backgrounded_at: (!foreground).then_some(now),
             away: 0,
             left_live: false,
@@ -308,6 +310,39 @@ impl Lifecycle {
     /// process for hours across returns).
     pub fn set_resume_in_place(&mut self, on: bool) {
         self.timing.resume_in_place = on;
+    }
+
+    fn active_keepalive_interval(&self) -> Duration {
+        if self.visible {
+            self.timing.keepalive_interval
+        } else {
+            self.timing.background_keepalive_interval
+        }
+    }
+
+    fn active_inbound_proof(&self) -> Duration {
+        if self.visible {
+            self.timing.inbound_proof
+        } else {
+            self.timing.background_inbound_proof
+        }
+    }
+
+    /// Whether this session's terminal is on screen (`visible`): non-visible
+    /// foreground control planes relax their keepalive cadence; switching back
+    /// to visible tightens any pending keepalive deadline.
+    pub fn set_visible(&mut self, visible: bool, now: u64) {
+        if self.visible == visible {
+            return;
+        }
+        self.visible = visible;
+        if visible && self.foreground {
+            let tighter = now + ms(self.timing.keepalive_interval);
+            self.keepalive_at = Some(match self.keepalive_at {
+                Some(existing) => existing.min(tighter),
+                None => tighter,
+            });
+        }
     }
 
     /// The next action, oldest first.
@@ -501,7 +536,7 @@ impl Lifecycle {
         }
         if self
             .last_inbound
-            .is_some_and(|at| now.saturating_sub(at) < ms(self.timing.inbound_proof))
+            .is_some_and(|at| now.saturating_sub(at) < ms(self.active_inbound_proof()))
         {
             return;
         }
@@ -549,7 +584,7 @@ impl Lifecycle {
         let left_live = std::mem::take(&mut self.left_live);
         let path_changed = std::mem::take(&mut self.path_changed_away);
         if self.keepalive_at.is_none() {
-            self.keepalive_at = Some(now + ms(self.timing.keepalive_interval));
+            self.keepalive_at = Some(now + ms(self.active_keepalive_interval()));
         }
         if was_foreground && away == 0 {
             // Told twice: one return, one resume.
@@ -660,7 +695,7 @@ impl Lifecycle {
             self.path_kick(now);
         }
         if self.keepalive_at.is_some_and(|at| at <= now) {
-            self.keepalive_at = Some(now + ms(self.timing.keepalive_interval));
+            self.keepalive_at = Some(now + ms(self.active_keepalive_interval()));
             self.keepalive_tick(now);
         }
     }
@@ -865,7 +900,7 @@ impl Lifecycle {
         }
         if self
             .last_inbound
-            .is_some_and(|at| now.saturating_sub(at) < ms(self.timing.inbound_proof))
+            .is_some_and(|at| now.saturating_sub(at) < ms(self.active_inbound_proof()))
         {
             self.probe_timeouts = 0;
             return;
@@ -2027,7 +2062,10 @@ mod tests {
         answer(&mut life, generation, Probe::TimedOut, T0 + 10 * S + 500);
         let after = drain(&mut life);
         assert!(
-            after.contains(&Action::Teardown { generation, why: Teardown::Reconnect }),
+            after.contains(&Action::Teardown {
+                generation,
+                why: Teardown::Reconnect
+            }),
             "one silence after a change held the session: {after:?}"
         );
         assert_eq!(dials(&after), vec![(generation + 1, true)]);
@@ -2049,7 +2087,11 @@ mod tests {
         let asked = run_to(&mut life, T0 + 14 * S);
         assert_eq!(
             asked,
-            vec![Action::Probe { generation, probe: 2, timeout: Duration::from_secs(4) }]
+            vec![Action::Probe {
+                generation,
+                probe: 2,
+                timeout: Duration::from_secs(4)
+            }]
         );
     }
 
@@ -2074,7 +2116,13 @@ mod tests {
         life.foreground(T0 + 15 * S);
         let back = drain(&mut life);
         assert!(!back.contains(&Action::RoamMosh { generation }), "{back:?}");
-        assert!(back.contains(&Action::ResumeMosh { generation, force: false }), "{back:?}");
+        assert!(
+            back.contains(&Action::ResumeMosh {
+                generation,
+                force: false
+            }),
+            "{back:?}"
+        );
 
         // A change still settling when the app left counts too.
         life.network_changed(T0 + 20 * S);
@@ -2089,7 +2137,11 @@ mod tests {
         life.background(T0 + S);
         life.network_changed(T0 + 2 * S);
         life.foreground(T0 + 5 * S);
-        assert!(drain(&mut life).iter().any(|a| matches!(a, Action::Probe { generation: g, .. } if *g == generation)));
+        assert!(
+            drain(&mut life)
+                .iter()
+                .any(|a| matches!(a, Action::Probe { generation: g, .. } if *g == generation))
+        );
     }
 
     #[test]
@@ -2175,5 +2227,19 @@ mod tests {
         drain(&mut life);
         life.foreground(T0 + S);
         assert_eq!(life.next_deadline(), Some(T0 + 13 * S));
+    }
+
+    #[test]
+    fn non_visible_session_relaxes_keepalive_and_tightens_when_visible() {
+        let mut life = ssh_life();
+        let _generation = live(&mut life, Transport::Ssh, T0);
+        life.set_visible(false, T0 + S);
+        assert_eq!(life.next_deadline(), Some(T0 + 12 * S));
+        // After the initial 12 s tick fires, the next keepalive uses the 36 s background interval.
+        life.tick(T0 + 12 * S);
+        assert_eq!(life.next_deadline(), Some(T0 + 48 * S));
+        // Becoming visible again pulls the deadline back within 12 s.
+        life.set_visible(true, T0 + 20 * S);
+        assert_eq!(life.next_deadline(), Some(T0 + 32 * S));
     }
 }

@@ -281,6 +281,7 @@ struct HomeView: View {
     /// relay keeps being asked to mint. A pairing the phone can't forget
     /// stops the delete before anything is removed, and Home says so.
     private func delete(_ connection: ServerConnection) {
+        AutoConnectCoordinator.shared.markPaused(connection.id)
         Task {
             do {
                 try await ConnectionDeletion.delete(
@@ -493,6 +494,34 @@ struct HomeView: View {
         #if DEBUG
         .task { await connectSeeded() }
         #endif
+        .task {
+            guard !suppressAutoConnect else { return }
+            RustCore.shared.onNetworkChanged = {
+                guard !suppressAutoConnect else { return }
+                AutoConnectCoordinator.shared.onNetworkChanged(
+                    connections: store.connections, store: store, keys: keyStore,
+                    hub: hub, settings: settings, themes: themes, monitor: monitor)
+            }
+            scheduleWarmAutoConnect()
+        }
+        .onChange(of: store.connections) { _, _ in scheduleWarmAutoConnect() }
+        .onChange(of: AutoConnectCoordinator.shared.revision) { _, _ in scheduleWarmAutoConnect() }
+    }
+
+    private var suppressAutoConnect: Bool {
+        #if DEBUG
+        if HomeSeed.store != nil || !HomeSeed.autoConnect.isEmpty || CaptureScreen.requested != nil {
+            return true
+        }
+        #endif
+        return false
+    }
+
+    private func scheduleWarmAutoConnect() {
+        guard !suppressAutoConnect else { return }
+        AutoConnectCoordinator.shared.scheduleIfNeeded(
+            connections: store.connections, store: store, keys: keyStore,
+            hub: hub, settings: settings, themes: themes, monitor: monitor)
     }
 
     #if DEBUG
@@ -523,7 +552,11 @@ struct HomeView: View {
                 if needsSecret(connection) {
                     editingConnection = connection
                 } else {
-                    connect(connection)
+                    // One-tap entry: unpause, promote any in-flight quiet dial, and push
+                    // straight into TerminalScreen while handshaking.
+                    AutoConnectCoordinator.shared.markActive(connection.id)
+                    hub.promoteToInteractive(connection.id)
+                    open(connection.id)
                 }
             },
             enter: { id in
@@ -619,6 +652,7 @@ struct HomeView: View {
     private func disconnect(_ connection: ServerConnection) {
         guard !disconnectingIds.contains(connection.id) else { return }
         disconnectingIds.insert(connection.id)
+        AutoConnectCoordinator.shared.markPaused(connection.id)
         Haptics.tap()
         Task {
             // The agents there are still waiting: their cards stay up.
@@ -669,6 +703,7 @@ struct HomeView: View {
 
     /// Clears a dead/failed card back to SAVED on explicit user request.
     private func dismissDead(_ id: UUID) {
+        AutoConnectCoordinator.shared.markPaused(id)
         Haptics.tap()
         Task {
             monitor.untrack(connectionId: id, keepWaitingCards: true)
@@ -676,9 +711,15 @@ struct HomeView: View {
         }
     }
 
-    /// Pull-to-refresh on Home: refreshes every live multiplexer control plane.
+    /// Pull-to-refresh on Home: refreshes every live multiplexer control plane
+    /// and re-probes any dormant auto-connect hosts.
     private func refreshAllLive() {
         Haptics.tap()
+        if !suppressAutoConnect {
+            AutoConnectCoordinator.shared.refreshDormant(
+                connections: store.connections, store: store, keys: keyStore,
+                hub: hub, settings: settings, themes: themes, monitor: monitor)
+        }
         for connection in store.connections {
             guard let session = liveSession(connection.id) else { continue }
             if let tmux = session.tmuxControl, !tmux.isRefreshing {
