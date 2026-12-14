@@ -304,7 +304,8 @@ struct MoshpitApp: App {
                     if !suppressAutoConnect {
                         AutoConnectCoordinator.shared.onForeground(
                             connections: store.connections, store: store, keys: sshKeys,
-                            hub: hub, settings: settings, themes: themes, monitor: monitor)
+                            keychain: keychainHolder.service, hub: hub, settings: settings,
+                            themes: themes, monitor: monitor)
                     }
                 case .background:
                     hub.setForeground(false)

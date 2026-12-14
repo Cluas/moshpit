@@ -63,6 +63,8 @@ final class AutoConnectCoordinator {
     @ObservationIgnored private var networkGen = 0
     @ObservationIgnored private var backgroundedAt: Date?
     @ObservationIgnored private var biometryCancelledThisForeground = false
+    @ObservationIgnored private var accessCache: [String: KeychainService.SecretAccess] = [:]
+    @ObservationIgnored private var probeTask: Task<Void, Never>?
 
     private init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -133,6 +135,8 @@ final class AutoConnectCoordinator {
 
     func onBackground() {
         backgroundedAt = Date()
+        probeTask?.cancel()
+        probeTask = nil
         for task in retryTasks.values {
             task.cancel()
         }
@@ -140,49 +144,103 @@ final class AutoConnectCoordinator {
     }
 
     func onForeground(connections: [ServerConnection], store: ConnectionStore, keys: SSHKeyStore,
-                      hub: SessionHub, settings: AppSettings, themes: ThemeStore,
-                      monitor: AgentActivityMonitor) {
+                      keychain: KeychainService, hub: SessionHub, settings: AppSettings,
+                      themes: ThemeStore, monitor: AgentActivityMonitor) {
         biometryCancelledThisForeground = false
+        accessCache.removeAll()
+        probeTask?.cancel()
+        probeTask = nil
         if let left = backgroundedAt, Date().timeIntervalSince(left) > 60 {
             dormantAtNetworkGen.removeAll()
         }
         backgroundedAt = nil
-        scheduleIfNeeded(connections: connections, store: store, keys: keys, hub: hub,
-                         settings: settings, themes: themes, monitor: monitor)
+        scheduleIfNeeded(connections: connections, store: store, keys: keys, keychain: keychain,
+                         hub: hub, settings: settings, themes: themes, monitor: monitor)
     }
 
     func onNetworkChanged(connections: [ServerConnection], store: ConnectionStore, keys: SSHKeyStore,
-                          hub: SessionHub, settings: AppSettings, themes: ThemeStore,
-                          monitor: AgentActivityMonitor) {
+                          keychain: KeychainService, hub: SessionHub, settings: AppSettings,
+                          themes: ThemeStore, monitor: AgentActivityMonitor) {
         networkGen &+= 1
         dormantAtNetworkGen.removeAll()
         retryCounts.removeAll()
         cancelAllRetries()
-        scheduleIfNeeded(connections: connections, store: store, keys: keys, hub: hub,
-                         settings: settings, themes: themes, monitor: monitor)
+        scheduleIfNeeded(connections: connections, store: store, keys: keys, keychain: keychain,
+                         hub: hub, settings: settings, themes: themes, monitor: monitor)
     }
 
     func refreshDormant(connections: [ServerConnection], store: ConnectionStore, keys: SSHKeyStore,
-                        hub: SessionHub, settings: AppSettings, themes: ThemeStore,
-                        monitor: AgentActivityMonitor) {
+                        keychain: KeychainService, hub: SessionHub, settings: AppSettings,
+                        themes: ThemeStore, monitor: AgentActivityMonitor) {
         networkGen &+= 1
         dormantAtNetworkGen.removeAll()
         retryCounts.removeAll()
+        accessCache.removeAll()
+        probeTask?.cancel()
+        probeTask = nil
         cancelAllRetries()
-        scheduleIfNeeded(connections: connections, store: store, keys: keys, hub: hub,
-                         settings: settings, themes: themes, monitor: monitor)
+        scheduleIfNeeded(connections: connections, store: store, keys: keys, keychain: keychain,
+                         hub: hub, settings: settings, themes: themes, monitor: monitor)
     }
 
     // MARK: - Scheduling & Biometry Storm Guard
 
     func scheduleIfNeeded(connections: [ServerConnection], store: ConnectionStore, keys: SSHKeyStore,
-                          hub: SessionHub, settings: AppSettings, themes: ThemeStore,
-                          monitor: AgentActivityMonitor) {
+                          keychain: KeychainService, hub: SessionHub, settings: AppSettings,
+                          themes: ThemeStore, monitor: AgentActivityMonitor) {
+        guard enabled else { return }
+        guard UIApplication.shared.applicationState != .background else { return }
+        guard ProtectedDataFlag.app.isAvailable else { return }
+
+        let refsToProbe = uncachedRefs(in: connections)
+        if refsToProbe.isEmpty {
+            dispatchWarmSet(connections: connections, store: store, keys: keys, hub: hub,
+                            settings: settings, themes: themes, monitor: monitor)
+            return
+        }
+
+        probeTask?.cancel()
+        probeTask = Task { @MainActor [weak self] in
+            let probed = await keychain.secretAccess(forRefs: refsToProbe)
+            guard let self, !Task.isCancelled else { return }
+            for (ref, access) in probed {
+                self.accessCache[ref] = access
+            }
+            self.probeTask = nil
+            self.dispatchWarmSet(connections: store.connections, store: store, keys: keys, hub: hub,
+                                 settings: settings, themes: themes, monitor: monitor)
+        }
+    }
+
+    private func uncachedRefs(in connections: [ServerConnection]) -> [String] {
+        var seen = Set<String>()
+        var refs: [String] = []
+        let connById = Dictionary(uniqueKeysWithValues: connections.map { ($0.id, $0) })
+
+        func appendIfNeeded(_ conn: ServerConnection) {
+            if conn.sshKeyId == nil, let ref = conn.keychainRef, accessCache[ref] == nil {
+                if seen.insert(ref).inserted { refs.append(ref) }
+            }
+        }
+
+        for conn in connections where conn.jumpHostOnly != true {
+            appendIfNeeded(conn)
+            if let via = conn.viaConnectionId, let jump = connById[via] {
+                appendIfNeeded(jump)
+            }
+        }
+        return refs
+    }
+
+    private func dispatchWarmSet(connections: [ServerConnection], store: ConnectionStore,
+                                 keys: SSHKeyStore, hub: SessionHub, settings: AppSettings,
+                                 themes: ThemeStore, monitor: AgentActivityMonitor) {
         guard enabled else { return }
         guard UIApplication.shared.applicationState != .background else { return }
         guard ProtectedDataFlag.app.isAvailable else { return }
 
         let targets = selectWarmSet(connections: connections, store: store, keys: keys)
+        var started = 0
         for conn in targets {
             let id = conn.id
             if dormantAtNetworkGen[id] == networkGen { continue }
@@ -190,6 +248,7 @@ final class AutoConnectCoordinator {
             if retryTasks[id] != nil { continue }
             if isAlreadyAliveOrDialing(id: id, hub: hub) { continue }
 
+            started += 1
             inFlight.insert(id)
             let gen = networkGen
             Task { @MainActor [weak self] in
@@ -197,6 +256,9 @@ final class AutoConnectCoordinator {
                 await self.dialQuietly(connection: conn, networkGen: gen, store: store, keys: keys,
                                        hub: hub, settings: settings, themes: themes, monitor: monitor)
             }
+        }
+        if started > 0 {
+            Log.ssh.info("autoconnect: selected=\(targets.count, privacy: .public) started=\(started, privacy: .public)")
         }
     }
 
@@ -225,8 +287,9 @@ final class AutoConnectCoordinator {
                     guard let jumpKey = keyById[jumpKeyId], !jumpKey.missing else { return .skip }
                     if jumpKey.algorithm == .seP256 || jumpKey.requireBiometry { return .skip }
                 } else {
-                    // Per-connection jump secrets default to userPresence.
-                    return .skip
+                    guard let jRef = jump.keychainRef, accessCache[jRef] == .unlocked else {
+                        return .skip
+                    }
                 }
             }
             if conn.authMethod == .key {
@@ -241,13 +304,20 @@ final class AutoConnectCoordinator {
                     return .unlocked
                 }
             }
-            let ref = conn.keychainRef ?? conn.id.uuidString
-            return .biometry(groupKey: ref)
+            guard let ref = conn.keychainRef else { return .skip }
+            switch accessCache[ref] {
+            case .unlocked:
+                return .unlocked
+            case .biometryRequired:
+                return .biometry(groupKey: ref)
+            case .missing, nil:
+                return .skip
+            }
         }
 
         let ordered = connections.filter { conn in
             guard conn.jumpHostOnly != true else { return false }
-            guard conn.lastConnectedAt != nil else { return false }
+            guard conn.lastConnectedAt != nil || policy(for: conn.id) == .pinned else { return false }
             guard !pausedIds.contains(conn.id) else { return false }
             guard policy(for: conn.id) != .manual else { return false }
             guard !ConnectionDeletion.isUnderWay(conn.id) else { return false }
@@ -296,6 +366,7 @@ final class AutoConnectCoordinator {
             }
             if eligible.count >= Self.maxWarmHosts { break }
         }
+        Log.ssh.info("autoconnect: ordered=\(ordered.count, privacy: .public) selected=\(eligible.count, privacy: .public)")
         return eligible
     }
 

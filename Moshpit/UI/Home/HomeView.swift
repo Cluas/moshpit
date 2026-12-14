@@ -500,7 +500,8 @@ struct HomeView: View {
                 guard !suppressAutoConnect else { return }
                 AutoConnectCoordinator.shared.onNetworkChanged(
                     connections: store.connections, store: store, keys: keyStore,
-                    hub: hub, settings: settings, themes: themes, monitor: monitor)
+                    keychain: keychain, hub: hub, settings: settings,
+                    themes: themes, monitor: monitor)
             }
             scheduleWarmAutoConnect()
         }
@@ -521,7 +522,8 @@ struct HomeView: View {
         guard !suppressAutoConnect else { return }
         AutoConnectCoordinator.shared.scheduleIfNeeded(
             connections: store.connections, store: store, keys: keyStore,
-            hub: hub, settings: settings, themes: themes, monitor: monitor)
+            keychain: keychain, hub: hub, settings: settings,
+            themes: themes, monitor: monitor)
     }
 
     #if DEBUG
@@ -552,11 +554,16 @@ struct HomeView: View {
                 if needsSecret(connection) {
                     editingConnection = connection
                 } else {
-                    // One-tap entry: unpause, promote any in-flight quiet dial, and push
-                    // straight into TerminalScreen while handshaking.
                     AutoConnectCoordinator.shared.markActive(connection.id)
                     hub.promoteToInteractive(connection.id)
-                    open(connection.id)
+                    if connection.multiplexer == .none {
+                        // Plain single-shell host has no workspace list: enter terminal directly.
+                        open(connection.id)
+                    } else {
+                        // tmux / herdr host: connect in-place on Home so its workspaces and
+                        // agent list expand under the host header.
+                        connect(connection)
+                    }
                 }
             },
             enter: { id in
@@ -718,7 +725,8 @@ struct HomeView: View {
         if !suppressAutoConnect {
             AutoConnectCoordinator.shared.refreshDormant(
                 connections: store.connections, store: store, keys: keyStore,
-                hub: hub, settings: settings, themes: themes, monitor: monitor)
+                keychain: keychain, hub: hub, settings: settings,
+                themes: themes, monitor: monitor)
         }
         for connection in store.connections {
             guard let session = liveSession(connection.id) else { continue }

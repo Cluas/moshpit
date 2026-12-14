@@ -682,6 +682,35 @@ actor KeychainService {
         try backend.loadSilently(account: ref)
     }
 
+    enum SecretAccess: Sendable, Equatable {
+        case unlocked
+        case biometryRequired
+        case missing
+    }
+
+    /// Classifies whether `ref` can be read without biometric UI
+    /// (`LAContext.interactionNotAllowed = true`).
+    func secretAccess(forRef ref: String) -> SecretAccess {
+        do {
+            _ = try backend.loadSilently(account: ref)
+            return .unlocked
+        } catch KeychainError.interactionNotAllowed {
+            return .biometryRequired
+        } catch KeychainError.notFound {
+            return .missing
+        } catch {
+            return .biometryRequired
+        }
+    }
+
+    func secretAccess(forRefs refs: [String]) -> [String: SecretAccess] {
+        var result: [String: SecretAccess] = [:]
+        for ref in refs {
+            result[ref] = secretAccess(forRef: ref)
+        }
+        return result
+    }
+
     /// The trusted host keys given the class that moves with a backup, where
     /// they stand (B783): every item `storeItemMovesWithBackups` names —
     /// the map and the copies kept of it — retagged without a byte of it
