@@ -225,7 +225,7 @@ struct CoreTermForegroundTests {
         let coordinator = CoreTerminalHost.Coordinator()
         coordinator.feed(mark: TerminalMark(code: TerminalMark.Code.veil, arg: 0))
         coordinator.feed(mark: TerminalMark(code: TerminalMark.Code.extendCover, arg: 15_000))
-        coordinator.feed(Data("stale replay\r\n".utf8))
+        coordinator.feed(data: Data("stale replay\r\n".utf8))
         #expect(coordinator.isCoverPresented, "veil queued before surface attaches must stay armed")
         coordinator.attach(view)
         #expect(coordinator.isCoverPresented, "veil must be mounted over the attached surface while replay lands")
@@ -260,7 +260,7 @@ struct CoreTermForegroundTests {
         }
         coordinator.feed(mark: TerminalMark(code: TerminalMark.Code.veil, arg: 0))
         coordinator.feed(mark: TerminalMark(code: TerminalMark.Code.extendCover, arg: 15_000))
-        coordinator.feed(Data("stale replay payload\r\n".utf8))
+        coordinator.feed(data: Data("stale replay payload\r\n".utf8))
         coordinator.feed(mark: TerminalMark(code: TerminalMark.Code.reveal, arg: 0))
         let stillCoveredBeforeAttach = coordinator.isCoverPresented
         let revealFiredEarly = reachedMarks.contains(TerminalMark.Code.reveal)
