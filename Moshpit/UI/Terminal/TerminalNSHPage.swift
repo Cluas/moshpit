@@ -716,6 +716,7 @@ struct TerminalNSHDiagnostics: Equatable {
     var canSwitch = false
     var canSetup = false
     var canReconnect = false
+    var switchingTo: TransportPillKind? = nil
 
     var message: [String: Any] {
         var message: [String: Any] = ["op": "diagnostics", "shown": shown]
@@ -728,6 +729,7 @@ struct TerminalNSHDiagnostics: Equatable {
         message["canSwitch"] = canSwitch
         message["canSetup"] = canSetup
         message["canReconnect"] = canReconnect
+        if let switchingTo { message["switchingTo"] = TerminalNSHChrome.pill(switchingTo) }
         if let d = counters {
             message["counters"] = [
                 "datagrams": d.datagramsReceived,
@@ -806,6 +808,8 @@ struct TerminalNSHChrome: Equatable {
     var voiceNotice: String?
     /// Previous focus shown in the floating Ping-Pong return strip.
     var returnTarget: ReturnTarget?
+    /// Optimistic protocol target while switching transports (`"mosh"` / `"ssh"`).
+    var switchingTo: TransportPillKind? = nil
 
     struct ReturnTarget: Equatable {
         var connection: String
@@ -917,6 +921,7 @@ struct TerminalNSHChrome: Equatable {
             message["notice"] = json
         }
         if let link { message["link"] = link }
+        if let switchingTo { message["switchingTo"] = Self.pill(switchingTo) }
         return message
     }
 

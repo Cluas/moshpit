@@ -17,9 +17,10 @@ use nsh_core::{color::Hsla, prelude::*};
 
 use super::{
     Ctx, Intent,
-    model::{Counters, Diagnostics, LinkState, PillKind},
+    model::{Counters, Diagnostics, LinkState, Mux, PillKind},
 };
 use crate::{
+    connection_form::JumpRoute,
     face::Design,
     ui::{
         icon::{IconSize, Tone, icon},
@@ -28,6 +29,14 @@ use crate::{
         typography::TextToken,
     },
 };
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum PopoverSubpage {
+    #[default]
+    Main,
+    ConfirmRawShell,
+    PickJumpUdpRoute,
+}
 
 /// UIKit's popover: its corner radius, its arrow's height and base, the
 /// room it keeps from the screen's edges, and its fade.
@@ -115,12 +124,19 @@ fn shown_popover(ctx: Ctx, shown: Memo<bool>, opacity: AnimatedValue) -> AnyElem
         computed(move || ctx.diagnostics.get())
     };
     let details_open = signal(false);
+    let subpage = signal(PopoverSubpage::Main);
+    effect(move || {
+        if !shown.get() || diag.with(|d| d.switching_to.is_some()) {
+            subpage.set(PopoverSubpage::Main);
+        }
+    });
     let content = {
         let ctx = ctx.clone();
         dynamic(move || {
             let diag = diag.get();
+            let page = subpage.get();
             let ctx = ctx.clone();
-            untracked(move || body(diag, details_open, ctx))
+            untracked(move || body(diag, details_open, subpage, page, ctx))
         })
     };
     view()
@@ -177,9 +193,12 @@ fn shown_popover(ctx: Ctx, shown: Memo<bool>, opacity: AnimatedValue) -> AnyElem
 fn arrow(x: Memo<f32>) -> AnyElement {
     let side = ARROW_BASE / std::f32::consts::SQRT_2;
     view()
-        .h(px(ARROW_HEIGHT))
+        .h(px(ARROW_HEIGHT + 1.0))
         .w_full()
+        .mb(px(-1.0))
+        .z_index(1)
         .overflow_hidden()
+        .pointer_events(PointerEvents::None)
         .child(
             view()
                 .absolute()
@@ -189,6 +208,8 @@ fn arrow(x: Memo<f32>) -> AnyElement {
                 .h(px(side))
                 .rounded(px(3.0))
                 .bg(material)
+                .border(px(0.5))
+                .border_color(move || token("chrome-pill-border"))
                 .rotate(deg(45.0)),
         )
         .into_element()
@@ -215,8 +236,22 @@ fn mono(content: String, weight: FontWeight, color: &'static str) -> Text {
     super::line(content, Design::Monospaced, 12.0, weight).text_color(move || token(color))
 }
 
+fn transport_name(pill: PillKind) -> &'static str {
+    match pill {
+        PillKind::Mosh | PillKind::MoshRoaming => "Mosh",
+        PillKind::Ssh => "SSH",
+    }
+}
+
 /// Plain-language health summary for the connection card.
 fn health_summary(diag: &Diagnostics) -> (Status, String, Option<String>) {
+    if let Some(target) = diag.switching_to {
+        return (
+            Status::Connecting,
+            t!("Switching to %@…", arg1 = transport_name(target)),
+            None,
+        );
+    }
     let proto = if diag.mosh { "Mosh" } else { "SSH" };
     match diag.state {
         LinkState::Live if diag.pill == PillKind::MoshRoaming => (
@@ -230,18 +265,7 @@ fn health_summary(diag: &Diagnostics) -> (Status, String, Option<String>) {
                 None => t!("Mosh is roaming to a new network path."),
             }),
         ),
-        LinkState::Live => (
-            Status::Live,
-            match diag.srtt {
-                Some(ms) => t!(
-                    "Connected via %@ · %lld ms",
-                    arg1 = proto,
-                    arg2 = ms.to_string()
-                ),
-                None => t!("Connected via %@", arg1 = proto),
-            },
-            None,
-        ),
+        LinkState::Live => (Status::Live, t!("Connected via %@", arg1 = proto), None),
         LinkState::Connecting => (
             Status::Connecting,
             t!("Connecting via %@…", arg1 = proto),
@@ -260,14 +284,178 @@ fn health_summary(diag: &Diagnostics) -> (Status, String, Option<String>) {
     }
 }
 
+fn jump_route_subpage(subpage: Signal<PopoverSubpage>, ctx: Ctx) -> AnyElement {
+    let header = view()
+        .flex_row()
+        .items_center()
+        .min_h(px(44.0))
+        .px(px(10.0))
+        .gap(px(6.0))
+        .child(
+            view()
+                .min_h(px(44.0))
+                .px(px(4.0))
+                .flex_row()
+                .items_center()
+                .gap(px(4.0))
+                .rounded(px(number("radius-sm")))
+                .border_curve(BorderCurve::Continuous)
+                .role(AccessibilityRole::Button)
+                .label(t!("Back"))
+                .test_id("health-jump-back")
+                .active(|s| s.bg(move || token("accent")))
+                .on_press(move |_: &PressEvent| subpage.set(PopoverSubpage::Main))
+                .child(icon("chevron.left").size(IconSize::Sm).tone(Tone::Muted))
+                .child(
+                    TextToken::Subhead
+                        .apply(text(t!("Back")))
+                        .text_color(move || token("muted-foreground")),
+                ),
+        )
+        .child(
+            TextToken::Subhead
+                .apply(text(t!("Mosh UDP route")))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(move || token("foreground"))
+                .flex_1(),
+        );
+
+    let direct_ctx = ctx.clone();
+    let via_ctx = ctx.clone();
+    let rows = view()
+        .py(px(4.0))
+        .child(action_row(
+            ActionRow {
+                symbol: "bolt",
+                label: t!("Direct UDP to host"),
+                subtitle: Some(t!("Fastest · requires open UDP 60000–61000")),
+                accented: true,
+                disabled: false,
+                trailing_chevron: false,
+                test_id: "health-jump-direct",
+            },
+            move || {
+                direct_ctx.ask(Intent::JumpRoute(JumpRoute::Direct));
+                direct_ctx.ask(Intent::DiagnosticsDismiss);
+            },
+        ))
+        .child(action_row(
+            ActionRow {
+                symbol: "arrow.triangle.branch",
+                label: t!("Forwarded via jump host"),
+                subtitle: Some(t!("Sent through jump host tunnel")),
+                accented: false,
+                disabled: false,
+                trailing_chevron: false,
+                test_id: "health-jump-via",
+            },
+            move || {
+                via_ctx.ask(Intent::JumpRoute(JumpRoute::ViaJump));
+                via_ctx.ask(Intent::DiagnosticsDismiss);
+            },
+        ));
+
+    view()
+        .min_w(px(264.0))
+        .max_w(px(320.0))
+        .child(header)
+        .child(divider())
+        .child(rows)
+        .into_element()
+}
+
+fn raw_shell_confirm_row(
+    switch_label: String,
+    subpage: Signal<PopoverSubpage>,
+    ctx: Ctx,
+) -> AnyElement {
+    view()
+        .mx(px(4.0))
+        .px(px(10.0))
+        .py(px(6.0))
+        .min_h(px(44.0))
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .rounded(px(number("radius-sm")))
+        .border_curve(BorderCurve::Continuous)
+        .bg(move || token("surface-recessed"))
+        .child(
+            view()
+                .flex_1()
+                .min_w(px(0.0))
+                .gap(px(2.0))
+                .child(
+                    super::line(switch_label, Design::Default, 14.0, FontWeight::MEDIUM)
+                        .text_color(move || token("foreground")),
+                )
+                .child(
+                    TextToken::Caption
+                        .apply(text(t!("Restarts plain shell")))
+                        .text_color(move || token("warning-text")),
+                ),
+        )
+        .child(
+            view()
+                .min_h(px(44.0))
+                .px(px(8.0))
+                .items_center()
+                .justify_center()
+                .rounded(px(number("radius-sm")))
+                .border_curve(BorderCurve::Continuous)
+                .role(AccessibilityRole::Button)
+                .label(t!("Cancel"))
+                .test_id("health-confirm-cancel")
+                .active(|s| s.bg(move || token("accent")))
+                .on_press(move |_: &PressEvent| subpage.set(PopoverSubpage::Main))
+                .child(
+                    super::line(t!("Cancel"), Design::Default, 13.0, FontWeight::MEDIUM)
+                        .text_color(move || token("muted-foreground")),
+                ),
+        )
+        .child(
+            view()
+                .min_h(px(44.0))
+                .px(px(10.0))
+                .items_center()
+                .justify_center()
+                .rounded(px(number("radius-sm")))
+                .border_curve(BorderCurve::Continuous)
+                .bg(move || token("primary"))
+                .role(AccessibilityRole::Button)
+                .label(t!("Switch"))
+                .test_id("health-confirm-switch")
+                .active(|s| s.opacity(0.8))
+                .on_press(move |_: &PressEvent| {
+                    ctx.ask(Intent::Transport);
+                    ctx.ask(Intent::DiagnosticsDismiss);
+                })
+                .child(
+                    super::line(t!("Switch"), Design::Default, 13.0, FontWeight::SEMIBOLD)
+                        .text_color(move || token("primary-foreground")),
+                ),
+        )
+        .into_element()
+}
+
 /// The unified connection health & actions card, with raw mosh counters
 /// folded under a disclosure toggle in health-card mode (and expanded by
 /// default in legacy counters-only diagnostics mode).
-fn body(diag: Diagnostics, details_open: Signal<bool>, ctx: Ctx) -> AnyElement {
+fn body(
+    diag: Diagnostics,
+    details_open: Signal<bool>,
+    subpage: Signal<PopoverSubpage>,
+    page: PopoverSubpage,
+    ctx: Ctx,
+) -> AnyElement {
     let health_mode = diag.can_reconnect || diag.can_switch || diag.can_setup;
     let mut column = view().min_w(px(248.0)).max_w(px(320.0));
 
     if health_mode {
+        if page == PopoverSubpage::PickJumpUdpRoute {
+            return jump_route_subpage(subpage, ctx);
+        }
+
         let (status, headline, detail) = health_summary(&diag);
         let endpoint = host_endpoint(&ctx);
         let mut header = view()
@@ -296,7 +484,7 @@ fn body(diag: Diagnostics, details_open: Signal<bool>, ctx: Ctx) -> AnyElement {
                     .text_color(move || token("muted-foreground")),
             );
         }
-        header = header.child(telemetry_matrix(&diag));
+        header = header.child(telemetry_matrix(&diag, &ctx));
         if let Some(detail) = detail {
             header = header.child(
                 TextToken::Caption
@@ -306,39 +494,91 @@ fn body(diag: Diagnostics, details_open: Signal<bool>, ctx: Ctx) -> AnyElement {
         }
         column = column.child(header).child(divider());
 
-        let mut actions = view().py(px(4.0));
-        if diag.can_reconnect {
+        let (jump, mux, health_card) = ctx
+            .chrome
+            .with_untracked(|c| (c.jump, c.mux, c.health_card));
+        let is_switching = diag.switching_to.is_some();
+
+        let reconnect_action = diag.can_reconnect.then(|| {
             let ctx = ctx.clone();
-            actions = actions.child(menu_row(
-                "arrow.clockwise",
-                t!("Reconnect now"),
-                diag.state == LinkState::Offline,
-                false,
-                "health-reconnect",
-                move || {
-                    ctx.ask(Intent::DiagnosticsDismiss);
-                    ctx.ask(Intent::Reconnect);
+            let offline = diag.state == LinkState::Offline;
+            action_row(
+                ActionRow {
+                    symbol: "arrow.clockwise",
+                    label: t!("Reconnect now"),
+                    subtitle: None,
+                    accented: offline,
+                    disabled: false,
+                    trailing_chevron: false,
+                    test_id: "health-reconnect",
                 },
-            ));
-        }
-        if diag.can_switch {
-            let ctx = ctx.clone();
-            let switch_label = if diag.mosh {
+                move || {
+                    ctx.ask(Intent::Reconnect);
+                    ctx.ask(Intent::DiagnosticsDismiss);
+                },
+            )
+        });
+
+        let switch_action = diag.can_switch.then(|| {
+            let switch_label = if let Some(target) = diag.switching_to {
+                t!("Switching to %@…", arg1 = transport_name(target))
+            } else if diag.mosh {
                 t!("Switch to SSH")
             } else {
                 t!("Switch to Mosh")
             };
-            actions = actions.child(menu_row(
-                "arrow.left.arrow.right",
-                switch_label,
-                false,
-                false,
-                "health-switch-transport",
-                move || {
-                    ctx.ask(Intent::DiagnosticsDismiss);
-                    super::bar::confirm_switch(&ctx);
+
+            if page == PopoverSubpage::ConfirmRawShell && !is_switching {
+                return raw_shell_confirm_row(switch_label, subpage, ctx.clone());
+            }
+
+            let needs_jump_picker = jump && !diag.mosh;
+            let needs_raw_shell_confirm = health_card
+                && !needs_jump_picker
+                && mux == Mux::None
+                && diag.state == LinkState::Live;
+            let ctx = ctx.clone();
+            action_row(
+                ActionRow {
+                    symbol: "arrow.left.arrow.right",
+                    label: switch_label,
+                    subtitle: None,
+                    accented: false,
+                    disabled: is_switching,
+                    trailing_chevron: needs_jump_picker && !is_switching,
+                    test_id: "health-switch-transport",
                 },
-            ));
+                move || {
+                    if !health_card {
+                        ctx.ask(Intent::DiagnosticsDismiss);
+                        super::bar::confirm_switch(&ctx);
+                    } else if needs_jump_picker {
+                        subpage.set(PopoverSubpage::PickJumpUdpRoute);
+                    } else if needs_raw_shell_confirm {
+                        subpage.set(PopoverSubpage::ConfirmRawShell);
+                    } else {
+                        ctx.ask(Intent::Transport);
+                        ctx.ask(Intent::DiagnosticsDismiss);
+                    }
+                },
+            )
+        });
+
+        let mut actions = view().py(px(4.0));
+        if diag.state == LinkState::Offline {
+            if let Some(el) = reconnect_action {
+                actions = actions.child(el);
+            }
+            if let Some(el) = switch_action {
+                actions = actions.child(el);
+            }
+        } else {
+            if let Some(el) = switch_action {
+                actions = actions.child(el);
+            }
+            if let Some(el) = reconnect_action {
+                actions = actions.child(el);
+            }
         }
         if diag.mosh {
             actions = actions.child(repaint_row(ctx.clone()));
@@ -349,15 +589,19 @@ fn body(diag: Diagnostics, details_open: Signal<bool>, ctx: Ctx) -> AnyElement {
             let ctx = ctx.clone();
             column = column
                 .child(divider())
-                .child(view().py(px(4.0)).child(menu_row(
-                    "slider.horizontal.3",
-                    t!("Host setup"),
-                    false,
-                    true,
-                    "health-host-setup",
+                .child(view().py(px(4.0)).child(action_row(
+                    ActionRow {
+                        symbol: "slider.horizontal.3",
+                        label: t!("Host setup"),
+                        subtitle: None,
+                        accented: false,
+                        disabled: false,
+                        trailing_chevron: true,
+                        test_id: "health-host-setup",
+                    },
                     move || {
-                        ctx.ask(Intent::DiagnosticsDismiss);
                         ctx.ask(Intent::HostSetup);
+                        ctx.ask(Intent::DiagnosticsDismiss);
                     },
                 )));
         }
@@ -432,7 +676,7 @@ fn host_endpoint(ctx: &Ctx) -> Option<String> {
     }
 }
 
-fn telemetry_matrix(diag: &Diagnostics) -> AnyElement {
+fn telemetry_matrix(diag: &Diagnostics, ctx: &Ctx) -> AnyElement {
     let rtt = diag
         .srtt
         .map_or_else(|| "—".to_owned(), |ms| format!("{ms} ms"));
@@ -450,18 +694,19 @@ fn telemetry_matrix(diag: &Diagnostics) -> AnyElement {
             }
         },
     );
-    let mode = match diag.pill {
-        PillKind::MoshRoaming => "mosh roam",
-        PillKind::Mosh => "mosh",
-        PillKind::Ssh => {
-            if diag.mosh {
-                "mosh"
-            } else {
-                "SSH"
-            }
-        }
-    }
-    .to_owned();
+    let (mux, jumped) = ctx
+        .chrome
+        .with_untracked(|c| (c.mux, c.jump || c.jump_mosh));
+    let mux_name = match mux {
+        Mux::Tmux => "tmux",
+        Mux::Herdr => "herdr",
+        Mux::None => "shell",
+    };
+    let session = if jumped {
+        format!("{mux_name} · jump")
+    } else {
+        mux_name.to_owned()
+    };
 
     let cell = |label: String, value: String| {
         view()
@@ -496,46 +741,73 @@ fn telemetry_matrix(diag: &Diagnostics) -> AnyElement {
         .border_color(move || token("border"))
         .child(cell(t!("RTT"), rtt))
         .child(cell(t!("UPTIME"), uptime))
-        .child(cell(t!("MODE"), mode))
+        .child(cell(t!("SESSION"), session))
         .into_element()
 }
 
-fn menu_row(
+struct ActionRow {
     symbol: &'static str,
     label: String,
+    subtitle: Option<String>,
     accented: bool,
+    disabled: bool,
     trailing_chevron: bool,
     test_id: &'static str,
-    on_press: impl Fn() + 'static,
-) -> AnyElement {
-    let icon_tone = if accented {
+}
+
+fn action_row(row: ActionRow, on_press: impl Fn() + 'static) -> AnyElement {
+    let icon_tone = if row.disabled {
+        Tone::Muted
+    } else if row.accented {
         Tone::Primary
-    } else if trailing_chevron {
+    } else if row.trailing_chevron {
         Tone::Muted
     } else {
         Tone::Foreground
     };
-    let text_tone = if accented { "primary" } else { "foreground" };
+    let text_tone = if row.disabled {
+        "muted-foreground"
+    } else if row.accented {
+        "primary"
+    } else {
+        "foreground"
+    };
+    let mut text_col = view().flex_1().min_w(px(0.0)).gap(px(1.0)).child(
+        super::line(row.label.clone(), Design::Default, 15.0, FontWeight::MEDIUM)
+            .text_color(move || token(text_tone)),
+    );
+    if let Some(sub) = row.subtitle {
+        text_col = text_col.child(
+            TextToken::Caption
+                .apply(text(sub))
+                .text_color(move || token("muted-foreground")),
+        );
+    }
+
     let mut r = view()
-        .w_full()
+        .mx(px(4.0))
         .min_h(px(44.0))
-        .px(px(14.0))
+        .px(px(10.0))
+        .py(px(6.0))
         .flex_row()
         .items_center()
         .gap(px(10.0))
+        .rounded(px(number("radius-sm")))
+        .border_curve(BorderCurve::Continuous)
         .role(AccessibilityRole::Button)
-        .label(label.clone())
-        .test_id(test_id)
-        .active(|s| s.bg(move || token("accent")))
-        .on_press(move |_: &PressEvent| on_press())
-        .child(icon(symbol).size(IconSize::Sm).tone(icon_tone))
-        .child(
-            super::line(label, Design::Default, 15.0, FontWeight::MEDIUM)
-                .text_color(move || token(text_tone))
-                .flex_1(),
-        );
-    if trailing_chevron {
+        .label(row.label)
+        .test_id(row.test_id)
+        .child(icon(row.symbol).size(IconSize::Sm).tone(icon_tone))
+        .child(text_col);
+    if row.trailing_chevron {
         r = r.child(icon("chevron.right").size(IconSize::Sm).tone(Tone::Muted));
+    }
+    if row.disabled {
+        r = r.opacity(0.6);
+    } else {
+        r = r
+            .active(|s| s.bg(move || token("accent")))
+            .on_press(move |_: &PressEvent| on_press());
     }
     r.into_element()
 }
@@ -600,12 +872,16 @@ fn counters_rows(counters: Option<Counters>, with_header: bool) -> AnyElement {
 
 /// Repaint screen: the server rediffs from blank (a complete redraw), at 44 pt.
 fn repaint_row(ctx: Ctx) -> AnyElement {
-    menu_row(
-        "sparkles",
-        t!("Repaint screen"),
-        false,
-        false,
-        "mosh-diagnostics-repaint",
+    action_row(
+        ActionRow {
+            symbol: "sparkles",
+            label: t!("Repaint screen"),
+            subtitle: None,
+            accented: false,
+            disabled: false,
+            trailing_chevron: false,
+            test_id: "mosh-diagnostics-repaint",
+        },
         ctx.asking(Intent::Repaint),
     )
 }

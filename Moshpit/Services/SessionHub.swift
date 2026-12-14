@@ -657,6 +657,21 @@ final class SessionHub {
     private(set) var sessions: [UUID: ActiveSession] = [:]
 
     @ObservationIgnored private let metrics: SessionMetricsRegistry
+    /// Tracks specs already being replaced by `TerminalScreen` (e.g., transport switch
+    /// or jump-host route change) so `HomeView.onChange(of: store.connections)` skips
+    /// spawning a duplicate concurrent `hub.replace(...)`.
+    @ObservationIgnored private var selfManagedSpecFingerprints: [UUID: String] = [:]
+
+    func markSelfManagedSpecChange(for id: UUID, fingerprint: String) {
+        selfManagedSpecFingerprints[id] = fingerprint
+    }
+
+    func consumeSelfManagedSpecChange(for id: UUID, fingerprint: String) -> Bool {
+        guard selfManagedSpecFingerprints[id] == fingerprint else { return false }
+        selfManagedSpecFingerprints.removeValue(forKey: id)
+        return true
+    }
+
     /// Foreground per `setForeground`: no pane is on screen while false
     /// (``PaneOnScreen``, B438).
     @ObservationIgnored private(set) var isForeground = false

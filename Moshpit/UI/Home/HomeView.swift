@@ -190,13 +190,19 @@ struct HomeView: View {
                 let id = connection.id
                 let alreadyHandled = handledSaveIds.remove(id) != nil
                 let prev = oldById[id]
+                let fingerprint = connection.specFingerprint(in: saved)
                 let dialChanged = prev.map {
-                    $0.specFingerprint(in: oldSaved) != connection.specFingerprint(in: saved)
+                    $0.specFingerprint(in: oldSaved) != fingerprint
                 } ?? false
-                if !alreadyHandled && dialChanged {
+                let selfManaged = hub.consumeSelfManagedSpecChange(for: id, fingerprint: fingerprint)
+                if selfManaged {
+                    if dialChanged {
+                        AutoConnectCoordinator.shared.onSpecChanged(for: id)
+                    }
+                } else if !alreadyHandled && dialChanged {
                     AutoConnectCoordinator.shared.onSpecChanged(for: id)
                     if let active = hub.sessions[id] {
-                        if active.connection.specFingerprint(in: saved) != connection.specFingerprint(in: saved) {
+                        if active.connection.specFingerprint(in: saved) != fingerprint {
                             triggerReconnectAfterSpecChange(for: connection, in: saved)
                         }
                     } else {

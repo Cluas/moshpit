@@ -179,6 +179,8 @@ struct TerminalScreen: View {
     /// with the veil, the pill and the breadcrumb change at once. Ordinary
     /// drops and resumes keep their motion.
     @State private var stillSwitch = false
+    /// Target transport shown optimistically in the pill while a manual switch is in flight.
+    @State private var switchingTo: TransportPillKind? = nil
     /// The next dial goes over SSH, saving nothing (``reconnectOverSSHOnce``).
     @State private var sshOnce = false
 
@@ -823,12 +825,13 @@ struct TerminalScreen: View {
         var id: String { packages.joined(separator: ",") }
     }
 
-    /// Confirmed via the transport pill's confirmation dialog before
-    /// `switchProtocol()` runs — a tap alone no longer reconnects immediately.
+    /// Confirmed via the transport pill's confirmation dialog (or the unified
+    /// health card) before `switchProtocol()` runs — prevents re-entrant switches.
     private func switchProtocol() {
-        guard active != nil else { return }
+        guard active != nil, switchingTo == nil else { return }
         // Nothing moves from here until the new session's first frame is
         // uncovered (``stillSwitch``); the pane's last picture stays.
+        switchingTo = connection.dialsMosh ? .ssh : .mosh
         stillSwitch = true
         holdStill()
         // The protocol alone, onto the saved record: this screen's copy is
@@ -836,6 +839,9 @@ struct TerminalScreen: View {
         // since — the iPad's sidebar edits beside it (B429).
         if let switched = connectionHolder.store.switchProtocol(of: connection.id) {
             connection = switched
+            hub.markSelfManagedSpecChange(
+                for: switched.id,
+                fingerprint: switched.specFingerprint(in: connectionHolder.store.connections))
         }
         Haptics.select()
         reconnect(still: true)
@@ -845,7 +851,8 @@ struct TerminalScreen: View {
     /// host, without saving anything. This screen's copy of the connection
     /// reads as SSH until the next reconnect reloads the saved one.
     private func reconnectOverSSHOnce() {
-        guard active != nil else { return }
+        guard active != nil, switchingTo == nil else { return }
+        switchingTo = .ssh
         stillSwitch = true
         holdStill()
         sshOnce = true
@@ -863,6 +870,7 @@ struct TerminalScreen: View {
     /// picture goes at once, and motion is back.
     private func endStillSwitch() {
         stillSwitch = false
+        switchingTo = nil
         nshModel.stage.releaseStill()
     }
 
@@ -1044,7 +1052,10 @@ struct TerminalScreen: View {
             // A delete under way starts nothing (B432). The saved record,
             // not this screen's copy from when it opened (B429); a debug
             // seed's connection is saved nowhere, and dials as given.
-            guard !ConnectionDeletion.isUnderWay(connection.id) else { return }
+            guard !ConnectionDeletion.isUnderWay(connection.id) else {
+                if stillSwitch || switchingTo != nil { endStillSwitch() }
+                return
+            }
             connection = connectionHolder.store.saved(connection.id) ?? connection
             if sshOnce {
                 sshOnce = false
@@ -1056,6 +1067,17 @@ struct TerminalScreen: View {
                         cursorShape: settings.cursorShape, cursorColorId: effectiveCursorColorId,
                         cursorBlink: settings.cursorBlink)
             applyAppearance()
+            // Clear optimistic switching state if the new transport did not reach `.connected`
+            // (or settled directly without needing a later cover-clear edge).
+            if self.active === session {
+                if case .connected = session.viewModel.status {
+                    if stillSwitch, paneCover == .none, connState == .live {
+                        endStillSwitch()
+                    }
+                } else if stillSwitch || switchingTo != nil {
+                    endStillSwitch()
+                }
+            }
             // When-ready, not right-now: over mosh the control plane is wired
             // by a detached task after start() returns, so a one-shot read
             // here left the island blind on that transport.
@@ -1944,9 +1966,10 @@ extension TerminalScreen {
             pill: transportKind,
             srtt: metrics?.srttMs.map { max(1, Int($0.rounded())) },
             connectedAt: metrics?.connectedAt.map { Int($0.timeIntervalSince1970) },
-            canSwitch: true,
+            canSwitch: active != nil,
             canSetup: active != nil,
-            canReconnect: true)
+            canReconnect: true,
+            switchingTo: switchingTo)
     }
 
     private struct QuickSwitchHost {
@@ -2285,6 +2308,7 @@ extension TerminalScreen {
                                   windowIcon: words.windowIcon, live: livePlan != nil)
         }
         chrome.still = stillSwitch
+        chrome.switchingTo = switchingTo
         if veilVisible {
             chrome.cover = .init(kind: .veil, state: coverState,
                                  ended: active?.viewModel.endedByServer == true)
@@ -2511,11 +2535,15 @@ extension TerminalScreen {
         case .noticeAction:
             active?.runHerdrNoticeAction()
         case .jumpRoute(let route):
-            guard active != nil else { return }
+            guard active != nil, switchingTo == nil else { return }
+            switchingTo = route == .ssh ? .ssh : .mosh
             stillSwitch = true
             holdStill()
             if let saved = connectionHolder.store.useMoshThroughJump(of: connection.id, route: route) {
                 connection = saved
+                hub.markSelfManagedSpecChange(
+                    for: saved.id,
+                    fingerprint: saved.specFingerprint(in: connectionHolder.store.connections))
             }
             Haptics.select()
             reconnect(still: true)

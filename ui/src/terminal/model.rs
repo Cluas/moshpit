@@ -446,6 +446,10 @@ pub struct Chrome {
     pub voice_notice: Option<String>,
     /// Previous pane/host focus offered in the Ping-Pong return strip.
     pub return_target: Option<ReturnTarget>,
+    /// Optimistic protocol target while switching transports (`"mosh"` / `"ssh"`),
+    /// bypassing the pill's label debounce.
+    #[serde(default)]
+    pub switching_to: Option<PillKind>,
 }
 
 /// A chip of the shortcut bar, from the shortcut store.
@@ -688,6 +692,9 @@ pub struct Diagnostics {
     pub can_switch: bool,
     pub can_setup: bool,
     pub can_reconnect: bool,
+    /// Target transport when a switch is already in flight.
+    #[serde(default)]
+    pub switching_to: Option<PillKind>,
 }
 
 impl Default for Diagnostics {
@@ -703,6 +710,7 @@ impl Default for Diagnostics {
             can_switch: false,
             can_setup: false,
             can_reconnect: false,
+            switching_to: None,
         }
     }
 }

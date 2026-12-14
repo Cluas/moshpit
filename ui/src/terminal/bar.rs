@@ -369,10 +369,26 @@ fn pill(ctx: Ctx) -> AnyElement {
             }
         }
     });
-    let word = computed(move || match shown.get() {
-        LinkState::Offline => t!("offline"),
-        LinkState::Reconnecting => t!("reconnecting"),
-        _ => pill_word(kind.get()).to_owned(),
+    let switching_to = {
+        let ctx = ctx.clone();
+        computed(move || ctx.chrome.with(|c| c.switching_to))
+    };
+    let word = computed(move || {
+        if let Some(target) = switching_to.get() {
+            return format!("{}…", pill_word(target));
+        }
+        match shown.get() {
+            LinkState::Offline => t!("offline"),
+            LinkState::Reconnecting => t!("reconnecting"),
+            _ => pill_word(kind.get()).to_owned(),
+        }
+    });
+    let visual_state = computed(move || {
+        if switching_to.get().is_some() {
+            LinkState::Connecting
+        } else {
+            state.get()
+        }
     });
     let mosh = {
         let ctx = ctx.clone();
@@ -383,7 +399,7 @@ fn pill(ctx: Ctx) -> AnyElement {
         computed(move || ctx.chrome.with(|c| c.health_card))
     };
     let dot = dynamic(move || {
-        let status = pill_status(kind.get(), state.get());
+        let status = pill_status(kind.get(), visual_state.get());
         untracked(move || {
             // The spinner takes 16 pt; a dot 8: one slot for both.
             view()
@@ -397,13 +413,13 @@ fn pill(ctx: Ctx) -> AnyElement {
     });
     capsule(view())
         .px(px(10.0))
-        .bg(move || match (state.get(), kind.get()) {
+        .bg(move || match (visual_state.get(), kind.get()) {
             (LinkState::Offline, _) => token("destructive-soft"),
             (LinkState::Reconnecting | LinkState::Connecting, _)
             | (LinkState::Live, PillKind::MoshRoaming) => token("warning-soft"),
             (LinkState::Live, _) => token("chrome-pill"),
         })
-        .border_color(move || match (state.get(), kind.get()) {
+        .border_color(move || match (visual_state.get(), kind.get()) {
             (LinkState::Offline, _) => token("destructive-text"),
             (LinkState::Reconnecting | LinkState::Connecting, _)
             | (LinkState::Live, PillKind::MoshRoaming) => token("warning-text"),
@@ -419,7 +435,13 @@ fn pill(ctx: Ctx) -> AnyElement {
         .gap(px(6.0))
         .role(AccessibilityRole::Button)
         .label(move || word.get())
-        .hint(t!("Double tap to switch between SSH and Mosh"))
+        .hint(move || {
+            if health_card.get() {
+                t!("Shows connection health and transport options")
+            } else {
+                t!("Double tap to switch between SSH and Mosh")
+            }
+        })
         .test_id("terminal-transport-switch")
         .anchored(ctx.clone(), "pill", ctx.pill)
         .active(|s| s.opacity(CAPSULE_PRESSED))
@@ -449,7 +471,7 @@ fn pill(ctx: Ctx) -> AnyElement {
                 13.0,
                 FontWeight::NORMAL,
             )
-            .text_color(move || match (state.get(), kind.get()) {
+            .text_color(move || match (visual_state.get(), kind.get()) {
                 (LinkState::Offline, _) => token("destructive-text"),
                 (LinkState::Reconnecting | LinkState::Connecting, _)
                 | (LinkState::Live, PillKind::MoshRoaming) => token("warning-text"),
