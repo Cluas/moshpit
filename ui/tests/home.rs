@@ -2350,3 +2350,68 @@ fn idle_host_folds_when_multiple_hosts_are_live_and_expands_on_tap() {
     find(&mut app, "id:home-idle-c-idle-mac");
     channel.close();
 }
+
+#[test]
+fn mainstream_agents_render_vector_brand_glyphs_and_unknown_falls_back() {
+    let (mut app, channel, _) = phone(Params::default());
+    let heard = hear(&channel);
+
+    let mut host = home_fixture::tmux_host();
+    if let Some(ctrl) = host.control.as_mut() {
+        ctrl.windows = vec![
+            home_fixture::window("@1", "$0", 1, "api"),
+            home_fixture::window("@2", "$0", 2, "web"),
+            home_fixture::window("@3", "$0", 3, "app"),
+            home_fixture::window("@4", "$0", 4, "ops"),
+            home_fixture::window("@5", "$0", 5, "ui"),
+            home_fixture::window("@6", "$0", 6, "cli"),
+            home_fixture::window("@7", "$0", 7, "lab"),
+            home_fixture::window("@8", "$0", 8, "misc"),
+        ];
+        ctrl.panes = vec![
+            home_fixture::pane("%1", "@1", 0, "claude", Some("/home/dev/src/api")),
+            home_fixture::pane("%2", "@2", 0, "agy", Some("/home/dev/src/web")),
+            home_fixture::pane("%3", "@3", 0, "antigravity", Some("/home/dev/src/app")),
+            home_fixture::pane("%4", "@4", 0, "codex", Some("/home/dev/src/ops")),
+            home_fixture::pane("%5", "@5", 0, "gemini", Some("/home/dev/src/ui")),
+            home_fixture::pane("%6", "@6", 0, "cursor-agent", Some("/home/dev/src/cli")),
+            home_fixture::pane("%7", "@7", 0, "opencode", Some("/home/dev/src/lab")),
+            home_fixture::pane("%8", "@8", 0, "custom-bot", Some("/home/dev/src/misc")),
+        ];
+        ctrl.hooks = vec![
+            home_fixture::hook("%1", "working", Some("claude"), Some(NOW - 60.0)),
+            home_fixture::hook("%2", "working", Some("agy"), Some(NOW - 50.0)),
+            home_fixture::hook("%3", "done", Some("antigravity"), Some(NOW - 40.0)),
+            home_fixture::hook("%4", "working", Some("codex"), Some(NOW - 30.0)),
+            home_fixture::hook("%5", "done", Some("gemini"), Some(NOW - 20.0)),
+            home_fixture::hook("%6", "working", Some("cursor-agent"), Some(NOW - 10.0)),
+            home_fixture::hook("%7", "attention", Some("opencode"), Some(NOW - 5.0)),
+            home_fixture::hook("%8", "working", Some("custom-bot"), Some(NOW - 5.0)),
+        ];
+    }
+
+    show(&mut app, &channel, vec![host]);
+
+    for glyph_id in [
+        "id:agent-glyph-claude",
+        "id:agent-glyph-agy",
+        "id:agent-glyph-codex",
+        "id:agent-glyph-gemini",
+        "id:agent-glyph-cursor",
+        "id:agent-glyph-opencode",
+    ] {
+        find(&mut app, glyph_id);
+    }
+    assert!(
+        !app.screen().matches("id:agent-glyph-custom-bot").unwrap(),
+        "unknown agent should fall back to generic agent_mark"
+    );
+
+    // Clicking a row that displays a brand glyph still opens its pane.
+    app.press(&format!("id:home-pane-{BOX}-%2")).unwrap();
+    assert_eq!(
+        next(&heard),
+        json!({"ev": "pane", "connection": BOX, "pane": "%2"})
+    );
+    channel.close();
+}

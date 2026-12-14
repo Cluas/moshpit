@@ -18,6 +18,7 @@ use nsh_core::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::ui::{
+    agent_glyph::{AgentBrand, GLYPH_SIZE, brand_glyph},
     icon::{IconSize, Tone, icon},
     status::{Breath, DotSize, Status, status_dot},
     tokens::{FACES, creature_ink, token},
@@ -378,20 +379,16 @@ pub fn agent_mark(status: Status) -> AnyElement {
     icon(name).size(IconSize::Md).tone(tone).into_element()
 }
 
-/// 28x28 continuous squircle identity badge for known coding agents (`AGY`,
-/// `CLD`, `CDX`, `GEM`, `AID`, `OC`) with an ambient status pip at the corner.
+/// 28x28 continuous squircle identity badge for mainstream coding agents
+/// (Claude, Antigravity/`agy`, Codex, Gemini, Cursor, OpenCode, Copilot,
+/// Cline, Kimi, CodeBuddy, Qwen, Kiro, Aider, Qoder, Goose, Amp, Factory)
+/// with an ambient status pip at the corner.
 /// Falls back to [`agent_mark`] for unrecognized agents.
 pub fn agent_identity_mark(agent: &str, status: Status) -> AnyElement {
-    let normalized = agent.trim().to_ascii_lowercase();
-    let (code, fg, bg) = match normalized.as_str() {
-        "agy" => ("AGY", "agent-agy", "agent-agy-soft"),
-        "claude" => ("CLD", "agent-claude", "agent-claude-soft"),
-        "codex" => ("CDX", "agent-codex", "agent-codex-soft"),
-        "gemini" => ("GEM", "agent-gemini", "agent-gemini-soft"),
-        "aider" => ("AID", "primary-text", "primary-soft"),
-        "opencode" => ("OC", "primary-text", "primary-soft"),
-        _ => return agent_mark(status),
+    let Some(brand) = AgentBrand::parse(agent) else {
+        return agent_mark(status);
     };
+    let (_fg, bg) = brand.tokens();
     let pip_token = match status {
         Status::Attention => "warning",
         Status::Working => "success",
@@ -408,13 +405,7 @@ pub fn agent_identity_mark(agent: &str, status: Status) -> AnyElement {
         .border_color(move || token("border"))
         .items_center()
         .justify_center()
-        .child(
-            text(code)
-                .font_family("monospace")
-                .text_size(px(9.5))
-                .font_weight(FontWeight::BOLD)
-                .text_color(move || token(fg)),
-        );
+        .child(brand_glyph(brand, GLYPH_SIZE));
     view()
         .relative()
         .w(px(28.0))

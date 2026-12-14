@@ -2107,6 +2107,8 @@ extension TerminalScreen {
 
     private static let heuristicAgents: Set<String> = [
         "claude", "codex", "aider", "agy", "antigravity", "gemini", "opencode", "goose", "amp", "cline",
+        "qwen", "qoder", "qodercli", "factory", "droid", "codebuddy", "cbc",
+        "cursor", "cursor-agent", "copilot", "kimi", "kiro",
     ]
 
     /// Extracts the most informative semantic line from recent terminal screen rows.

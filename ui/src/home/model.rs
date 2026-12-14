@@ -507,9 +507,11 @@ pub fn display_command(command: &str) -> String {
 
 /// A pane's icon: what is running, at a glance (`paneIcon(for:)`).
 pub fn pane_icon(command: &str) -> &'static str {
-    match command.to_lowercase().as_str() {
-        "claude" | "codex" | "aider" | "agy" | "antigravity" | "gemini" | "opencode" | "goose"
-        | "amp" | "cline" => "sparkle",
+    let lower = command.to_lowercase();
+    if KNOWN_AGENTS.contains(&lower.as_str()) {
+        return "sparkle";
+    }
+    match lower.as_str() {
         "vim" | "nvim" | "vi" | "nano" | "emacs" | "hx" => "square.and.pencil",
         "git" | "lazygit" | "tig" => "arrow.triangle.branch",
         "ssh" | "mosh" | "mosh-client" => "network",
@@ -984,7 +986,7 @@ pub fn index(connections: &[Connection]) -> HashMap<&str, &Connection> {
 
 /// The agents Home knows by their program (UI-DESIGN §6.1, the naming
 /// rules' first), as [`display_command`] names them: `2.1.322` is claude.
-pub const KNOWN_AGENTS: [&str; 10] = [
+pub const KNOWN_AGENTS: &[&str] = &[
     "claude",
     "codex",
     "aider",
@@ -995,6 +997,18 @@ pub const KNOWN_AGENTS: [&str; 10] = [
     "goose",
     "amp",
     "cline",
+    "qwen",
+    "qoder",
+    "qodercli",
+    "factory",
+    "droid",
+    "codebuddy",
+    "cbc",
+    "cursor",
+    "cursor-agent",
+    "copilot",
+    "kimi",
+    "kiro",
 ];
 
 /// Shells: a window named after one was named by tmux, not by a person.
@@ -2369,7 +2383,27 @@ mod tests {
 
     #[test]
     fn heuristic_agents_recognize_zero_setup_clis() {
-        for prog in ["agy", "gemini", "opencode", "goose", "amp", "cline"] {
+        for prog in [
+            "agy",
+            "antigravity",
+            "gemini",
+            "opencode",
+            "goose",
+            "amp",
+            "cline",
+            "qwen",
+            "qoder",
+            "qodercli",
+            "factory",
+            "droid",
+            "codebuddy",
+            "cbc",
+            "cursor",
+            "cursor-agent",
+            "copilot",
+            "kimi",
+            "kiro",
+        ] {
             assert!(KNOWN_AGENTS.contains(&prog), "missing {prog}");
         }
     }

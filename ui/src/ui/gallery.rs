@@ -19,7 +19,7 @@ use crate::ui::{
     },
     icon::{IconSize, Tone, icon},
     key::{ChipVariant, KeyVariant, chip, content_key, key, symbol_key},
-    mark::{Face, MarkSize, agent_mark, host_mark},
+    mark::{Face, MarkSize, agent_identity_mark, agent_mark, host_mark},
     notice::{BannerTone, banner, toasts},
     row::{RowTone, row as list_row},
     section::{Inset, SectionVariant, section as group},
@@ -529,6 +529,27 @@ pub fn GalleryScreen(props: ScreenProps) -> impl IntoElement {
                 .child(agent_mark(Status::Working))
                 .child(agent_mark(Status::Done))
                 .child(agent_mark(Status::Idle)),
+        )
+        .child(
+            row()
+                .flex_wrap()
+                .child(agent_identity_mark("claude", Status::Attention))
+                .child(agent_identity_mark("agy", Status::Working))
+                .child(agent_identity_mark("codex", Status::Working))
+                .child(agent_identity_mark("gemini", Status::Done))
+                .child(agent_identity_mark("cursor", Status::Idle))
+                .child(agent_identity_mark("opencode", Status::Working))
+                .child(agent_identity_mark("copilot", Status::Idle))
+                .child(agent_identity_mark("cline", Status::Working))
+                .child(agent_identity_mark("kimi", Status::Done))
+                .child(agent_identity_mark("codebuddy", Status::Idle))
+                .child(agent_identity_mark("qwen", Status::Working))
+                .child(agent_identity_mark("kiro", Status::Idle))
+                .child(agent_identity_mark("aider", Status::Done))
+                .child(agent_identity_mark("qoder", Status::Idle))
+                .child(agent_identity_mark("goose", Status::Working))
+                .child(agent_identity_mark("amp", Status::Idle))
+                .child(agent_identity_mark("factory", Status::Working)),
         );
     let leaves = view()
         .gap(px(12.0))

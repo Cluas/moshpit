@@ -181,6 +181,8 @@ pub struct WindowItem {
     pub icon: &'static str,
     /// The agent of a window of one pane, and its state.
     pub agent: Option<AgentState>,
+    /// The agent's resolved name when this window holds one agent pane.
+    pub agent_name: Option<String>,
     pub expanded: bool,
     pub panes: Vec<PaneItem>,
 }
@@ -194,6 +196,7 @@ pub struct PaneItem {
     pub path: Option<String>,
     pub icon: &'static str,
     pub agent: Option<AgentState>,
+    pub agent_name: Option<String>,
     pub active: bool,
 }
 
@@ -315,16 +318,18 @@ fn window_item(
                 display_command(&pane.command)
             };
             let agent = agent_state(control, &pane.id, words);
+            let agent_name = agent.and(title.agent);
             PaneItem {
                 id: pane.id.clone(),
                 title: if agent.is_some() {
-                    title.agent.unwrap_or_else(|| words.agent.clone())
+                    agent_name.clone().unwrap_or_else(|| words.agent.clone())
                 } else {
                     program.clone()
                 },
                 path: pane.path.clone(),
                 icon: pane_icon(&program),
                 agent,
+                agent_name,
                 active: control.active_pane.as_deref() == Some(pane.id.as_str()),
             }
         })
@@ -338,12 +343,19 @@ fn window_item(
         subtitle.push(t!("current"));
     }
     let single = (panes.len() == 1).then(|| panes[0].clone());
+    let agent = single.as_ref().and_then(|p| p.agent);
+    let agent_name = single.and_then(|p| p.agent_name);
     WindowItem {
         id: window.to_owned(),
         title: window_name(control, window, words),
         subtitle: subtitle.join(" · "),
-        icon: single.as_ref().map_or("rectangle.split.2x1", |p| p.icon),
-        agent: single.and_then(|p| p.agent),
+        icon: if panes.len() == 1 {
+            panes[0].icon
+        } else {
+            "rectangle.split.2x1"
+        },
+        agent,
+        agent_name,
         expanded: panes.len() > 1 && disclosure.expanded.contains(window),
         panes,
     }

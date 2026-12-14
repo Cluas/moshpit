@@ -50,7 +50,7 @@ use crate::{
         button::{Variant, button},
         empty::empty,
         icon::{Tone, icon},
-        mark::agent_mark,
+        mark::{agent_identity_mark, agent_mark},
         motion::Duration as Motion,
         notice::{BannerTone, banner},
         page::page,
@@ -545,7 +545,10 @@ fn window_row(
     }
     line = match window.agent {
         Some(state) => line
-            .leading(agent_mark(status_of(state)))
+            .leading(match window.agent_name.as_deref() {
+                Some(name) => agent_identity_mark(name, status_of(state)),
+                None => agent_mark(status_of(state)),
+            })
             .value(state_words(state))
             .value_tone(tone_of(state)),
         None => line.leading_icon(window.icon),
@@ -601,7 +604,10 @@ fn pane_row(
     }
     line = match pane.agent {
         Some(state) => line
-            .leading(agent_mark(status_of(state)))
+            .leading(match pane.agent_name.as_deref() {
+                Some(name) => agent_identity_mark(name, status_of(state)),
+                None => agent_mark(status_of(state)),
+            })
             .value(state_words(state))
             .value_tone(tone_of(state)),
         None => line.leading_icon(pane.icon),
