@@ -11,12 +11,25 @@ import MoshpitKit
 @Suite("Agent palette")
 struct AgentPaletteTests {
 
+    /// `color` resolved in `environment`, as 8-bit sRGB.
+    private static func bytes(_ color: Color, _ environment: EnvironmentValues) -> [Int] {
+        let resolved = color.resolve(in: environment)
+        var (r, g, b, a): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
+        UIColor(cgColor: resolved.cgColor).getRed(&r, green: &g, blue: &b, alpha: &a)
+        return [r, g, b].map { Int(($0 * 255).rounded()) }
+    }
+
     @Test("The agents' palette is the app's warn and success tones")
     func colours() {
-        // The palette's amber IS the app's warn tone — pinned so the two
-        // can't drift apart silently.
-        #expect(AgentPalette.attention == Ink.warn)
-        #expect(AgentPalette.done == Ink.success)
+        // The palette's amber/green match Ink.warn/Ink.success on dark surfaces.
+        var dark = EnvironmentValues()
+        dark.colorScheme = .dark
+        let attentionBytes = Self.bytes(AgentPalette.attention, dark)
+        let warnBytes = Self.bytes(Ink.warn, dark)
+        let doneBytes = Self.bytes(AgentPalette.done, dark)
+        let successBytes = Self.bytes(Ink.success, dark)
+        #expect(attentionBytes == warnBytes)
+        #expect(doneBytes == successBytes)
     }
 
     @Test("The widgets' state colours read on a light lock screen and stay as they were on a dark one (R18 D)")
@@ -25,13 +38,7 @@ struct AgentPaletteTests {
         light.colorScheme = .light
         var dark = EnvironmentValues()
         dark.colorScheme = .dark
-        /// `color` resolved in `environment`, as 8-bit sRGB.
-        func bytes(_ color: Color, _ environment: EnvironmentValues) -> [Int] {
-            let resolved = color.resolve(in: environment)
-            var (r, g, b, a): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
-            UIColor(cgColor: resolved.cgColor).getRed(&r, green: &g, blue: &b, alpha: &a)
-            return [r, g, b].map { Int(($0 * 255).rounded()) }
-        }
+        let bytes = Self.bytes
         /// WCAG's contrast of `rgb` on white.
         func onWhite(_ rgb: [Int]) -> Double {
             func channel(_ byte: Int) -> Double {

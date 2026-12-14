@@ -223,6 +223,13 @@ struct CoreTermForegroundTests {
     func veilBeforeSurfaceAttachesCoversPendingFeed() {
         let view = makeView()
         let coordinator = CoreTerminalHost.Coordinator()
+        coordinator.onMark = { mark in
+            if mark.code == TerminalMark.Code.veil {
+                coordinator.veilForSwitch()
+            } else if mark.code == TerminalMark.Code.extendCover {
+                coordinator.extendCoverTimeout(by: TimeInterval(mark.arg) / 1000)
+            }
+        }
         coordinator.feed(mark: TerminalMark(code: TerminalMark.Code.veil, arg: 0))
         coordinator.feed(mark: TerminalMark(code: TerminalMark.Code.extendCover, arg: 15_000))
         coordinator.feed(data: Data("stale replay\r\n".utf8))

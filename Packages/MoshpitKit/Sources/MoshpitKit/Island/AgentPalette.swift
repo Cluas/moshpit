@@ -19,7 +19,7 @@ public enum AgentPalette {
     /// Waiting on a human — amber. Same value as `Ink.warn`, asserted by test.
     public static let attention = Color(red: 255 / 255, green: 179 / 255, blue: 92 / 255)
     /// Finished, not yet looked at — green. Same value as `Ink.success`.
-    public static let done = Color(red: 131 / 255, green: 229 / 255, blue: 140 / 255)
+    public static let done = Color(red: 0x4C / 255, green: 0xC3 / 255, blue: 0x8A / 255)
 }
 
 extension AgentPalette {

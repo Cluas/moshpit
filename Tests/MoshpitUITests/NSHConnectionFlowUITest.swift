@@ -66,8 +66,28 @@ final class NSHConnectionFlowUITest: XCTestCase {
         let save = app.waitNSH("save-and-connect")
         XCTAssertTrue(save.isEnabled, "Save & Connect stays disabled with a host, a user and a password")
         save.tap()
-        if app.nsh("terminal-back").waitForExistence(timeout: 5) {
-            app.tapNSH("terminal-back")
+        let alert = app.alerts.firstMatch
+        let back = app.nsh("terminal-back")
+        let homeRow = app.nsh("connection-card-\(name)")
+        let deadline = Date().addingTimeInterval(NSHFlow.timeout)
+        while !homeRow.exists && Date() < deadline {
+            if alert.exists {
+                let backToHome = alert.buttons["Back to Home"]
+                if backToHome.exists && backToHome.isHittable {
+                    backToHome.tap()
+                    break
+                }
+                let stayHere = alert.buttons["Stay here"]
+                if stayHere.exists && stayHere.isHittable {
+                    stayHere.tap()
+                    continue
+                }
+            }
+            if back.exists && back.isHittable {
+                back.tap()
+                break
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
         }
 
         // Home lists it, saved and not connected.
