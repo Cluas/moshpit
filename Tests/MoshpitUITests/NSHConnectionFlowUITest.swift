@@ -69,13 +69,24 @@ final class NSHConnectionFlowUITest: XCTestCase {
         let alert = app.alerts.firstMatch
         let back = app.nsh("terminal-back")
         let homeRow = app.nsh("connection-card-\(name)")
-        let deadline = Date().addingTimeInterval(20)
-        while !homeRow.exists && Date() < deadline {
+
+        // Phase 1: wait for Save & Connect to dismiss the form and push TerminalScreen
+        // (or raise a fast-fail connection alert) so we don't exit early on Home.
+        let enteredTerminalDeadline = Date().addingTimeInterval(NSHFlow.timeout)
+        while !back.exists && !alert.exists && Date() < enteredTerminalDeadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        }
+
+        // Phase 2: return cleanly to Home and ensure both terminal and alert are gone.
+        var tappedBack = false
+        let returnDeadline = Date().addingTimeInterval(20)
+        while (!homeRow.exists || back.exists || alert.exists) && Date() < returnDeadline {
             if alert.exists {
                 let backToHome = alert.buttons["Back to Home"]
                 if backToHome.exists && backToHome.isHittable {
                     backToHome.tap()
-                    break
+                    tappedBack = true
+                    continue
                 }
                 let stayHere = alert.buttons["Stay here"]
                 if stayHere.exists && stayHere.isHittable {
@@ -83,9 +94,10 @@ final class NSHConnectionFlowUITest: XCTestCase {
                     continue
                 }
             }
-            if back.exists && back.isHittable {
+            if !tappedBack && back.exists && back.isHittable {
                 back.tap()
-                break
+                tappedBack = true
+                continue
             }
             RunLoop.current.run(until: Date().addingTimeInterval(0.25))
         }
