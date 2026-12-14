@@ -395,6 +395,8 @@ pub(crate) struct TmuxStart {
     /// The terminal is on screen with the app in front: the attach pins
     /// its window. Else it attaches unpinned and pins once shown.
     pub pinned: bool,
+    /// True if the app was already in the background before the attach finished.
+    pub app_backgrounded: bool,
     /// Run as mosh's sidecar instead of the terminal's controller.
     pub sidecar: Option<SidecarStart>,
 }
@@ -523,6 +525,7 @@ async fn run(
         attach_stall,
         inbound,
         pinned,
+        app_backgrounded,
         sidecar,
     } = start;
     if sidecar.is_some() {
@@ -568,6 +571,9 @@ async fn run(
     if !pinned {
         // Nobody looks at this terminal: attach without taking the window.
         task.controller.release_window_pins(now);
+    }
+    if app_backgrounded {
+        task.controller.app_background(now);
     }
     // Reading first, no discovery: tmux isn't running yet. Its first
     // %session-changed starts the attach.

@@ -1102,6 +1102,11 @@ impl CoreSessions {
         self.sessions.reconnect(session);
     }
 
+    /// Promotes a quiet background auto-connect session to interactive mode.
+    pub fn promote_interactive(&self, session: u64) {
+        self.sessions.promote_interactive(session);
+    }
+
     /// The session's connection was saved while it runs (B329): its next
     /// connect goes to `spec`'s address, user and proxy.
     pub fn respec(&self, session: u64, spec: SessionSpec) {

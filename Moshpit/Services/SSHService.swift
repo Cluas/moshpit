@@ -229,7 +229,7 @@ actor SSHService {
     /// here only affects re-foreground: reconnects that happen while the app
     /// STAYS foregrounded still hit `secretCache`/`seBlobCache` and never
     /// re-prompt, exactly as before.
-    func clearAllCachedSecrets() {
+    func clearAllCachedSecrets() async {
         secretCache.removeAll()
         seBlobCache.removeAll()
         connectionRefs.removeAll()
@@ -239,6 +239,12 @@ actor SSHService {
         // undone by whichever reconnect happened to be mid-keychain.
         secretResolutions.removeAll()
         seResolutions.removeAll()
+        await keychain.clearBatchBiometry()
+    }
+
+    /// Prompts biometry / passcode once to share authentication across a warm batch.
+    func prepareBatchBiometry(reason: String) async -> Bool {
+        await keychain.prepareBatchBiometry(reason: reason)
     }
 
     init(keychain: KeychainService,

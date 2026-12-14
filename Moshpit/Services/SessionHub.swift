@@ -774,7 +774,7 @@ final class SessionHub {
         if case .connected = active.viewModel.status {
             m.state = .live
             m.connectedAt = Date()
-            if !quietAuto {
+            if !active.quietAuto {
                 signedIn(active.connection)
             }
         } else {
@@ -814,6 +814,7 @@ final class SessionHub {
         guard let active = sessions[connectionId] else { return }
         let wasQuiet = active.quietAuto
         active.promoteToInteractive()
+        active.rust?.promoteInteractive()
         if wasQuiet, case .connected = active.viewModel.status {
             signedIn(active.connection)
         }
@@ -823,6 +824,7 @@ final class SessionHub {
     /// next network change, foreground return, or manual tap.
     func retireQuietFailure(_ connectionId: UUID) async {
         guard let active = sessions[connectionId],
+              active.quietAuto,
               visibleSession !== active else { return }
         switch active.viewModel.status {
         case .failed, .disconnected, .ended:

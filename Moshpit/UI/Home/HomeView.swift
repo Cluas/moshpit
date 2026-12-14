@@ -708,9 +708,10 @@ struct HomeView: View {
         }
     }
 
-    /// Clears a dead/failed card back to SAVED on explicit user request.
+    /// Clears a dead/failed card back to SAVED on explicit user request without
+    /// writing a permanent pause (pull-to-refresh or network changes wake it again).
     private func dismissDead(_ id: UUID) {
-        AutoConnectCoordinator.shared.markPaused(id)
+        AutoConnectCoordinator.shared.markDormantForCurrentGen(id)
         Haptics.tap()
         Task {
             monitor.untrack(connectionId: id, keepWaitingCards: true)

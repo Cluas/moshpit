@@ -95,9 +95,10 @@ pub(crate) enum Msg {
     NetworkChanged,
     /// The device was unlocked: a keychain locked before can be read.
     Unlocked,
-    /// The tmux server's prefix, as the mosh sidecar read it (B362).
+    /// The mosh grid when the session was asked to open.
     MoshPrefix(String),
     Visible(bool),
+    PromoteInteractive,
     /// The connection was saved with another address, user, proxy or way
     /// through another connection (B329, F1): the next connect goes there.
     Respec {
@@ -876,9 +877,9 @@ impl Actor {
             foreground,
             now,
         );
-        if spec.non_interactive {
-            life.set_visible(false, now);
-        }
+        // Every Actor starts off-screen (`visible: false`); it switches to
+        // visible only when a terminal screen explicitly presents it.
+        life.set_visible(false, now);
         let grid = spec.initial_grid;
         // A jump host connection of the session's own (F1).
         let mut services = services;
@@ -1159,6 +1160,9 @@ impl Actor {
             Msg::Unlocked => self.life.unlocked(now),
             Msg::MoshPrefix(key) => self.mosh_prefix = prefix_bytes(&key),
             Msg::Visible(visible) => self.set_visible(visible),
+            Msg::PromoteInteractive => {
+                self.spec.non_interactive = false;
+            }
             Msg::Respec { target, proxy, hop } => self.saved = Some((target, proxy, hop)),
             Msg::AnswerHostKey { prompt, trust } => {
                 if let Some((generation, reply)) = self.prompts.remove(&prompt) {
@@ -2829,6 +2833,7 @@ impl Actor {
                 // The sidecar's chatter is no proof that mosh is alive.
                 inbound: Arc::new(AtomicU64::new(0)),
                 pinned,
+                app_backgrounded: !self.life.is_foreground(),
                 sidecar: Some(SidecarStart {
                     layouts_before_renderer: control.layouts_before_renderer.take(),
                     renderer_pid: control.renderer_pid,
@@ -3537,6 +3542,7 @@ impl Actor {
             attach_stall: self.timing.attach_stall,
             inbound: self.inbound.clone(),
             pinned: self.pinned(),
+            app_backgrounded: !self.life.is_foreground(),
             sidecar: None,
         };
         let me = self.me.clone();
@@ -6655,6 +6661,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_delivery_in_the_background_waits_for_the_transports_answer() {
         let (mut actor, _events) = live_actor(false);
+        actor.set_visible(true);
         let now = actor.now();
         actor.life.background(now);
         while actor.life.poll_action().is_some() {}
@@ -7568,10 +7575,27 @@ mod tests {
         );
         assert!(seen.try_recv().is_err(), "no HostKeyPrompt emitted");
 
-        // Promoting to interactive restores prompting.
-        actor.handle(Msg::Visible(true)).await;
+        // Off-screen by default until explicitly shown.
+        assert_eq!(
+            actor.life.active_keepalive_interval(),
+            Timing::default().background_keepalive_interval
+        );
+
+        // Promoting to interactive clears `non_interactive` without needing visibility.
+        actor.handle(Msg::PromoteInteractive).await;
         assert!(!actor.spec.non_interactive);
+        assert_eq!(
+            actor.life.active_keepalive_interval(),
+            Timing::default().background_keepalive_interval
+        );
         let (_interactive_prompt, interactive_questions) = actor.attempt_prompts(2);
         assert!(interactive_questions.is_some());
+
+        // Becoming visible tightens keepalive.
+        actor.handle(Msg::Visible(true)).await;
+        assert_eq!(
+            actor.life.active_keepalive_interval(),
+            Timing::default().keepalive_interval
+        );
     }
 }

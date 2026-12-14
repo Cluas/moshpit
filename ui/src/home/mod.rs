@@ -10,8 +10,10 @@
 //! - CONNECTIONS: a card per host with a session, in the order they were
 //!   saved. Its head (the host's mark, name, transport, `user@host · 3h`,
 //!   a "1 waiting" badge, ⋯) over what it has: its agents by state, the
-//!   idle ones folded into one row, a few other panes, the way to all its
-//!   sessions; or one row saying it connects, is lost, failed, or stalled.
+//!   idle ones folded into one row, or other panes when no agents run on
+//!   the host, plus the way to all its sessions (with multiple live hosts,
+//!   cards without active agents fold to `home-card-expand-<connection>`);
+//!   or one row saying it connects, is lost, failed, or stalled.
 //! - SAVED: one card, a row per host that is not connected.
 //!
 //! No version line, no tagline, no grid on a Home with hosts; the empty
@@ -393,6 +395,10 @@ pub(crate) struct Ctx {
     tell: Tell,
     /// By connection: what the page last said of its lists.
     trees: Signal<HashMap<String, TreeState>>,
+    /// Per-session manual expand/collapse overrides for host cards.
+    cards: Signal<HashMap<String, bool>>,
+    /// Number of currently connected hosts carrying a multiplexer.
+    live_count: Memo<usize>,
     /// Unix seconds, ticking every half minute.
     pub(crate) now: Signal<f64>,
     /// The row whose swipe tray is open (one at a time on the page).
@@ -456,6 +462,24 @@ impl Ctx {
         let id = id.to_owned();
         self.trees.update(move |trees| {
             trees.insert(id, next);
+        });
+    }
+
+    /// Whether host card `connection` should show its full body vs a compact single-row summary.
+    pub(crate) fn card_expanded(&self, connection: &model::Connection, fallback: &str) -> bool {
+        let live_hosts = self.live_count.get();
+        if let Some(open) = self.cards.with(|cards| cards.get(&connection.id).copied()) {
+            return open;
+        }
+        model::has_active_agents(connection, fallback) || live_hosts <= 1
+    }
+
+    /// Toggles a host card's in-session manual expansion state with layout animation.
+    pub(crate) fn toggle_card(&self, id: &str, currently_open: bool) {
+        animate_rows();
+        let id = id.to_owned();
+        self.cards.update(move |cards| {
+            cards.insert(id, !currently_open);
         });
     }
 }
@@ -583,9 +607,21 @@ pub fn HomeScreen(props: ScreenProps) -> impl IntoElement {
         })
     };
     let creatures = computed(move || pet_view.with(|v| pet::creatures(v.as_ref())));
+    let live_count = computed(move || {
+        state.with(|s| {
+            s.as_ref().map_or(0, |s| {
+                s.connections
+                    .iter()
+                    .filter(|c| c.link == model::Link::Live && c.control.is_some())
+                    .count()
+            })
+        })
+    });
     let ctx = Ctx {
         tell: tell_host(channel),
         trees,
+        cards: signal(HashMap::new()),
+        live_count,
         now,
         open: signal(None),
         pet: pet_ctx,

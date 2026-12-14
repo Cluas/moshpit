@@ -1681,26 +1681,49 @@ pub fn host_rows(connection: &Connection, idle_expanded: bool, fallback: &str) -
             rows.extend(idle.into_iter().map(HostRow::Agent));
         }
     }
-    let others = control
-        .panes_in_tree_order()
-        .into_iter()
-        .filter(|pane| !agents.iter().any(|a| a.pane == pane.id))
-        .take(OTHER_PANES_SHOWN)
-        .map(|pane| {
-            let named = pane_title(control, pane, fallback);
-            HostRow::Other(OtherPane {
-                pane: pane.id.clone(),
-                program: named.program,
-                title: named.title,
-                path: pane.path.clone(),
-            })
-        });
-    rows.extend(others);
+    if agents.is_empty() {
+        let others = control
+            .panes_in_tree_order()
+            .into_iter()
+            .take(OTHER_PANES_SHOWN)
+            .map(|pane| {
+                let named = pane_title(control, pane, fallback);
+                HostRow::Other(OtherPane {
+                    pane: pane.id.clone(),
+                    program: named.program,
+                    title: named.title,
+                    path: pane.path.clone(),
+                })
+            });
+        rows.extend(others);
+    }
     rows.push(HostRow::All {
         mux: control.mux,
         count: control.sessions.len(),
     });
     rows
+}
+
+/// Whether `connection` is live with a multiplexer and has at least one active or finished agent.
+pub fn has_active_agents(connection: &Connection, fallback: &str) -> bool {
+    lists_agents(connection)
+        && agent_rows(connection, fallback).iter().any(|a| {
+            matches!(
+                a.state,
+                AgentState::NeedsYou | AgentState::Working | AgentState::Done
+            )
+        })
+}
+
+/// Number of idle agents on `connection`.
+pub fn idle_agent_count(connection: &Connection, fallback: &str) -> usize {
+    if !lists_agents(connection) {
+        return 0;
+    }
+    agent_rows(connection, fallback)
+        .iter()
+        .filter(|a| a.state == AgentState::Idle)
+        .count()
 }
 
 /// What the top of Home says (§6.1, structure 2): the NEEDS YOU section

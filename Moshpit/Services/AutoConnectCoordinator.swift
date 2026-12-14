@@ -30,7 +30,8 @@ final class AutoConnectCoordinator {
 
     static let maxWarmHosts = 5
     static let maxConcurrentHandshakes = 3
-    private static let backoffDelays: [Duration] = [.seconds(3), .seconds(12), .seconds(45)]
+    private static let backoffBaseSeconds: [Double] = [3, 12, 45]
+    private static let dormantRecoverySeconds: TimeInterval = 90
 
     private static let enabledKey = "moshpit.autoconnect.enabled"
     private static let pausedKey = "moshpit.autoconnect.pausedIds"
@@ -57,14 +58,17 @@ final class AutoConnectCoordinator {
     @ObservationIgnored private var inFlight = Set<UUID>()
     @ObservationIgnored private var activeSlots = 0
     @ObservationIgnored private var slotWaiters: [CheckedContinuation<Void, Never>] = []
+    @ObservationIgnored private var busyBuckets = Set<String>()
+    @ObservationIgnored private var bucketWaiters: [String: [CheckedContinuation<Void, Never>]] = [:]
     @ObservationIgnored private var retryCounts: [UUID: Int] = [:]
     @ObservationIgnored private var retryTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var dormantAtNetworkGen: [UUID: Int] = [:]
+    @ObservationIgnored private var dormantSince: [UUID: Date] = [:]
     @ObservationIgnored private var networkGen = 0
-    @ObservationIgnored private var backgroundedAt: Date?
     @ObservationIgnored private var biometryCancelledThisForeground = false
     @ObservationIgnored private var accessCache: [String: KeychainService.SecretAccess] = [:]
     @ObservationIgnored private var probeTask: Task<Void, Never>?
+    @ObservationIgnored private var batchBiometryTask: Task<Bool, Never>?
 
     private init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -106,6 +110,7 @@ final class AutoConnectCoordinator {
             pausedIds.remove(id)
             savePaused()
             dormantAtNetworkGen.removeValue(forKey: id)
+            dormantSince.removeValue(forKey: id)
             retryCounts.removeValue(forKey: id)
         }
         revision &+= 1
@@ -114,6 +119,7 @@ final class AutoConnectCoordinator {
     func markPaused(_ id: UUID) {
         cancelRetries(for: id)
         dormantAtNetworkGen.removeValue(forKey: id)
+        dormantSince.removeValue(forKey: id)
         retryCounts.removeValue(forKey: id)
         if pausedIds.insert(id).inserted {
             savePaused()
@@ -121,9 +127,19 @@ final class AutoConnectCoordinator {
         }
     }
 
+    /// Suppresses automatic reconnects only until the current network generation
+    /// changes, recovery interval elapses, or the user refreshes/reopens the host.
+    func markDormantForCurrentGen(_ id: UUID) {
+        cancelRetries(for: id)
+        retryCounts.removeValue(forKey: id)
+        dormantAtNetworkGen[id] = networkGen
+        dormantSince[id] = Date()
+    }
+
     func markActive(_ id: UUID) {
         cancelRetries(for: id)
         dormantAtNetworkGen.removeValue(forKey: id)
+        dormantSince.removeValue(forKey: id)
         retryCounts.removeValue(forKey: id)
         if pausedIds.remove(id) != nil {
             savePaused()
@@ -134,26 +150,23 @@ final class AutoConnectCoordinator {
     // MARK: - App Lifecycle & Network Events
 
     func onBackground() {
-        backgroundedAt = Date()
         probeTask?.cancel()
         probeTask = nil
-        for task in retryTasks.values {
-            task.cancel()
-        }
-        retryTasks.removeAll()
+        batchBiometryTask?.cancel()
+        batchBiometryTask = nil
+        cancelAllRetries()
     }
 
     func onForeground(connections: [ServerConnection], store: ConnectionStore, keys: SSHKeyStore,
                       keychain: KeychainService, hub: SessionHub, settings: AppSettings,
                       themes: ThemeStore, monitor: AgentActivityMonitor) {
         biometryCancelledThisForeground = false
-        accessCache.removeAll()
+        batchBiometryTask?.cancel()
+        batchBiometryTask = nil
         probeTask?.cancel()
         probeTask = nil
-        if let left = backgroundedAt, Date().timeIntervalSince(left) > 60 {
-            dormantAtNetworkGen.removeAll()
-        }
-        backgroundedAt = nil
+        pruneExpiredDormancy()
+        retainResolvedAccessCache()
         scheduleIfNeeded(connections: connections, store: store, keys: keys, keychain: keychain,
                          hub: hub, settings: settings, themes: themes, monitor: monitor)
     }
@@ -163,7 +176,9 @@ final class AutoConnectCoordinator {
                           themes: ThemeStore, monitor: AgentActivityMonitor) {
         networkGen &+= 1
         dormantAtNetworkGen.removeAll()
+        dormantSince.removeAll()
         retryCounts.removeAll()
+        retainResolvedAccessCache()
         cancelAllRetries()
         scheduleIfNeeded(connections: connections, store: store, keys: keys, keychain: keychain,
                          hub: hub, settings: settings, themes: themes, monitor: monitor)
@@ -174,13 +189,33 @@ final class AutoConnectCoordinator {
                         themes: ThemeStore, monitor: AgentActivityMonitor) {
         networkGen &+= 1
         dormantAtNetworkGen.removeAll()
+        dormantSince.removeAll()
         retryCounts.removeAll()
         accessCache.removeAll()
         probeTask?.cancel()
         probeTask = nil
+        batchBiometryTask?.cancel()
+        batchBiometryTask = nil
         cancelAllRetries()
         scheduleIfNeeded(connections: connections, store: store, keys: keys, keychain: keychain,
                          hub: hub, settings: settings, themes: themes, monitor: monitor)
+    }
+
+    private func pruneExpiredDormancy(now: Date = Date()) {
+        let expired = dormantSince.compactMap { id, since in
+            now.timeIntervalSince(since) >= Self.dormantRecoverySeconds ? id : nil
+        }
+        for id in expired {
+            dormantSince.removeValue(forKey: id)
+            dormantAtNetworkGen.removeValue(forKey: id)
+            retryCounts.removeValue(forKey: id)
+        }
+    }
+
+    private func retainResolvedAccessCache() {
+        accessCache = accessCache.filter {
+            $0.value == .unlocked || $0.value == .biometryRequired
+        }
     }
 
     // MARK: - Scheduling & Biometry Storm Guard
@@ -192,6 +227,7 @@ final class AutoConnectCoordinator {
         guard UIApplication.shared.applicationState != .background else { return }
         guard ProtectedDataFlag.app.isAvailable else { return }
 
+        pruneExpiredDormancy()
         let refsToProbe = uncachedRefs(in: connections)
         if refsToProbe.isEmpty {
             dispatchWarmSet(connections: connections, store: store, keys: keys, hub: hub,
@@ -204,11 +240,31 @@ final class AutoConnectCoordinator {
             let probed = await keychain.secretAccess(forRefs: refsToProbe)
             guard let self, !Task.isCancelled else { return }
             for (ref, access) in probed {
-                self.accessCache[ref] = access
+                if access == .locked {
+                    self.accessCache.removeValue(forKey: ref)
+                } else {
+                    self.accessCache[ref] = access
+                }
             }
             self.probeTask = nil
             self.dispatchWarmSet(connections: store.connections, store: store, keys: keys, hub: hub,
                                  settings: settings, themes: themes, monitor: monitor)
+        }
+    }
+
+    private func orderedCandidates(in connections: [ServerConnection]) -> [ServerConnection] {
+        connections.filter { conn in
+            guard conn.jumpHostOnly != true else { return false }
+            guard conn.lastConnectedAt != nil || policy(for: conn.id) == .pinned else { return false }
+            guard !pausedIds.contains(conn.id) else { return false }
+            guard policy(for: conn.id) != .manual else { return false }
+            guard !ConnectionDeletion.isUnderWay(conn.id) else { return false }
+            return true
+        }.sorted { lhs, rhs in
+            let lPinned = policy(for: lhs.id) == .pinned
+            let rPinned = policy(for: rhs.id) == .pinned
+            if lPinned != rPinned { return lPinned }
+            return (lhs.lastConnectedAt ?? .distantPast) > (rhs.lastConnectedAt ?? .distantPast)
         }
     }
 
@@ -218,12 +274,15 @@ final class AutoConnectCoordinator {
         let connById = Dictionary(uniqueKeysWithValues: connections.map { ($0.id, $0) })
 
         func appendIfNeeded(_ conn: ServerConnection) {
-            if conn.sshKeyId == nil, let ref = conn.keychainRef, accessCache[ref] == nil {
-                if seen.insert(ref).inserted { refs.append(ref) }
+            if conn.sshKeyId == nil, let ref = conn.keychainRef {
+                let cached = accessCache[ref]
+                if cached == nil || cached == .locked {
+                    if seen.insert(ref).inserted { refs.append(ref) }
+                }
             }
         }
 
-        for conn in connections where conn.jumpHostOnly != true {
+        for conn in orderedCandidates(in: connections).prefix(Self.maxWarmHosts * 2) {
             appendIfNeeded(conn)
             if let via = conn.viaConnectionId, let jump = connById[via] {
                 appendIfNeeded(jump)
@@ -239,135 +298,156 @@ final class AutoConnectCoordinator {
         guard UIApplication.shared.applicationState != .background else { return }
         guard ProtectedDataFlag.app.isAvailable else { return }
 
-        let targets = selectWarmSet(connections: connections, store: store, keys: keys)
-        var started = 0
-        for conn in targets {
-            let id = conn.id
-            if dormantAtNetworkGen[id] == networkGen { continue }
-            if inFlight.contains(id) { continue }
-            if retryTasks[id] != nil { continue }
-            if isAlreadyAliveOrDialing(id: id, hub: hub) { continue }
+        let plan = classifyWarmSet(connections: connections, store: store, keys: keys)
+        let pendingUnlocked = plan.unlocked.filter { shouldStartDial(id: $0.id, hub: hub) }
+        let pendingBiometry = plan.biometry.filter { shouldStartDial(id: $0.id, hub: hub) }
 
+        var started = 0
+        for conn in pendingUnlocked {
+            startQuietDial(connection: conn, store: store, keys: keys, hub: hub,
+                           settings: settings, themes: themes, monitor: monitor)
             started += 1
-            inFlight.insert(id)
-            let gen = networkGen
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                await self.dialQuietly(connection: conn, networkGen: gen, store: store, keys: keys,
-                                       hub: hub, settings: settings, themes: themes, monitor: monitor)
-            }
         }
         if started > 0 {
-            Log.ssh.info("autoconnect: selected=\(targets.count, privacy: .public) started=\(started, privacy: .public)")
+            Log.ssh.info("autoconnect: unlocked_selected=\(plan.unlocked.count, privacy: .public) started=\(started, privacy: .public)")
+        }
+
+        guard !pendingBiometry.isEmpty, !biometryCancelledThisForeground else { return }
+        let gen = networkGen
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let authSuccess: Bool
+            if let existing = self.batchBiometryTask {
+                authSuccess = await existing.value
+            } else {
+                let reason = String(localized: "Authenticate to reconnect your SSH sessions")
+                let task = Task<Bool, Never> {
+                    await SSHService.shared.prepareBatchBiometry(reason: reason)
+                }
+                self.batchBiometryTask = task
+                authSuccess = await task.value
+                if self.batchBiometryTask == task { self.batchBiometryTask = nil }
+            }
+            guard authSuccess else {
+                self.biometryCancelledThisForeground = true
+                return
+            }
+            guard self.enabled,
+                  UIApplication.shared.applicationState != .background,
+                  ProtectedDataFlag.app.isAvailable,
+                  self.networkGen == gen else { return }
+
+            var bioStarted = 0
+            for conn in pendingBiometry {
+                let id = conn.id
+                guard !self.pausedIds.contains(id),
+                      self.policy(for: id) != .manual,
+                      !ConnectionDeletion.isUnderWay(id),
+                      self.shouldStartDial(id: id, hub: hub) else { continue }
+                self.startQuietDial(connection: conn, store: store, keys: keys, hub: hub,
+                                    settings: settings, themes: themes, monitor: monitor)
+                bioStarted += 1
+            }
+            if bioStarted > 0 {
+                Log.ssh.info("autoconnect: biometry_batch_started=\(bioStarted, privacy: .public)")
+            }
         }
     }
 
-    /// Picks up to `maxWarmHosts` eligible hosts while preventing Face ID storms:
-    /// unlocked keys all proceed; hardware SEP keys are skipped; biometry-protected
-    /// items allow at most ONE shared credential group (single-flight 1 prompt).
+    private func shouldStartDial(id: UUID, hub: SessionHub) -> Bool {
+        if dormantAtNetworkGen[id] == networkGen { return false }
+        if inFlight.contains(id) { return false }
+        if retryTasks[id] != nil { return false }
+        if isAlreadyAliveOrDialing(id: id, hub: hub) { return false }
+        return true
+    }
+
+    private func startQuietDial(connection: ServerConnection, store: ConnectionStore,
+                                keys: SSHKeyStore, hub: SessionHub, settings: AppSettings,
+                                themes: ThemeStore, monitor: AgentActivityMonitor) {
+        let id = connection.id
+        inFlight.insert(id)
+        let gen = networkGen
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.dialQuietly(connection: connection, networkGen: gen, store: store, keys: keys,
+                                   hub: hub, settings: settings, themes: themes, monitor: monitor)
+        }
+    }
+
+    /// Picks up to `maxWarmHosts` eligible hosts: all unlocked targets plus
+    /// biometry-protected targets unlocked in a single shared batch prompt.
     func selectWarmSet(connections: [ServerConnection], store: ConnectionStore,
                        keys: SSHKeyStore) -> [ServerConnection] {
+        let plan = classifyWarmSet(connections: connections, store: store, keys: keys)
+        return plan.unlocked + plan.biometry
+    }
+
+    private func classifyWarmSet(connections: [ServerConnection], store: ConnectionStore,
+                                 keys: SSHKeyStore) -> (unlocked: [ServerConnection], biometry: [ServerConnection]) {
         let keyById = Dictionary(uniqueKeysWithValues: keys.keys.map { ($0.id, $0) })
         let connById = Dictionary(uniqueKeysWithValues: connections.map { ($0.id, $0) })
 
         enum AuthClass {
             case unlocked
-            case biometry(groupKey: String)
+            case biometry
             case skip
         }
 
-        func authClass(for conn: ServerConnection) -> AuthClass {
-            if store.secretMissing.contains(conn.id) { return .skip }
-            if let via = conn.viaConnectionId {
-                guard let jump = connById[via], !store.secretMissing.contains(jump.id) else {
-                    return .skip
-                }
-                if jump.authMethod == .key, jump.sshKeyAlgorithm == .seP256 { return .skip }
-                if let jumpKeyId = jump.sshKeyId {
-                    guard let jumpKey = keyById[jumpKeyId], !jumpKey.missing else { return .skip }
-                    if jumpKey.algorithm == .seP256 || jumpKey.requireBiometry { return .skip }
-                } else {
-                    guard let jRef = jump.keychainRef, accessCache[jRef] == .unlocked else {
-                        return .skip
-                    }
-                }
+        func singleAuthClass(for target: ServerConnection) -> AuthClass {
+            if store.secretMissing.contains(target.id) { return .skip }
+            if target.authMethod == .key, let keyId = target.sshKeyId {
+                guard let record = keyById[keyId], !record.missing else { return .skip }
+                return record.requireBiometry ? .biometry : .unlocked
             }
-            if conn.authMethod == .key {
-                if conn.sshKeyAlgorithm == .seP256 { return .skip }
-                if let keyId = conn.sshKeyId {
-                    guard let record = keyById[keyId], !record.missing else { return .skip }
-                    if record.algorithm == .seP256 { return .skip }
-                    if record.requireBiometry {
-                        let ref = record.keychainRef ?? conn.keychainRef ?? record.id.uuidString
-                        return .biometry(groupKey: ref)
-                    }
-                    return .unlocked
-                }
-            }
-            guard let ref = conn.keychainRef else { return .skip }
+            guard let ref = target.keychainRef else { return .skip }
             switch accessCache[ref] {
             case .unlocked:
                 return .unlocked
             case .biometryRequired:
-                return .biometry(groupKey: ref)
-            case .missing, nil:
+                return .biometry
+            case .missing, .locked, nil:
                 return .skip
             }
         }
 
-        let ordered = connections.filter { conn in
-            guard conn.jumpHostOnly != true else { return false }
-            guard conn.lastConnectedAt != nil || policy(for: conn.id) == .pinned else { return false }
-            guard !pausedIds.contains(conn.id) else { return false }
-            guard policy(for: conn.id) != .manual else { return false }
-            guard !ConnectionDeletion.isUnderWay(conn.id) else { return false }
-            return true
-        }.sorted { lhs, rhs in
-            let lPinned = policy(for: lhs.id) == .pinned
-            let rPinned = policy(for: rhs.id) == .pinned
-            if lPinned != rPinned { return lPinned }
-            return (lhs.lastConnectedAt ?? .distantPast) > (rhs.lastConnectedAt ?? .distantPast)
-        }
-
-        var biometryCounts: [String: Int] = [:]
-        var biometryItems: [(ServerConnection, String)] = []
-
-        for conn in ordered {
-            switch authClass(for: conn) {
-            case .biometry(let groupKey):
-                if !biometryCancelledThisForeground {
-                    biometryCounts[groupKey, default: 0] += 1
-                    biometryItems.append((conn, groupKey))
+        func effectiveAuthClass(for conn: ServerConnection) -> AuthClass {
+            let targetClass = singleAuthClass(for: conn)
+            if case .skip = targetClass { return .skip }
+            if let via = conn.viaConnectionId {
+                guard let jump = connById[via] else { return .skip }
+                let jumpClass = singleAuthClass(for: jump)
+                switch (jumpClass, targetClass) {
+                case (.skip, _), (_, .skip):
+                    return .skip
+                case (.unlocked, .unlocked):
+                    return .unlocked
+                case (.biometry, _), (.unlocked, .biometry):
+                    return .biometry
                 }
-            case .unlocked, .skip:
-                break
             }
+            return targetClass
         }
 
-        let chosenBiometryGroup: String? = biometryCounts.max { lhs, rhs in
-            if lhs.value != rhs.value { return lhs.value < rhs.value }
-            // Prefer the group appearing earliest in `ordered` (`> priority`).
-            let lIdx = biometryItems.firstIndex { $0.1 == lhs.key } ?? Int.max
-            let rIdx = biometryItems.firstIndex { $0.1 == rhs.key } ?? Int.max
-            return lIdx > rIdx
-        }?.key
+        let ordered = orderedCandidates(in: connections)
+        var unlocked: [ServerConnection] = []
+        var biometry: [ServerConnection] = []
 
-        var eligible: [ServerConnection] = []
         for conn in ordered {
-            switch authClass(for: conn) {
+            switch effectiveAuthClass(for: conn) {
             case .unlocked:
-                eligible.append(conn)
-            case .biometry(let groupKey):
-                if !biometryCancelledThisForeground, groupKey == chosenBiometryGroup {
-                    eligible.append(conn)
+                unlocked.append(conn)
+            case .biometry:
+                if !biometryCancelledThisForeground {
+                    biometry.append(conn)
                 }
             case .skip:
                 break
             }
-            if eligible.count >= Self.maxWarmHosts { break }
+            if unlocked.count + biometry.count >= Self.maxWarmHosts { break }
         }
-        Log.ssh.info("autoconnect: ordered=\(ordered.count, privacy: .public) selected=\(eligible.count, privacy: .public)")
-        return eligible
+        Log.ssh.info("autoconnect: ordered=\(ordered.count, privacy: .public) unlocked=\(unlocked.count, privacy: .public) biometry=\(biometry.count, privacy: .public)")
+        return (unlocked, biometry)
     }
 
     // MARK: - Execution & Silent Backoff
@@ -382,12 +462,28 @@ final class AutoConnectCoordinator {
         }
     }
 
+    private func bucketKey(for conn: ServerConnection) -> String {
+        if let via = conn.viaConnectionId {
+            return "via:\(via.uuidString)"
+        }
+        return "host:\(conn.host.lowercased()):\(conn.port)"
+    }
+
+    private func jitteredDelay(baseSeconds: Double) -> Duration {
+        let jitter = Double.random(in: 0.75...1.25)
+        return .milliseconds(Int((baseSeconds * jitter * 1000).rounded()))
+    }
+
     private func dialQuietly(connection: ServerConnection, networkGen gen: Int,
                              store: ConnectionStore, keys: SSHKeyStore, hub: SessionHub,
                              settings: AppSettings, themes: ThemeStore,
                              monitor: AgentActivityMonitor) async {
         let id = connection.id
         defer { inFlight.remove(id) }
+
+        let bucket = bucketKey(for: connection)
+        await acquireBucket(bucket)
+        defer { releaseBucket(bucket) }
 
         await acquireSlot()
         defer { releaseSlot() }
@@ -412,6 +508,7 @@ final class AutoConnectCoordinator {
         if case .connected = session.viewModel.status {
             retryCounts.removeValue(forKey: id)
             dormantAtNetworkGen.removeValue(forKey: id)
+            dormantSince.removeValue(forKey: id)
             monitor.trackWhenReady(connection: latest, session: session)
             HostCare.shared.tend(latest)
             return
@@ -423,6 +520,16 @@ final class AutoConnectCoordinator {
         let retryable = session.lastFailureRetryable && !session.lastFailureBiometryCancelled
         await hub.retireQuietFailure(id)
 
+        if !retryable, !session.lastFailureBiometryCancelled, let via = latest.viaConnectionId {
+            let now = Date()
+            for sibling in store.connections where sibling.viaConnectionId == via && sibling.id != id {
+                cancelRetries(for: sibling.id)
+                retryCounts.removeValue(forKey: sibling.id)
+                dormantAtNetworkGen[sibling.id] = gen
+                dormantSince[sibling.id] = now
+            }
+        }
+
         guard hub.visibleSession !== session,
               retryable,
               enabled,
@@ -432,9 +539,9 @@ final class AutoConnectCoordinator {
               gen == networkGen else { return }
 
         let attempt = retryCounts[id] ?? 0
-        if attempt < Self.backoffDelays.count {
+        if attempt < Self.backoffBaseSeconds.count {
             retryCounts[id] = attempt + 1
-            let delay = Self.backoffDelays[attempt]
+            let delay = jitteredDelay(baseSeconds: Self.backoffBaseSeconds[attempt])
             retryTasks[id] = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: delay)
                 guard let self, !Task.isCancelled else { return }
@@ -446,10 +553,35 @@ final class AutoConnectCoordinator {
             }
         } else {
             dormantAtNetworkGen[id] = gen
+            dormantSince[id] = Date()
         }
     }
 
-    // MARK: - Concurrency Semaphore & Persistence Helpers
+    // MARK: - Concurrency Semaphores & Persistence Helpers
+
+    private func acquireBucket(_ key: String) async {
+        if !busyBuckets.contains(key) {
+            busyBuckets.insert(key)
+            return
+        }
+        await withCheckedContinuation { continuation in
+            bucketWaiters[key, default: []].append(continuation)
+        }
+    }
+
+    private func releaseBucket(_ key: String) {
+        if var waiters = bucketWaiters[key], !waiters.isEmpty {
+            let next = waiters.removeFirst()
+            if waiters.isEmpty {
+                bucketWaiters.removeValue(forKey: key)
+            } else {
+                bucketWaiters[key] = waiters
+            }
+            next.resume()
+        } else {
+            busyBuckets.remove(key)
+        }
+    }
 
     private func acquireSlot() async {
         if activeSlots < Self.maxConcurrentHandshakes {

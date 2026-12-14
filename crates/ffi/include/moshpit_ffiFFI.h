@@ -1584,6 +1584,11 @@ void uniffi_moshpit_ffi_fn_method_coresessions_network_changed(uint64_t ptr, Rus
 void uniffi_moshpit_ffi_fn_method_coresessions_paste(uint64_t ptr, uint64_t session, RustBuffer pane, RustBuffer text, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_FN_METHOD_CORESESSIONS_PROMOTE_INTERACTIVE
+#define UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_FN_METHOD_CORESESSIONS_PROMOTE_INTERACTIVE
+void uniffi_moshpit_ffi_fn_method_coresessions_promote_interactive(uint64_t ptr, uint64_t session, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_FN_METHOD_CORESESSIONS_RECONNECT
 #define UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_FN_METHOD_CORESESSIONS_RECONNECT
 void uniffi_moshpit_ffi_fn_method_coresessions_reconnect(uint64_t ptr, uint64_t session, RustCallStatus *_Nonnull out_status
@@ -4677,6 +4682,12 @@ uint16_t uniffi_moshpit_ffi_checksum_method_coresessions_network_changed(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_CHECKSUM_METHOD_CORESESSIONS_PASTE
 #define UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_CHECKSUM_METHOD_CORESESSIONS_PASTE
 uint16_t uniffi_moshpit_ffi_checksum_method_coresessions_paste(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_CHECKSUM_METHOD_CORESESSIONS_PROMOTE_INTERACTIVE
+#define UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_CHECKSUM_METHOD_CORESESSIONS_PROMOTE_INTERACTIVE
+uint16_t uniffi_moshpit_ffi_checksum_method_coresessions_promote_interactive(void
     
 );
 #endif

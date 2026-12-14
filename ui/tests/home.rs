@@ -414,8 +414,8 @@ fn what_the_user_does_reaches_the_host() {
             json!({"ev": "pane", "connection": BOX, "pane": "%1"}),
         ),
         (
-            format!("id:home-pane-{BOX}-%5"),
-            json!({"ev": "pane", "connection": BOX, "pane": "%5"}),
+            format!("id:home-pane-{BOX}-%3"),
+            json!({"ev": "pane", "connection": BOX, "pane": "%3"}),
         ),
         (
             "id:connection-card-gpu-01".to_owned(),
@@ -2319,5 +2319,34 @@ fn agent_filter_pills_filter_radar_and_disambiguate_duplicate_windows() {
         "expected #1 disambiguation prefix in {:?}",
         app.screen().texts()
     );
+    channel.close();
+}
+
+#[test]
+fn idle_host_folds_when_multiple_hosts_are_live_and_expands_on_tap() {
+    let (mut app, channel, _) = phone(Params::default());
+    let _heard = hear(&channel);
+
+    let active_host = home_fixture::herdr_host();
+    let mut idle_host = home_fixture::tmux_host();
+    idle_host.id = "c-idle-mac".into();
+    idle_host.name = "mac-box".into();
+    if let Some(ctrl) = idle_host.control.as_mut() {
+        // Keep only the idle pane %2 and non-agent shell panes (0 active/done agents).
+        ctrl.panes.retain(|p| p.id != "%1" && p.id != "%3");
+        ctrl.hooks.retain(|h| h.pane == "%2");
+    }
+
+    show(&mut app, &channel, vec![active_host, idle_host]);
+
+    // Active host stays expanded while 0-active host folds into a single compact row.
+    find(&mut app, &format!("id:home-pane-{GPU}-w1:p1"));
+    find(&mut app, "id:home-card-expand-c-idle-mac");
+    assert!(!app.screen().matches("id:home-all-c-idle-mac").unwrap());
+
+    // Tapping the compact row expands the host card in place.
+    app.press("id:home-card-expand-c-idle-mac").unwrap();
+    find(&mut app, "id:home-all-c-idle-mac");
+    find(&mut app, "id:home-idle-c-idle-mac");
     channel.close();
 }

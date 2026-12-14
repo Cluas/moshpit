@@ -312,7 +312,7 @@ impl Lifecycle {
         self.timing.resume_in_place = on;
     }
 
-    fn active_keepalive_interval(&self) -> Duration {
+    pub(crate) fn active_keepalive_interval(&self) -> Duration {
         if self.visible {
             self.timing.keepalive_interval
         } else {

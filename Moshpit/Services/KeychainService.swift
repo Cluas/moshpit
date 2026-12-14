@@ -54,6 +54,7 @@ enum KeychainError: Error, Equatable, CustomStringConvertible {
 protocol KeychainBackend: Sendable {
     func save(secret: Data, account: String, requireBiometry: Bool) throws
     func load(account: String, prompt: String) throws -> Data
+    func load(account: String, prompt: String, context: LAContext?) throws -> Data
     func delete(account: String) throws
     func exists(account: String) -> Bool
     /// Change what an existing item holds and nothing else — its protection
@@ -90,6 +91,36 @@ extension KeychainBackend {
     /// A backend that can't read without asking says so.
     func loadSilently(account: String) throws -> Data {
         throw KeychainError.unhandled(errSecUnimplemented)
+    }
+
+    func load(account: String, prompt: String, context: LAContext?) throws -> Data {
+        try load(account: account, prompt: prompt)
+    }
+}
+
+private final class SendableLAContext: @unchecked Sendable {
+    let value: LAContext
+    init(_ value: LAContext) { self.value = value }
+}
+
+private final class BiometryMetaStore: @unchecked Sendable {
+    static let shared = BiometryMetaStore()
+    private static let key = "moshpit.keychain.biometryMeta"
+    private let lock = NSLock()
+    private let defaults = UserDefaults.standard
+
+    func get(_ ref: String) -> Bool? {
+        lock.lock(); defer { lock.unlock() }
+        let dict = defaults.dictionary(forKey: Self.key) as? [String: Bool]
+        return dict?[ref]
+    }
+
+    func set(_ ref: String, requiresBiometry: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        var dict = (defaults.dictionary(forKey: Self.key) as? [String: Bool]) ?? [:]
+        guard dict[ref] != requiresBiometry else { return }
+        dict[ref] = requiresBiometry
+        defaults.set(dict, forKey: Self.key)
     }
 }
 
@@ -215,13 +246,23 @@ final class SystemKeychainBackend: KeychainBackend {
     }
 
     func load(account: String, prompt: String) throws -> Data {
-        let context = LAContext()
-        context.localizedReason = prompt
+        try load(account: account, prompt: prompt, context: nil)
+    }
+
+    func load(account: String, prompt: String, context: LAContext?) throws -> Data {
+        let authContext = context ?? {
+            let fresh = LAContext()
+            fresh.localizedReason = prompt
+            return fresh
+        }()
+        if context != nil && authContext.localizedReason.isEmpty {
+            authContext.localizedReason = prompt
+        }
 
         var query = baseQuery(account: account)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
-        query[kSecUseAuthenticationContext as String] = context
+        query[kSecUseAuthenticationContext as String] = authContext
 
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
@@ -525,6 +566,8 @@ actor KeychainService {
     /// Coalesces concurrent interactive reads for the same `keychainRef` so
     /// multiple callers asking for one item trigger a single biometric prompt.
     private var inFlightLoads: [String: Task<Data, Error>] = [:]
+    private var cachedBatchContext: (context: SendableLAContext, expiresAt: Date)?
+    private var batchAuthTask: Task<SendableLAContext?, Never>?
 
     init(backend: KeychainBackend? = nil) {
         if let backend {
@@ -575,15 +618,16 @@ actor KeychainService {
     }
 
     /// Loads `ref` off-executor while coalescing concurrent callers for the
-    /// same `ref` onto one interactive read.
+    /// same `ref` onto one interactive read (reusing any valid pre-authorized batch context).
     private func loadData(forRef ref: String, reason: String) async throws -> Data {
         if let existing = inFlightLoads[ref] {
             return try await existing.value
         }
         let backend = self.backend
+        let sharedContext = validBatchContext()
         let task = Task<Data, Error> {
             try await Self.runInteractive {
-                try backend.load(account: ref, prompt: reason)
+                try backend.load(account: ref, prompt: reason, context: sharedContext?.value)
             }
         }
         inFlightLoads[ref] = task
@@ -595,6 +639,54 @@ actor KeychainService {
             if inFlightLoads[ref] == task { inFlightLoads[ref] = nil }
             throw error
         }
+    }
+
+    private func validBatchContext() -> SendableLAContext? {
+        guard let cached = cachedBatchContext, Date() < cached.expiresAt else {
+            cachedBatchContext = nil
+            return nil
+        }
+        return cached.context
+    }
+
+    private nonisolated static func evaluateBatchBiometry(reason: String) async -> SendableLAContext? {
+        await withCheckedContinuation { continuation in
+            authQueue.async {
+                let context = LAContext()
+                context.touchIDAuthenticationAllowableReuseDuration = 15
+                var authError: NSError?
+                guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authError) else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { success, _ in
+                    continuation.resume(returning: success ? SendableLAContext(context) : nil)
+                }
+            }
+        }
+    }
+
+    /// Evaluates biometric / passcode authentication once for a batch of warm connections.
+    func prepareBatchBiometry(reason: String) async -> Bool {
+        if validBatchContext() != nil { return true }
+        if let batchAuthTask {
+            return await batchAuthTask.value != nil
+        }
+        let task = Task<SendableLAContext?, Never> {
+            await Self.evaluateBatchBiometry(reason: reason)
+        }
+        batchAuthTask = task
+        let result = await task.value
+        if batchAuthTask == task { batchAuthTask = nil }
+        guard let result else { return false }
+        cachedBatchContext = (result, Date().addingTimeInterval(15))
+        return true
+    }
+
+    func clearBatchBiometry() {
+        batchAuthTask?.cancel()
+        batchAuthTask = nil
+        cachedBatchContext = nil
     }
 
     // MARK: - Password
@@ -686,19 +778,49 @@ actor KeychainService {
         case unlocked
         case biometryRequired
         case missing
+        case locked
     }
 
-    /// Classifies whether `ref` can be read without biometric UI
-    /// (`LAContext.interactionNotAllowed = true`).
+    nonisolated static func recordBiometryMetadata(forRef ref: String, requiresBiometry: Bool) {
+        BiometryMetaStore.shared.set(ref, requiresBiometry: requiresBiometry)
+    }
+
+    /// Classifies whether `ref` can be read without biometric UI.
+    ///
+    /// Prefers persisted non-sensitive biometry metadata so repeated foreground
+    /// checks never copy plaintext secrets into heap memory. Only unrecorded
+    /// legacy refs perform a one-time silent probe and wipe bytes immediately.
     func secretAccess(forRef ref: String) -> SecretAccess {
+        let isSystem = backend is SystemKeychainBackend
+        if isSystem && !ProtectedDataFlag.app.isAvailable {
+            return .locked
+        }
+        if isSystem, let recorded = BiometryMetaStore.shared.get(ref) {
+            return recorded ? .biometryRequired : .unlocked
+        }
         do {
-            _ = try backend.loadSilently(account: ref)
+            var data = try backend.loadSilently(account: ref)
+            if !data.isEmpty {
+                data.resetBytes(in: 0..<data.count)
+            }
+            if isSystem {
+                BiometryMetaStore.shared.set(ref, requiresBiometry: false)
+            }
             return .unlocked
         } catch KeychainError.interactionNotAllowed {
+            if isSystem && !ProtectedDataFlag.app.isAvailable {
+                return .locked
+            }
+            if isSystem {
+                BiometryMetaStore.shared.set(ref, requiresBiometry: true)
+            }
             return .biometryRequired
         } catch KeychainError.notFound {
             return .missing
         } catch {
+            if isSystem && !ProtectedDataFlag.app.isAvailable {
+                return .locked
+            }
             return .biometryRequired
         }
     }

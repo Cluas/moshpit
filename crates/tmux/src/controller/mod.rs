@@ -84,6 +84,9 @@ const LIST_WINDOWS: &str = "list-windows -a -F '#{session_id} #{window_id} #{win
 /// How many lines of history a pane's backfill replays (`backfillHistoryLines`).
 pub const BACKFILL_HISTORY_LINES: i64 = 400;
 
+/// Off-screen foreground interval before draining tmux `%pause` panes so agent state keeps updating.
+pub(crate) const PAUSED_DRAIN_MS: u64 = 5_000;
+
 /// The controller's knobs; [`Default`] gives the app's values. The timing
 /// ones are the Swift controller's injectable properties.
 #[derive(Debug, Clone, PartialEq)]
@@ -1023,7 +1026,24 @@ impl Controller {
             Action::Watchdog => self.watchdog_beat(),
             Action::PanePathTimeout(request) => self.pane_path_timed_out(request),
             Action::FlushTimeout(request) => self.flush_done(request),
+            Action::PausedDrain => self.drain_paused_panes(),
             Action::PasteSettled => self.paste_settled(),
+        }
+    }
+
+    fn drain_paused_panes(&mut self) {
+        if self.app_backgrounded
+            || !self.size.pins_released
+            || !self.snapshot.is_attached
+            || !self.config.renders_output
+            || self.paused_panes.is_empty()
+        {
+            return;
+        }
+        let paused: Vec<String> = self.paused_panes.iter().cloned().collect();
+        self.paused_panes.clear();
+        for pane in paused {
+            self.send(format!("refresh-client -A {pane}:continue"));
         }
     }
 
@@ -1097,6 +1117,7 @@ impl Controller {
         self.flow_control_supported = false;
         self.no_output_active = false;
         self.paused_panes.clear();
+        self.timers.cancel(&Slot::PausedDrain);
         self.backfills_in_flight.clear();
         self.pane_mode_watchers.clear();
         self.forget_snapshots();
@@ -1246,8 +1267,11 @@ impl Controller {
                 if is_valid_id(&pane_id) {
                     if self.size.pins_released {
                         // Background / non-visible pane flooding output: hold it paused
-                        // until the session becomes visible again.
+                        // and drain periodically while foregrounded so agent status stays live.
                         self.paused_panes.insert(pane_id);
+                        if !self.app_backgrounded && !self.timers.is_armed(&Slot::PausedDrain) {
+                            self.arm(Slot::PausedDrain, PAUSED_DRAIN_MS, Action::PausedDrain);
+                        }
                     } else {
                         // `on/off/continue/pause` is the vocabulary: the `:+`
                         // this once sent earned an %error and the pane stayed
@@ -1259,8 +1283,11 @@ impl Controller {
             Event::Continue { pane_id } => {
                 if is_valid_id(&pane_id) {
                     self.paused_panes.remove(&pane_id);
-                    // tmux dropped this pane's output while it was paused.
-                    self.resync_pane(&pane_id, true);
+                    // Only capture full pane content when visible; off-screen drain only
+                    // resumes `%output` for `bell_detectors`.
+                    if !self.size.pins_released {
+                        self.resync_pane(&pane_id, true);
+                    }
                 }
             }
             Event::PaneModeChanged { pane_id } => {
@@ -1274,6 +1301,7 @@ impl Controller {
                 self.flow_control_supported = false;
                 self.no_output_active = false;
                 self.paused_panes.clear();
+                self.timers.cancel(&Slot::PausedDrain);
                 self.close_pending_commands();
                 self.notify(Notification::ControlExited { reason });
             }

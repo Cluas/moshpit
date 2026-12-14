@@ -282,6 +282,10 @@ final class RustSessionDriver: RustSessionListener {
         }
     }
 
+    func promoteInteractive() {
+        if let id { core.sessions.promoteInteractive(session: id) }
+    }
+
     /// The connection was saved while this session runs (B329): its next
     /// connect — a reconnect after a drop, or the person's — goes to the
     /// saved address as the saved user, through the saved proxy, with the

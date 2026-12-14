@@ -1835,7 +1835,8 @@ fn background_flow_control_holds_paused_panes_and_suppresses_output_until_visibl
     rig.settle();
     assert!(rig.has("refresh-client -f pause-after=2"));
 
-    // While backgrounded to another host (`release_window_pins`), %pause holds until repin.
+    // While off-screen in the foreground (`release_window_pins`), %pause holds at first and
+    // drains at 5s without forcing a full-screen capture-pane resync.
     let before_pause = rig.commands.len();
     rig.with(|c, now| c.release_window_pins(now));
     rig.push("%pause %0\n");
@@ -1843,33 +1844,58 @@ fn background_flow_control_holds_paused_panes_and_suppresses_output_until_visibl
         !rig.since(before_pause)
             .iter()
             .any(|c| c == "refresh-client -A %0:continue"),
-        "paused pane stays quiet while off-screen: {:?}",
+        "paused pane holds initially while off-screen: {:?}",
         rig.since(before_pause)
     );
+    let before_drain = rig.commands.len();
+    rig.wait(5_000);
+    rig.push("%continue %0\n");
+    let drain_cmds = rig.since(before_drain);
+    assert!(
+        drain_cmds
+            .iter()
+            .any(|c| c == "refresh-client -A %0:continue"),
+        "expected throttled 5s pause drain while foregrounded: {:?}",
+        drain_cmds
+    );
+    assert!(
+        !drain_cmds.iter().any(|c| c.starts_with("capture-pane")),
+        "off-screen drain should not issue full capture-pane resync: {:?}",
+        drain_cmds
+    );
 
-    // App background emits no-output; app foreground clears no-output without pinning.
+    // App background emits no-output and suppresses paused drain until app foreground.
+    rig.push("%pause %0\n");
     let before_bg = rig.commands.len();
     rig.with(|c, now| c.app_background(now));
+    rig.wait(5_000);
+    let bg_cmds = rig.since(before_bg);
+    assert!(bg_cmds.iter().any(|c| c == "refresh-client -f no-output"));
     assert!(
-        rig.since(before_bg)
-            .iter()
-            .any(|c| c == "refresh-client -f no-output")
+        !bg_cmds.iter().any(|c| c == "refresh-client -A %0:continue"),
+        "paused drain must stay suppressed while app is backgrounded: {:?}",
+        bg_cmds
     );
+
     let before_fg = rig.commands.len();
     rig.with(|c, now| c.app_foreground(now));
+    rig.wait(5_000);
+    let fg_cmds = rig.since(before_fg);
+    assert!(fg_cmds.iter().any(|c| c == "refresh-client -f !no-output"));
     assert!(
-        rig.since(before_fg)
-            .iter()
-            .any(|c| c == "refresh-client -f !no-output")
+        fg_cmds.iter().any(|c| c == "refresh-client -A %0:continue"),
+        "returning to foreground resumes throttled drain for paused panes: {:?}",
+        fg_cmds
     );
     assert!(
-        !rig.since(before_fg)
+        !fg_cmds
             .iter()
             .any(|c| c == "refresh-client -f !ignore-size"),
         "app_foreground should not claim window sizing"
     );
 
     // Coming back visible clears any held paused panes and !no-output if still active.
+    rig.push("%pause %0\n");
     rig.with(|c, now| c.app_background(now));
     let before_repin = rig.commands.len();
     rig.with(|c, now| c.repin_active_window(now));

@@ -294,7 +294,7 @@ pub(crate) fn host_row(host_row: HostRow, connection: &Connection, ctx: &Ctx) ->
 /// the card keeps its shape (a full-width row read as out of place on the
 /// card), and the action sits on the row whose list it adds to. The
 /// long-press menus keep theirs.
-fn new_session_button(mux: Mux, connection: &str, ctx: &Ctx) -> AnyElement {
+pub(crate) fn new_session_button(mux: Mux, connection: &str, ctx: &Ctx) -> AnyElement {
     crate::ui::button::pill_icon_button(
         "plus",
         match mux {

@@ -268,11 +268,21 @@ struct MoshpitApp: App {
             .onReceive(NotificationCenter.default.publisher(
                 for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
                 reloadStoresIfNeeded()
+                if scenePhase == .active || UIApplication.shared.applicationState != .background {
+                    hub.setForeground(true)
+                    if !suppressAutoConnect {
+                        AutoConnectCoordinator.shared.onForeground(
+                            connections: store.connections, store: store, keys: sshKeys,
+                            keychain: keychainHolder.service, hub: hub, settings: settings,
+                            themes: themes, monitor: monitor)
+                    }
+                }
             }
             // Start foreground return & store reloads during the SpringBoard zoom
             // transition (~300–500 ms before SwiftUI updates scenePhase to .active).
             .onReceive(NotificationCenter.default.publisher(
                 for: UIApplication.willEnterForegroundNotification)) { _ in
+                guard ProtectedDataFlag.app.isAvailable else { return }
                 reloadStoresIfNeeded()
                 hub.setForeground(true)
             }

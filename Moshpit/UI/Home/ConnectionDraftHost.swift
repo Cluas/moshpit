@@ -104,6 +104,7 @@ extension ConnectionDraft {
             case .password:
                 do {
                     try await keychain.savePassword(secrets.password, forRef: ref, requireBiometry: false)
+                    KeychainService.recordBiometryMetadata(forRef: ref, requiresBiometry: false)
                 } catch {
                     throw ConnectionKeychainFailure(secret: .password, error: error)
                 }
@@ -111,6 +112,7 @@ extension ConnectionDraft {
                 do {
                     try await keychain.savePrivateKey(ConnectionSecrets.storable(secrets.privateKeyPEM),
                                                       forRef: ref, requireBiometry: false)
+                    KeychainService.recordBiometryMetadata(forRef: ref, requiresBiometry: false)
                 } catch {
                     throw ConnectionKeychainFailure(secret: .key, error: error)
                 }

@@ -52,7 +52,13 @@ pub(crate) fn card(connection: ReadSignal<Connection>, ctx: Ctx) -> AnyElement {
         let (ctx, id) = (ctx.clone(), id.clone());
         computed(move || {
             let open = ctx.idle_open(&id);
-            connection.with(|c| card_body(c, open, &agent_word()))
+            connection.with(|c| {
+                let fallback = agent_word();
+                (
+                    card_body(c, open, &fallback),
+                    ctx.card_expanded(c, &fallback),
+                )
+            })
         })
     };
     let first = Cell::new(true);
@@ -70,7 +76,7 @@ pub(crate) fn card(connection: ReadSignal<Connection>, ctx: Ctx) -> AnyElement {
     let shown = {
         let ctx = ctx.clone();
         dynamic(move || {
-            let current = body.get();
+            let (current, expanded) = body.get();
             let prompt = consent_for_host.get();
             let connecting = matches!(current, Some(CardBody::Connecting { .. }));
             if !first.replace(false) {
@@ -86,7 +92,7 @@ pub(crate) fn card(connection: ReadSignal<Connection>, ctx: Ctx) -> AnyElement {
             let connection = connection.get_untracked();
             let ctx = ctx.clone();
             untracked(move || {
-                let main = body_view(current, &connection, &ctx);
+                let main = body_view(current, expanded, &connection, &ctx);
                 match prompt {
                     Some(prompt) => view()
                         .w_full()
@@ -633,7 +639,12 @@ fn lost_words(lost_at: f64, now: f64) -> String {
 }
 
 /// What a card shows under its head.
-fn body_view(body: Option<CardBody>, connection: &Connection, ctx: &Ctx) -> AnyElement {
+fn body_view(
+    body: Option<CardBody>,
+    expanded: bool,
+    connection: &Connection,
+    ctx: &Ctx,
+) -> AnyElement {
     let id = connection.id.clone();
     let name = connection.name.clone();
     let one = |r: crate::ui::row::Row| {
@@ -644,6 +655,31 @@ fn body_view(body: Option<CardBody>, connection: &Connection, ctx: &Ctx) -> AnyE
     };
     match body {
         None => view().into_element(),
+        Some(CardBody::Rows(_)) if !expanded => {
+            let Some(control) = connection.control.as_ref() else {
+                return view().into_element();
+            };
+            let fallback = super::agent_word();
+            let idle_count = super::model::idle_agent_count(connection, &fallback);
+            let title = match control.mux {
+                Mux::Tmux => t!("All sessions"),
+                Mux::Herdr => t!("All workspaces"),
+            };
+            let mut r = row(title)
+                .value(control.sessions.len().to_string())
+                .disclosure(move || false)
+                .side_action(rows::new_session_button(control.mux, &id, ctx))
+                .on_press({
+                    let ctx = ctx.clone();
+                    let id = id.clone();
+                    move || ctx.toggle_card(&id, false)
+                })
+                .test_id(&format!("home-card-expand-{id}"));
+            if idle_count > 0 {
+                r = r.subtitle(crate::plural!("%lld idle", idle_count as i64));
+            }
+            one(r)
+        }
         Some(CardBody::Rows(host_rows)) => section()
             .variant(SectionVariant::Plain)
             .rows(

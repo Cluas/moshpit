@@ -729,6 +729,8 @@ pub fn quick() -> Timing {
         bootstrap_timeout: Duration::from_secs(15),
         keepalive_interval: Duration::from_millis(1_500),
         inbound_proof: Duration::from_millis(1_400),
+        background_keepalive_interval: Duration::from_millis(1_500),
+        background_inbound_proof: Duration::from_millis(1_400),
         probe_timeout: Duration::from_millis(1_000),
         foreground_probe_timeout: Duration::from_millis(1_000),
         force_reconnect_after: Duration::from_secs(2),

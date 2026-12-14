@@ -2712,6 +2712,11 @@ public protocol CoreSessionsProtocol: AnyObject, Sendable {
     func paste(session: UInt64, pane: String, text: String) 
     
     /**
+     * Promotes a quiet background auto-connect session to interactive mode.
+     */
+    func promoteInteractive(session: UInt64) 
+    
+    /**
      * The person's "try again".
      */
     func reconnect(session: UInt64) 
@@ -3035,6 +3040,17 @@ open func paste(session: UInt64, pane: String, text: String)  {try! rustCall() {
         FfiConverterUInt64.lower(session),
         FfiConverterString.lower(pane),
         FfiConverterString.lower(text),$0
+    )
+}
+}
+    
+    /**
+     * Promotes a quiet background auto-connect session to interactive mode.
+     */
+open func promoteInteractive(session: UInt64)  {try! rustCall() {
+    uniffi_moshpit_ffi_fn_method_coresessions_promote_interactive(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(session),$0
     )
 }
 }
@@ -33230,6 +33246,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_moshpit_ffi_checksum_method_coresessions_paste() != 55320) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_moshpit_ffi_checksum_method_coresessions_promote_interactive() != 1766) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_moshpit_ffi_checksum_method_coresessions_reconnect() != 25331) {

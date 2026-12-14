@@ -1630,6 +1630,7 @@ impl Controller {
         self.release_window_pins(now);
         self.begin_input(now);
         self.app_backgrounded = true;
+        self.timers.cancel(&Slot::PausedDrain);
         if self.snapshot.is_attached
             && self.config.renders_output
             && self.flow_control_supported
@@ -1650,6 +1651,16 @@ impl Controller {
             self.send("refresh-client -f !no-output".to_owned());
             self.no_output_active = false;
         }
+        if self.size.pins_released
+            && !self.paused_panes.is_empty()
+            && !self.timers.is_armed(&Slot::PausedDrain)
+        {
+            self.arm(
+                Slot::PausedDrain,
+                super::PAUSED_DRAIN_MS,
+                Action::PausedDrain,
+            );
+        }
         self.finish_input();
     }
 
@@ -1664,6 +1675,7 @@ impl Controller {
 
     fn repin_active_window_now(&mut self) {
         self.app_backgrounded = false;
+        self.timers.cancel(&Slot::PausedDrain);
         if self.snapshot.is_attached && self.config.renders_output {
             if self.no_output_active {
                 self.send("refresh-client -f !no-output".to_owned());

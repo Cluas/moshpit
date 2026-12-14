@@ -119,6 +119,11 @@ impl Sessions {
         self.send(id, Msg::Connect { interactive: true });
     }
 
+    /// Promotes a quiet background auto-connect session to interactive mode.
+    pub fn promote_interactive(&self, id: SessionId) {
+        self.send(id, Msg::PromoteInteractive);
+    }
+
     /// The session's connection was saved while it runs (B329): its next
     /// connect — a reconnect after a drop, or the person's — goes to
     /// `spec`'s address as `spec`'s user, through `spec`'s proxy or jump
