@@ -667,10 +667,10 @@ mod tests {
                         check_path(std::slice::from_ref(p), scale);
                     }
                 }
-                CanvasOp::Fill(Some(path), _) | CanvasOp::Stroke(Some(path)) => {
-                    if !in_local_rotate {
-                        check_path(path, scale);
-                    }
+                CanvasOp::Fill(Some(path), _) | CanvasOp::Stroke(Some(path))
+                    if !in_local_rotate =>
+                {
+                    check_path(path, scale);
                 }
                 _ => {}
             }

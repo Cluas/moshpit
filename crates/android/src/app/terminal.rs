@@ -203,7 +203,7 @@ fn background_agent_counts(app: &App, current: Uuid) -> (u32, u32) {
     for (conn_id, conn) in &app.sessions.by_connection {
         if let Some(tmux) = conn.tmux.as_ref() {
             let active = (*conn_id == current)
-                .then(|| tmux.snapshot.active_pane_id.as_deref())
+                .then_some(tmux.snapshot.active_pane_id.as_deref())
                 .flatten();
             for (pane, hook) in &tmux.agent_hooks {
                 if active == Some(pane.as_str()) {
@@ -217,7 +217,7 @@ fn background_agent_counts(app: &App, current: Uuid) -> (u32, u32) {
             }
         } else if let Some(herdr) = conn.herdr.as_ref() {
             let active = (*conn_id == current)
-                .then(|| herdr.snapshot.active_pane_id.as_deref())
+                .then_some(herdr.snapshot.active_pane_id.as_deref())
                 .flatten();
             for (pane, hook) in &herdr.agent_hooks {
                 if active == Some(pane.as_str()) {

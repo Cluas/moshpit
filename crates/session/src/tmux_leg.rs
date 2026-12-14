@@ -1504,8 +1504,10 @@ mod renderer_flag_tests {
 
     #[test]
     fn read_renderer_flags_reprobes_when_foreground_command_changes_in_same_pane() {
-        let mut config = Config::default();
-        config.renders_output = false;
+        let config = Config {
+            renders_output: false,
+            ..Default::default()
+        };
         let mut rig = Rig::new(config);
         let cmd_name = std::sync::Arc::new(std::sync::Mutex::new("zsh".to_owned()));
         let cmd_for_resp = std::sync::Arc::clone(&cmd_name);

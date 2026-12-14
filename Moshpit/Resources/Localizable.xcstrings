@@ -24074,7 +24074,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在為 %@ 安裝狀態指令碼…"
+            "value": "正在為 %@ 安裝狀態腳本…"
           }
         }
       }
@@ -24230,7 +24230,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "自動安裝狀態指令碼、配對推播通知並驗證整條鏈路。"
+            "value": "自動安裝狀態腳本、配對推播通知並驗證整條鏈路。"
           }
         }
       }
@@ -41848,7 +41848,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在移除狀態指令碼…"
+            "value": "正在移除狀態腳本…"
           }
         }
       }

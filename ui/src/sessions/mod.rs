@@ -253,7 +253,7 @@ pub fn SessionsScreen(props: ScreenProps) -> impl IntoElement {
             let herdr = is_herdr.get();
             let (back, title, new_session, new_agent_task, tell) = (
                 back.clone(),
-                title.clone(),
+                title,
                 new_session.clone(),
                 new_agent_task.clone(),
                 tell.clone(),
