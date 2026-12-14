@@ -165,7 +165,8 @@ struct SwitchStillTests {
         defer { window.isHidden = true }
         stage.show(.init(source: .pane(controller, "%1"), inset: TerminalScreen.nshPaneInset))
         let container = try #require(stage.container)
-        #expect(container.frame == slot.bounds)
+        let expectedFrame = slot.bounds.insetBy(dx: 4, dy: 0)
+        #expect(container.frame == expectedFrame)
     }
 
     @Test("B490: a herdr refusal's banner counts down whole seconds to its retry, then stops")

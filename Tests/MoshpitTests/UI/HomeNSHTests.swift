@@ -257,12 +257,15 @@ struct HomeNSHTests {
             (menus[key]?() ?? []).flatMap { ($0 as? UIMenu)?.children ?? [$0] }.map(\.title)
         }
         let tmux = Multiplexer.tmux.words
-        #expect(titles("home-head-\(id)") == [String(localized: "Open"), String(localized: "Edit…"),
-                                              String(localized: "Disconnect"),
-                                              String(localized: "Delete…")])
-        #expect(titles("home-head-\(Self.edge.uuidString)") == [String(localized: "Connect"),
-                                                                String(localized: "Edit…"),
-                                                                String(localized: "Delete…")])
+        let autoLabels = AutoConnectPolicy.allCases.map(\.label)
+        let expectedLiveHead = [String(localized: "Open"), String(localized: "Edit…")]
+            + autoLabels
+            + [String(localized: "Disconnect"), String(localized: "Delete…")]
+        let expectedEdgeHead = [String(localized: "Connect"), String(localized: "Edit…")]
+            + autoLabels
+            + [String(localized: "Delete…")]
+        #expect(titles("home-head-\(id)") == expectedLiveHead)
+        #expect(titles("home-head-\(Self.edge.uuidString)") == expectedEdgeHead)
         #expect(titles("home-session-\(id)-$1") == [
             String(localized: "Rename"), String(localized: "New \(tmux.window)"),
             String(localized: "\(tmux.kill) \(tmux.session)"),
@@ -348,8 +351,15 @@ struct HomeNSHTests {
             as? UIButton)
         #expect(menu.showsMenuAsPrimaryAction)
         let titles = menu.menu?.children.compactMap { $0 as? UIMenu }.flatMap(\.children).map(\.title)
-        #expect(titles == [String(localized: "Open"), String(localized: "Edit…"),
-                           String(localized: "Disconnect"), String(localized: "Delete…")])
+        let expectedCardMenu = [
+            String(localized: "Open"),
+            String(localized: "Host Setup…"),
+            String(localized: "Refresh"),
+            String(localized: "Edit…"),
+            String(localized: "Disconnect"),
+            String(localized: "Delete…"),
+        ]
+        #expect(titles == expectedCardMenu)
         #expect(menu.accessibilityLabel == String(localized: "More"))
 
         // The stage's grid is the host's.

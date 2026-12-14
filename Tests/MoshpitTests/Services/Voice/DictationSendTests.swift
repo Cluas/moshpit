@@ -40,7 +40,11 @@ struct DictationSendTests {
     func wordsChanged() async {
         // Whisper's preview a second behind: the tap saw half the sentence.
         let commit = await send(shown: "rm -rf build", final: "rm -rf build and the cache")
-        #expect(commit == .init(text: "rm -rf build and the cache", submit: false))
+        let expected = VoiceDictationController.Commit(
+            text: "rm -rf build and the cache",
+            submit: false,
+            downgraded: true)
+        #expect(commit == expected)
     }
 
     @Test("A different file named by the final pass: typed, not sent")

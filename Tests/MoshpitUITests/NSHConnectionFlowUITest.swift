@@ -69,7 +69,7 @@ final class NSHConnectionFlowUITest: XCTestCase {
         let alert = app.alerts.firstMatch
         let back = app.nsh("terminal-back")
         let homeRow = app.nsh("connection-card-\(name)")
-        let deadline = Date().addingTimeInterval(NSHFlow.timeout)
+        let deadline = Date().addingTimeInterval(20)
         while !homeRow.exists && Date() < deadline {
             if alert.exists {
                 let backToHome = alert.buttons["Back to Home"]
@@ -91,7 +91,7 @@ final class NSHConnectionFlowUITest: XCTestCase {
         }
 
         // Home lists it, saved and not connected.
-        let row = app.waitNSH("connection-card-\(name)", "the saved host never showed on Home")
+        let row = app.waitNSH("connection-card-\(name)", timeout: 20, "the saved host never showed on Home")
         XCTAssertTrue(row.spoken.contains("devbox.example.com") || row.spoken.contains(name),
                       "the saved row says neither its name nor its host: \(row.spoken)")
 

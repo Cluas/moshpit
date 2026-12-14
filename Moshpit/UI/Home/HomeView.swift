@@ -55,6 +55,9 @@ struct HomeView: View {
     /// Saved connection IDs already handled synchronously by `handleConnectionSaved`
     /// so `.onChange(of: store.connections)` doesn't double-trigger reconnects.
     @State private var handledSaveIds: Set<UUID> = []
+    /// Deferred terminal push after closing the Add/Edit sheet cleanly so `NavigationStack`
+    /// never pushes under a still-dismissing modal presentation.
+    @State private var pendingOpenAfterForm: UUID? = nil
 
     /// The NSH list's model (``HomeNSHPage``), kept here so a page made
     /// again starts from it.
@@ -244,10 +247,10 @@ struct HomeView: View {
                 }
             })
         }
-        .appSheet(isPresented: $showAddConnection) {
+        .appSheet(isPresented: $showAddConnection, onDismiss: { openPendingAfterForm() }) {
             connectionForm(existing: nil)
         }
-        .appSheet(item: $editingConnection) { connection in
+        .appSheet(item: $editingConnection, onDismiss: { openPendingAfterForm() }) { connection in
             connectionForm(existing: connection)
         }
         .appSheet(item: $hostSetupTarget) { target in
@@ -273,6 +276,12 @@ struct HomeView: View {
                               onDelete: { delete($0) }, releaseSecret: releaseSecret)
     }
 
+    private func openPendingAfterForm() {
+        guard let id = pendingOpenAfterForm else { return }
+        pendingOpenAfterForm = nil
+        open(id)
+    }
+
     private func handleConnectionSaved(oldFingerprint: String?,
                                        savedId: UUID,
                                        credentialChanged: Bool,
@@ -290,7 +299,15 @@ struct HomeView: View {
         if connectAfter {
             AutoConnectCoordinator.shared.markActive(savedId)
             AutoConnectCoordinator.shared.onSpecChanged(for: savedId)
-            if hub.sessions[savedId] != nil && (dialChanged || oldFingerprint == nil) {
+            let formPresented = showAddConnection || editingConnection != nil
+            if formPresented {
+                pendingOpenAfterForm = savedId
+                if hub.sessions[savedId] != nil && (dialChanged || oldFingerprint == nil) {
+                    replaceAndConnect(updated, openTerminal: false)
+                }
+                showAddConnection = false
+                editingConnection = nil
+            } else if hub.sessions[savedId] != nil && (dialChanged || oldFingerprint == nil) {
                 replaceAndConnect(updated, openTerminal: true)
             } else {
                 open(savedId)
