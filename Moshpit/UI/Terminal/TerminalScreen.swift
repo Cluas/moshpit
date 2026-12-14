@@ -909,7 +909,7 @@ struct TerminalScreen: View {
     @ViewBuilder
     private var hostSwitcherDialogButtons: some View {
         if let prev = router.previousFocus, prev != currentFocusLocation {
-            Button("↩ \(prev.label) · \(prev.host)") {
+            Button("↩ \(prev.label) · \(prev.hostName)") {
                 Haptics.select()
                 returnBannerVisible = false
                 returnBannerTask?.cancel()
