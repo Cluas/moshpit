@@ -90,6 +90,7 @@ final class RustSessionDriver: RustSessionListener {
     /// Latest failure flags preserved across a dial attempt for quiet auto-connect.
     private(set) var lastFailureRetryable = false
     private(set) var lastFailureBiometryCancelled = false
+    private(set) var lastFailureClass: SessionFailureClass?
 
     /// The session's connection, lent to what runs beside its terminal
     /// (W14b): the preview, uploads, the path probe, host maintenance.
@@ -320,6 +321,10 @@ final class RustSessionDriver: RustSessionListener {
             && a.authMethod == b.authMethod && a.keychainRef == b.keychainRef && a.sshKeyId == b.sshKeyId
             && a.useSOCKSProxy == b.useSOCKSProxy && a.socksProxyHost == b.socksProxyHost
             && a.socksProxyPort == b.socksProxyPort
+            && a.connectionProtocol == b.connectionProtocol && a.multiplexer == b.multiplexer
+            && a.tmuxPath == b.tmuxPath && a.moshServerPath == b.moshServerPath
+            && a.herdrPath == b.herdrPath
+            && a.viaConnectionId == b.viaConnectionId && a.jumpMoshRoute == b.jumpMoshRoute
     }
 
     /// Run `release` once this session has connected again as its
@@ -464,14 +469,18 @@ final class RustSessionDriver: RustSessionListener {
         side.stateChanged(new)
         switch new {
         case .connecting:
+            lastFailureClass = nil
             viewModel.adoptRustStatus(.connecting, automatic: false)
         case .reconnecting:
+            lastFailureClass = nil
             retireTmuxForReconnect()
             session.coordinator.dropPredictions()
             viewModel.adoptRustStatus(.reconnecting, automatic: true)
         case .connected:
             lastFailureRetryable = false
             lastFailureBiometryCancelled = false
+            lastFailureClass = nil
+            AutoConnectCoordinator.shared.recordSuccess(for: connection.id)
             if adoptedPending, previous != .connected {
                 // Connected again as the connection was saved: what it
                 // started with is no longer read.
@@ -508,6 +517,7 @@ final class RustSessionDriver: RustSessionListener {
             } else {
                 lastFailureBiometryCancelled = false
             }
+            lastFailureClass = Self.classifyFailure(kind: kind, cause: cause)
             Log.ssh.notice("rust session: failed (\(String(describing: kind), privacy: .public)): \(log, privacy: .public)")
             if kind == .hostKey && refusedHostKey {
                 // The person's own no to the server's key (B151): the
@@ -557,6 +567,62 @@ final class RustSessionDriver: RustSessionListener {
         case .kept: return "kept"
         case .silent: return "no answer, redialled"
         case .dead: return "socket dead, redialled"
+        }
+    }
+
+    private static func classifyFailure(kind: FailureKindValue, cause: FailureCauseValue) -> SessionFailureClass {
+        switch cause {
+        case .unreachable(_, _, let why):
+            switch why {
+            case .noAddress: return .dns
+            case .refused: return .refused
+            case .timedOut: return .timeout
+            case .noRoute, .other: return .transient
+            }
+        case .tunnel(_, _, _, let why):
+            switch why {
+            case .connectFailed: return .refused
+            case .prohibited: return .config
+            case .timedOut: return .timeout
+            case .other: return .transient
+            }
+        case .route:
+            return .config
+        case .proxy(_, let why):
+            switch why {
+            case .needsPassword: return .auth
+            case .notSocks5, .nameTooLong: return .config
+            case .refused: return .refused
+            case .unreachable, .closed: return .transient
+            }
+        case .hostKey:
+            return .hostKey
+        case .hostKeysLocked:
+            return .transient
+        case .credentials(let why):
+            switch why {
+            case .cancelled: return .biometry
+            case .locked: return .transient
+            case .rejected, .methodRejected, .keyUnusable, .signerFailed, .unavailable, .interactivePrompts:
+                return .auth
+            }
+        case .channel(let timedOut):
+            return timedOut ? .timeout : .transient
+        case .handshake(_, _, let timedOut):
+            return timedOut ? .timeout : .transient
+        case .moshBootstrap(let why):
+            switch why {
+            case .timedOut: return .timeout
+            case .unreadable: return .config
+            }
+        case .plain:
+            switch kind {
+            case .credentials: return .auth
+            case .hostKey: return .hostKey
+            case .route: return .config
+            case .credentialsLocked, .hostKeysLocked, .unreachable, .handshake, .proxy, .channel, .moshBootstrap, .lost:
+                return .transient
+            }
         }
     }
 

@@ -49,10 +49,14 @@ struct HomeNSHPage: View {
     @State private var menus = NSHContextMenus()
 
     var body: some View {
+        let _ = AutoConnectCoordinator.shared.failureHistoryVersion
         let record = HomeRecord.now(
             core: .shared, connections: store.connections,
             session: { hub.session(for: $0)?.rust?.id },
-            agents: monitor.machine, disconnecting: disconnecting, sidebar: sidebar)
+            agents: monitor.machine, disconnecting: disconnecting, sidebar: sidebar,
+            quietFailure: { conn in
+                AutoConnectCoordinator.shared.quietFailure(for: conn, in: store.connections)
+            })
         let cards = tree.rows(of: record)
         NSHPage(
             screen: .home,
@@ -615,13 +619,15 @@ struct HomeRecord: Equatable {
     static func now(core: RustCore, connections: [ServerConnection],
                     session: (ServerConnection) -> UInt64?, agents: AgentMachine?,
                     disconnecting: Set<UUID>, sidebar: Bool,
-                    udpPort: Int = AppSettings.shared.udpRangeStart) -> HomeRecord {
+                    udpPort: Int = AppSettings.shared.udpRangeStart,
+                    quietFailure: (ServerConnection) -> QuietFailureValue? = { _ in nil }) -> HomeRecord {
         _ = core.changes.batches
         // Jump-host-only connections are off the list; one row says how many.
         let jumpHosts = connections.filter { $0.jumpHostOnly == true }.count
         let known = Set(connections.map(\.id))
         let connections = connections.filter { $0.jumpHostOnly != true }.map { connection in
-            HomeConnection(
+            let rustSession = session(connection)
+            return HomeConnection(
                 id: connection.id.uuidString, name: connection.displayName, user: connection.username,
                 host: connection.host, port: UInt16(clamping: connection.port), emoji: connection.emoji,
                 mosh: connection.connectionProtocol == .mosh,
@@ -629,7 +635,8 @@ struct HomeRecord: Equatable {
                 tmux: connection.multiplexer == .tmux,
                 disconnecting: disconnecting.contains(connection.id),
                 viaGone: connection.viaConnectionId.map { !known.contains($0) } ?? false,
-                session: session(connection))
+                quietFailure: rustSession == nil ? quietFailure(connection) : nil,
+                session: rustSession)
         }
         return HomeRecord(message: core.sessions.homeMessage(
             connections: connections, agents: agents, version: HomeFooter.line,

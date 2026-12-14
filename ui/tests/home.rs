@@ -25,6 +25,7 @@ use moshpit_ui::{
         Message, TreeState,
         model::{
             Connection, ConnectionFailure, Control, FailureReason, HomeState, Link, Mismatch, Mux,
+            QuietFailureReason,
         },
     },
     screen::{Params, Screen},
@@ -2412,6 +2413,90 @@ fn mainstream_agents_render_vector_brand_glyphs_and_unknown_falls_back() {
     assert_eq!(
         next(&heard),
         json!({"ev": "pane", "connection": BOX, "pane": "%2"})
+    );
+    channel.close();
+}
+
+#[test]
+fn saved_row_with_dns_quiet_failure_shows_hint_and_edit_button() {
+    let (mut app, channel, _) = phone(Params::default());
+    let heard = hear(&channel);
+    let saved = Connection {
+        id: "c-bad-dns".into(),
+        name: "bad-box".into(),
+        initial: "B".into(),
+        user: "dev".into(),
+        host: "wrong.example.com".into(),
+        link: Link::Saved,
+        quiet_failure: Some(QuietFailureReason::Dns),
+        ..Connection::default()
+    };
+    show(&mut app, &channel, vec![saved]);
+
+    find(&mut app, "id:connection-card-bad-box");
+    find(&mut app, "dev@wrong.example.com");
+    find(&mut app, "Host not found · Check address");
+    find(&mut app, "id:home-saved-edit-c-bad-dns");
+
+    app.press("id:home-saved-edit-c-bad-dns").unwrap();
+    assert_eq!(
+        next(&heard),
+        json!({"ev": "edit", "connection": "c-bad-dns"})
+    );
+
+    app.press("id:connection-card-bad-box").unwrap();
+    assert_eq!(
+        next(&heard),
+        json!({"ev": "connect", "connection": "c-bad-dns"})
+    );
+    channel.close();
+}
+
+#[test]
+fn saved_row_with_timeout_quiet_failure_shows_hint_without_edit_button() {
+    let (mut app, channel, _) = phone(Params::default());
+    let saved = Connection {
+        id: "c-timeout".into(),
+        name: "slow-box".into(),
+        initial: "S".into(),
+        user: "dev".into(),
+        host: "slow.example.com".into(),
+        link: Link::Saved,
+        quiet_failure: Some(QuietFailureReason::Timeout),
+        ..Connection::default()
+    };
+    show(&mut app, &channel, vec![saved]);
+
+    find(&mut app, "dev@slow.example.com");
+    find(&mut app, "Timed out · Tap to retry");
+    assert!(
+        !app.screen()
+            .matches("id:home-saved-edit-c-timeout")
+            .unwrap(),
+        "timeout failures should not show an edit side button"
+    );
+    channel.close();
+}
+
+#[test]
+fn saved_row_without_quiet_failure_stays_clean() {
+    let (mut app, channel, _) = phone(Params::default());
+    let saved = Connection {
+        id: "c-clean".into(),
+        name: "clean-box".into(),
+        initial: "C".into(),
+        user: "dev".into(),
+        host: "clean.example.com".into(),
+        link: Link::Saved,
+        quiet_failure: None,
+        ..Connection::default()
+    };
+    show(&mut app, &channel, vec![saved]);
+
+    find(&mut app, "dev@clean.example.com");
+    assert!(
+        !app.screen().matches("id:home-saved-edit-c-clean").unwrap(),
+        "clean saved rows must not show edit side button"
     );
     channel.close();
 }

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 enum AuthMethod: String, Codable, CaseIterable {
@@ -170,6 +171,57 @@ struct ServerConnection: Identifiable, Codable, Equatable {
     func pointsElsewhere(than before: ServerConnection) -> Bool {
         host.caseInsensitiveCompare(before.host) != .orderedSame
             || port != before.port || sshPort != before.sshPort
+    }
+
+    /// Deterministic SHA-256 hex digest covering every dial-critical field
+    /// (including transitive jump-host configuration) while ignoring pure
+    /// display metadata like `name`, `emoji`, `lastConnectedAt`, and `predictMode`.
+    func specFingerprint(in connections: [ServerConnection]) -> String {
+        var visited: Set<UUID> = []
+        return specFingerprint(in: connections, visited: &visited)
+    }
+
+    private func specFingerprint(in connections: [ServerConnection], visited: inout Set<UUID>) -> String {
+        guard visited.insert(id).inserted else { return "cycle:\(id.uuidString)" }
+        let normalizedHost = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let viaDigest: String
+        if let via = viaConnectionId {
+            if let jump = connections.first(where: { $0.id == via }) {
+                viaDigest = "\(via.uuidString):\(jump.specFingerprint(in: connections, visited: &visited))"
+            } else {
+                viaDigest = "\(via.uuidString):missing"
+            }
+        } else {
+            viaDigest = "direct"
+        }
+        let proxyHost = (useSOCKSProxy == true)
+            ? (socksProxyHost?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? "")
+            : ""
+        let proxyPort = (useSOCKSProxy == true) ? String(socksProxyPort ?? 1080) : ""
+        let parts: [String] = [
+            id.uuidString,
+            normalizedHost,
+            String(port),
+            String(sshPort),
+            username,
+            authMethod.rawValue,
+            keychainRef ?? "",
+            sshKeyId?.uuidString ?? "",
+            sshKeyAlgorithmRaw ?? "",
+            useSOCKSProxy == true ? "1" : "0",
+            proxyHost,
+            proxyPort,
+            connectionProtocol.rawValue,
+            multiplexer.rawValue,
+            tmuxPath ?? "",
+            moshServerPath ?? "",
+            herdrPath ?? "",
+            jumpMoshRoute ?? "",
+            viaDigest,
+        ]
+        let canonical = parts.joined(separator: "\u{1F}")
+        let digest = SHA256.hash(data: Data(canonical.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
     }
 
     var sshKeyAlgorithm: SSHKeyAlgorithm? {

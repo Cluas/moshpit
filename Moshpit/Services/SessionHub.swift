@@ -322,6 +322,7 @@ final class SessionHub {
 
         var lastFailureRetryable: Bool { rust?.lastFailureRetryable ?? false }
         var lastFailureBiometryCancelled: Bool { rust?.lastFailureBiometryCancelled ?? false }
+        var lastFailureClass: SessionFailureClass? { rust?.lastFailureClass }
 
         /// Called on the main actor with (srttMs, roaming) from the mosh
         /// transport so the hub can mirror it into `SessionMetrics`.
@@ -774,6 +775,7 @@ final class SessionHub {
         if case .connected = active.viewModel.status {
             m.state = .live
             m.connectedAt = Date()
+            AutoConnectCoordinator.shared.recordSuccess(for: active.connection.id)
             if !active.quietAuto {
                 signedIn(active.connection)
             }

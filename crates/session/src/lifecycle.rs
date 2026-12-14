@@ -192,6 +192,8 @@ pub struct Lifecycle {
     automatic: bool,
     foreground: bool,
     visible: bool,
+    quiet_auto: bool,
+    ever_live: bool,
     backgrounded_at: Option<u64>,
     /// How long the app was away, at the last return.
     away: u64,
@@ -234,6 +236,8 @@ impl Lifecycle {
             automatic: false,
             foreground,
             visible: true,
+            quiet_auto: false,
+            ever_live: false,
             backgrounded_at: (!foreground).then_some(now),
             away: 0,
             left_live: false,
@@ -270,7 +274,9 @@ impl Lifecycle {
             Phase::Dialing { .. } if self.automatic => SessionState::Reconnecting,
             Phase::Dialing { .. } => SessionState::Connecting,
             Phase::Live { .. } => SessionState::Connected,
-            Phase::Down { failure } if self.automatic && failure.retryable => {
+            Phase::Down { failure }
+                if self.automatic && failure.retryable && !self.suppresses_auto_redial() =>
+            {
                 SessionState::Reconnecting
             }
             Phase::Down { failure } => SessionState::Failed(failure.clone()),
@@ -310,6 +316,18 @@ impl Lifecycle {
     /// process for hours across returns).
     pub fn set_resume_in_place(&mut self, on: bool) {
         self.timing.resume_in_place = on;
+    }
+
+    pub fn set_quiet_auto(&mut self, quiet: bool) {
+        self.quiet_auto = quiet;
+    }
+
+    pub fn ever_live(&self) -> bool {
+        self.ever_live
+    }
+
+    fn suppresses_auto_redial(&self) -> bool {
+        self.quiet_auto && !self.ever_live
     }
 
     pub(crate) fn active_keepalive_interval(&self) -> Duration {
@@ -420,6 +438,7 @@ impl Lifecycle {
         }
         self.phase = Phase::Live { transport };
         self.automatic = false;
+        self.ever_live = true;
         self.last_inbound = Some(now);
         self.probe = None;
         self.probe_timeouts = 0;
@@ -666,6 +685,7 @@ impl Lifecycle {
     pub fn unlocked(&mut self, now: u64) {
         if let Phase::Down { failure } = &self.phase
             && failure.waits_for_unlock()
+            && !self.suppresses_auto_redial()
         {
             self.begin(true, now);
         }
@@ -754,7 +774,7 @@ impl Lifecycle {
                     false
                 }
             }
-            Phase::Down { failure } if failure.retryable => {
+            Phase::Down { failure } if failure.retryable && !self.suppresses_auto_redial() => {
                 self.begin(true, now);
                 true
             }
@@ -796,7 +816,9 @@ impl Lifecycle {
                 self.redial(now)
             }
             Phase::Dialing { .. } => {}
-            Phase::Down { failure } if failure.retryable => self.begin(true, now),
+            Phase::Down { failure } if failure.retryable && !self.suppresses_auto_redial() => {
+                self.begin(true, now)
+            }
             _ => {}
         }
     }
@@ -888,7 +910,9 @@ impl Lifecycle {
             Phase::Live {
                 transport: Transport::Ssh,
             } => self.keepalive_check(now),
-            Phase::Down { failure } if failure.retryable => self.begin(true, now),
+            Phase::Down { failure } if failure.retryable && !self.suppresses_auto_redial() => {
+                self.begin(true, now)
+            }
             _ => {}
         }
     }
@@ -2241,5 +2265,79 @@ mod tests {
         // Becoming visible again pulls the deadline back within 12 s.
         life.set_visible(true, T0 + 20 * S);
         assert_eq!(life.next_deadline(), Some(T0 + 32 * S));
+    }
+
+    #[test]
+    fn quiet_auto_never_live_does_not_redial_on_keepalive_foreground_or_network_change() {
+        let mut life = ssh_life();
+        life.set_quiet_auto(true);
+        life.connect(T0);
+        let actions = drain(&mut life);
+        assert_eq!(dials(&actions), vec![(1, false)]);
+
+        life.attempt_failed(1, unreachable(), T0 + S);
+        let actions = drain(&mut life);
+        assert!(matches!(
+            states(&actions).as_slice(),
+            [SessionState::Failed(_)]
+        ));
+        assert!(matches!(life.state(), SessionState::Failed(_)));
+
+        // Keepalive tick does not redial.
+        assert!(dials(&run_to(&mut life, T0 + 30 * S)).is_empty());
+
+        // Background + foreground return does not redial.
+        life.background(T0 + 31 * S);
+        life.foreground(T0 + 60 * S);
+        assert!(dials(&drain(&mut life)).is_empty());
+
+        // Network change + settle tick does not redial.
+        life.network_changed(T0 + 61 * S);
+        assert!(dials(&run_to(&mut life, T0 + 65 * S)).is_empty());
+
+        // Unlock after a locked-credential failure does not auto-redial either.
+        let mut locked_life = ssh_life();
+        locked_life.set_quiet_auto(true);
+        locked_life.connect(T0);
+        drain(&mut locked_life);
+        locked_life.attempt_failed(
+            1,
+            Failure::credentials(CredentialsWhy::Locked, "locked"),
+            T0 + S,
+        );
+        drain(&mut locked_life);
+        locked_life.unlocked(T0 + 2 * S);
+        assert!(dials(&drain(&mut locked_life)).is_empty());
+    }
+
+    #[test]
+    fn quiet_auto_after_going_live_recovers_normally() {
+        let mut life = ssh_life();
+        life.set_quiet_auto(true);
+        let generation = live(&mut life, Transport::Ssh, T0);
+        assert!(life.ever_live());
+        life.attempt_failed(generation + 1, unreachable(), T0 + 2 * S); // ignored wrong gen
+        life.lost(generation, T0 + 3 * S);
+        let actions = drain(&mut life);
+        assert_eq!(dials(&actions), vec![(generation + 1, true)]);
+        life.attempt_failed(generation + 1, unreachable(), T0 + 4 * S);
+        let down_actions = drain(&mut life);
+        assert!(states(&down_actions).is_empty());
+        assert!(matches!(life.state(), SessionState::Reconnecting));
+        assert!(!dials(&run_to(&mut life, T0 + 20 * S)).is_empty());
+    }
+
+    #[test]
+    fn quiet_auto_promoted_interactive_resumes_auto_recovery() {
+        let mut life = ssh_life();
+        life.set_quiet_auto(true);
+        life.connect(T0);
+        drain(&mut life);
+        life.attempt_failed(1, unreachable(), T0 + S);
+        drain(&mut life);
+        life.set_quiet_auto(false);
+        assert!(matches!(life.state(), SessionState::Failed(_)));
+        life.foreground(T0 + 2 * S);
+        assert!(!dials(&run_to(&mut life, T0 + 20 * S)).is_empty());
     }
 }

@@ -52,6 +52,7 @@ pub fn state(app: &App) -> HomeState {
                     .map(moshpit_app::home::creature),
                 emoji: saved.emoji.clone(),
                 via_gone: false,
+                quiet_failure: None,
                 name,
                 user: saved.username.clone(),
                 host: saved.host.clone(),

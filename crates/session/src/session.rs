@@ -63,6 +63,10 @@ use crate::tmux_leg::{
     Handoff, SidecarStart, TmuxAction, TmuxCommand, TmuxLeg, TmuxNote, TmuxStart, TmuxView,
 };
 
+/// How long a quiet background auto-connect waits on its initial dial
+/// before failing fast back to Swift's circuit breaker.
+const QUIET_DIAL_TIMEOUT: Duration = Duration::from_secs(6);
+
 /// How long content delivered on purpose waits for the session to be live
 /// and its pane there (a reconnect after the phone was asleep).
 pub const DELIVERY_WAIT: Duration = Duration::from_secs(20);
@@ -880,6 +884,7 @@ impl Actor {
         // Every Actor starts off-screen (`visible: false`); it switches to
         // visible only when a terminal screen explicitly presents it.
         life.set_visible(false, now);
+        life.set_quiet_auto(spec.non_interactive);
         let grid = spec.initial_grid;
         // A jump host connection of the session's own (F1).
         let mut services = services;
@@ -1133,6 +1138,7 @@ impl Actor {
             Msg::Connect { interactive } => {
                 if interactive {
                     self.spec.non_interactive = false;
+                    self.life.set_quiet_auto(false);
                 }
                 self.life.connect(now);
             }
@@ -1162,6 +1168,7 @@ impl Actor {
             Msg::Visible(visible) => self.set_visible(visible),
             Msg::PromoteInteractive => {
                 self.spec.non_interactive = false;
+                self.life.set_quiet_auto(false);
             }
             Msg::Respec { target, proxy, hop } => self.saved = Some((target, proxy, hop)),
             Msg::AnswerHostKey { prompt, trust } => {
@@ -1575,6 +1582,7 @@ impl Actor {
         self.life.set_visible(visible, self.now());
         if visible {
             self.spec.non_interactive = false;
+            self.life.set_quiet_auto(false);
         }
         if self.visible == visible {
             return;
@@ -1891,7 +1899,13 @@ impl Actor {
                     // Nothing will dial through the jump host on its own
                     // again: its connection goes once nothing else holds it
                     // (F1). A failure that retries keeps it for the retry.
-                    if ended || matches!(&state, SessionState::Failed(f) if !f.retryable) {
+                    if ended
+                        || matches!(
+                            &state,
+                            SessionState::Failed(f)
+                                if !f.retryable || (self.spec.non_interactive && !self.life.ever_live())
+                        )
+                    {
                         self.services.jump.release();
                     }
                     if matches!(state, SessionState::Ended(_) | SessionState::Failed(_)) {
@@ -1956,10 +1970,14 @@ impl Actor {
             generation,
         });
         self.dialed_grid = self.grid;
+        let mut timing = self.timing.clone();
+        if self.spec.non_interactive && !self.life.ever_live() {
+            timing.dial_timeout = timing.dial_timeout.min(QUIET_DIAL_TIMEOUT);
+        }
         let attempt = Attempt {
             spec: self.spec.clone(),
             protocol,
-            timing: self.timing.clone(),
+            timing,
             services,
             grid: self.grid,
             prompt,
@@ -7597,5 +7615,80 @@ mod tests {
             actor.life.active_keepalive_interval(),
             Timing::default().keepalive_interval
         );
+    }
+
+    #[tokio::test]
+    async fn non_interactive_actor_first_failure_stays_failed_without_background_retries() {
+        struct AlwaysPass;
+        impl crate::services::Credentials for AlwaysPass {
+            fn auth<'a>(
+                &'a self,
+                _: &'a str,
+            ) -> crate::mosh_udp::BoxFuture<'a, Result<moshpit_ssh::Auth, crate::CredentialError>>
+            {
+                Box::pin(async { Ok(moshpit_ssh::Auth::Password(String::from("unused").into())) })
+            }
+        }
+        let services = Services::new(
+            Arc::new(AlwaysPass),
+            Arc::new(moshpit_ssh::KnownHosts::in_memory(BTreeMap::new())),
+        );
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let mut spec = ConnectionSpec::ssh(
+            "0F2E2C4A-6E1B-4D8A-9C5B-2A7D3E9F1B13",
+            moshpit_ssh::Target::new("dev", "127.0.0.1", closed),
+        );
+        spec.non_interactive = true;
+        let (me, mailbox) = mpsc::unbounded_channel();
+        let (events, mut seen) = mpsc::unbounded_channel();
+        let timing = Timing {
+            keepalive_interval: Duration::from_millis(50),
+            background_keepalive_interval: Duration::from_millis(50),
+            ..Timing::default()
+        };
+        let mut actor = Actor::new(
+            10,
+            spec,
+            timing,
+            services,
+            true,
+            mailbox,
+            me,
+            events,
+            Arc::new(Mutex::new(SessionView::initial())),
+        );
+        let gen_id = {
+            actor.handle(Msg::Connect { interactive: false }).await;
+            actor.life.generation()
+        };
+        // Simulate dial failure inside Actor and drain initial state.
+        let failure = crate::event::Failure::new(
+            crate::event::FailureKind::Unreachable,
+            crate::event::Cause::Plain,
+            "connection refused",
+        );
+        actor.life.attempt_failed(gen_id, failure, actor.now());
+        actor.act().await;
+        let mut saw_failed = false;
+        while let Ok(ev) = seen.try_recv() {
+            if matches!(ev.kind, EventKind::State(SessionState::Failed(_))) {
+                saw_failed = true;
+            }
+        }
+        assert!(saw_failed);
+
+        // Even after advancing past keepalive/foreground/network ticks, Actor must not redial.
+        actor.handle(Msg::Background).await;
+        actor.handle(Msg::Foreground).await;
+        actor.handle(Msg::NetworkChanged).await;
+        let now = actor.now();
+        actor.life.tick(now + 10_000);
+        actor.act().await;
+        assert_eq!(actor.life.generation(), gen_id);
+        assert!(matches!(actor.life.state(), SessionState::Failed(_)));
     }
 }

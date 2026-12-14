@@ -52,6 +52,10 @@ struct HomeView: View {
     /// the whole screen: a List row would clip it to the row.
     @State private var cardModal: ConnectionCard.Modal?
     @State private var cardModalText = ""
+    /// Saved connection IDs already handled synchronously by `handleConnectionSaved`
+    /// so `.onChange(of: store.connections)` doesn't double-trigger reconnects.
+    @State private var handledSaveIds: Set<UUID> = []
+
     /// The NSH list's model (``HomeNSHPage``), kept here so a page made
     /// again starts from it.
     @State private var nshModel = HomeNSHModel()
@@ -178,11 +182,29 @@ struct HomeView: View {
             Log.island.info("land: home opens terminal path=\(path.count, privacy: .public)")
             landOnConnection(id)
         }
-        // A connection saved while its session runs: the session's next
-        // connect uses what was saved (B329).
-        .onChange(of: store.connections) { _, saved in
-            for connection in saved where hub.sessions[connection.id] != nil {
-                hub.adopt(connection)
+        // A connection saved while its session runs or while retired/circuit-open:
+        // adopt non-dial updates, and trigger immediate reconnect on external dial-spec changes.
+        .onChange(of: store.connections) { oldSaved, saved in
+            let oldById = Dictionary(uniqueKeysWithValues: oldSaved.map { ($0.id, $0) })
+            for connection in saved {
+                let id = connection.id
+                let alreadyHandled = handledSaveIds.remove(id) != nil
+                let prev = oldById[id]
+                let dialChanged = prev.map {
+                    $0.specFingerprint(in: oldSaved) != connection.specFingerprint(in: saved)
+                } ?? false
+                if !alreadyHandled && dialChanged {
+                    AutoConnectCoordinator.shared.onSpecChanged(for: id)
+                    if let active = hub.sessions[id] {
+                        if active.connection.specFingerprint(in: saved) != connection.specFingerprint(in: saved) {
+                            triggerReconnectAfterSpecChange(for: connection, in: saved)
+                        }
+                    } else {
+                        triggerReconnectAfterSpecChange(for: connection, in: saved)
+                    }
+                } else if hub.sessions[id] != nil {
+                    hub.adopt(connection)
+                }
             }
             // A tap that came before the saved connections could be read
             // (B706: a launch before the first unlock, its stores reloaded
@@ -236,7 +258,109 @@ struct HomeView: View {
         ConnectionFormNSHPage(store: store, keychain: keychain, existing: existing,
                               secretMissing: existing.map { store.secretMissing.contains($0.id) } ?? false,
                               onSavedAndConnect: { savedId in open(savedId) },
+                              onSavedDetail: { oldFingerprint, savedId, credentialChanged, connectAfter in
+                                  handleConnectionSaved(oldFingerprint: oldFingerprint,
+                                                        savedId: savedId,
+                                                        credentialChanged: credentialChanged,
+                                                        connectAfter: connectAfter)
+                              },
                               onDelete: { delete($0) }, releaseSecret: releaseSecret)
+    }
+
+    private func handleConnectionSaved(oldFingerprint: String?,
+                                       savedId: UUID,
+                                       credentialChanged: Bool,
+                                       connectAfter: Bool) {
+        let all = store.connections
+        guard let updated = all.first(where: { $0.id == savedId }) else { return }
+        let newFingerprint = updated.specFingerprint(in: all)
+        let dialChanged = (oldFingerprint != nil && oldFingerprint != newFingerprint) || credentialChanged
+
+        handledSaveIds.insert(savedId)
+        for downstream in all where downstream.viaConnectionId == savedId {
+            handledSaveIds.insert(downstream.id)
+        }
+
+        if connectAfter {
+            AutoConnectCoordinator.shared.markActive(savedId)
+            AutoConnectCoordinator.shared.onSpecChanged(for: savedId)
+            if hub.sessions[savedId] != nil && (dialChanged || oldFingerprint == nil) {
+                replaceAndConnect(updated, openTerminal: true)
+            } else {
+                open(savedId)
+            }
+            return
+        }
+
+        guard dialChanged else { return }
+        AutoConnectCoordinator.shared.onSpecChanged(for: savedId)
+
+        if updated.jumpHostOnly != true {
+            triggerReconnectAfterSpecChange(for: updated, in: all)
+        }
+        for downstream in all where downstream.viaConnectionId == savedId && downstream.jumpHostOnly != true {
+            AutoConnectCoordinator.shared.onSpecChanged(for: downstream.id)
+            triggerReconnectAfterSpecChange(for: downstream, in: all)
+        }
+    }
+
+    private func triggerReconnectAfterSpecChange(for connection: ServerConnection,
+                                                 in allConnections: [ServerConnection]) {
+        guard connection.jumpHostOnly != true, !needsSecret(connection) else { return }
+        if let existing = hub.sessions[connection.id] {
+            let wasInteractive = !existing.quietAuto || hub.visibleSession === existing
+            if wasInteractive {
+                replaceAndConnect(connection, openTerminal: false)
+            } else {
+                let id = connection.id
+                let store = store
+                let keys = keyStore
+                let keychain = keychain
+                let hub = hub
+                let settings = settings
+                let themes = themes
+                let monitor = monitor
+                Task {
+                    await hub.disconnect(id)
+                    let latest = store.saved(id) ?? connection
+                    AutoConnectCoordinator.shared.reconnectAfterEdit(
+                        latest, connections: store.connections, store: store, keys: keys,
+                        keychain: keychain, hub: hub, settings: settings, themes: themes, monitor: monitor)
+                }
+            }
+        } else {
+            AutoConnectCoordinator.shared.reconnectAfterEdit(
+                connection, connections: allConnections, store: store, keys: keyStore,
+                keychain: keychain, hub: hub, settings: settings, themes: themes, monitor: monitor)
+        }
+    }
+
+    private func replaceAndConnect(_ connection: ServerConnection, openTerminal: Bool) {
+        guard !ConnectionDeletion.isUnderWay(connection.id) else { return }
+        let id = connection.id
+        disconnectingIds.insert(id)
+        Task {
+            monitor.untrack(connectionId: id, keepWaitingCards: true)
+            let session = await hub.replace(connection)
+            disconnectingIds.remove(id)
+            guard !connecting.contains(where: { $0.id == session.id }) else { return }
+            connecting.append(session)
+            if openTerminal {
+                open(id)
+            }
+            await hub.start(session, theme: theme, fontSize: settings.fontSize, fontName: settings.fontName,
+                            cursorShape: settings.cursorShape, cursorColorId: settings.cursorColorId,
+                            cursorBlink: settings.cursorBlink)
+            monitor.trackWhenReady(connection: connection, session: session)
+            HostCare.shared.tend(connection)
+            connecting.removeAll { $0.id == session.id }
+            if pendingHostSetupId == id {
+                pendingHostSetupId = nil
+                if case .connected = session.viewModel.status {
+                    openHostSetup(id)
+                }
+            }
+        }
     }
 
     /// Connection `id` can't sign in from this device: its own password or
@@ -281,7 +405,7 @@ struct HomeView: View {
     /// relay keeps being asked to mint. A pairing the phone can't forget
     /// stops the delete before anything is removed, and Home says so.
     private func delete(_ connection: ServerConnection) {
-        AutoConnectCoordinator.shared.markPaused(connection.id)
+        AutoConnectCoordinator.shared.purge(for: connection.id)
         Task {
             do {
                 try await ConnectionDeletion.delete(

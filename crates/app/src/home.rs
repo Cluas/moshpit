@@ -41,7 +41,8 @@ use moshpit_session::{
 };
 use moshpit_ui::home::model::{
     Connection, ConnectionFailure, Control, FailureReason, HomeState, Hook, Link, Mismatch, Mux,
-    PaneInfo, SessionInfo, Transport, Unreachable, UnreachableReason, WindowInfo, Worktree,
+    PaneInfo, QuietFailureReason, SessionInfo, Transport, Unreachable, UnreachableReason,
+    WindowInfo, Worktree,
 };
 use moshpit_ui::home::{Message, words};
 use moshpit_ui::ui::{mark::Face, tokens::FACES};
@@ -73,6 +74,8 @@ pub struct SavedConnection {
     pub disconnecting: bool,
     /// The jump host it goes through was deleted (F1).
     pub via_gone: bool,
+    /// Concise reason when the last quiet auto-connect retired to SAVED.
+    pub quiet_failure: Option<QuietFailureReason>,
     /// The registry's view of its session, when it has one.
     pub session: Option<SessionView>,
 }
@@ -145,6 +148,11 @@ fn connection(saved: &SavedConnection, input: &HomeInput) -> Connection {
         disconnecting: saved.disconnecting,
         control: view.and_then(|v| control(v, &(input.since)(&saved.id), input.locale)),
         via_gone: saved.via_gone,
+        quiet_failure: if view.is_none() {
+            saved.quiet_failure
+        } else {
+            None
+        },
         lost_at: view.and_then(|v| v.lost_at),
         failure: view.and_then(|v| match &v.state {
             SessionState::Failed(failure) => Some(failure_of(failure)),

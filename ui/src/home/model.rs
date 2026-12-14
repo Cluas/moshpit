@@ -203,6 +203,23 @@ pub struct Connection {
     /// a tap opens its form instead of dialling.
     #[serde(default, skip_serializing_if = "is_false")]
     pub via_gone: bool,
+    /// Concise reason when the last quiet auto-connect failed and retired to SAVED.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_failure: Option<QuietFailureReason>,
+}
+
+/// Why a background auto-connect retired back to SAVED.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum QuietFailureReason {
+    Dns,
+    Refused,
+    Auth,
+    HostKey,
+    Config,
+    Timeout,
+    Biometry,
+    Other,
 }
 
 fn is_false(b: &bool) -> bool {

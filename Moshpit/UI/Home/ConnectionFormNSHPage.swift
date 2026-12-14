@@ -33,6 +33,10 @@ struct ConnectionFormNSHPage: View {
     var onSaved: ((UUID) -> Void)?
     /// Called after saving when the user taps "Save & Connect".
     var onSavedAndConnect: ((UUID) -> Void)?
+    /// Called with pre-save dial fingerprint (`nil` for newly added connections),
+    /// saved id, whether password/key was replaced in-place, and whether
+    /// "Save & Connect" was tapped.
+    var onSavedDetail: ((_ oldFingerprint: String?, _ savedId: UUID, _ credentialChanged: Bool, _ connectAfter: Bool) -> Void)?
 
     /// A second form on top of this one.
     private struct JumpSheet: Identifiable {
@@ -55,11 +59,13 @@ struct ConnectionFormNSHPage: View {
          nested: Bool = false,
          onSaved: ((UUID) -> Void)? = nil,
          onSavedAndConnect: ((UUID) -> Void)? = nil,
+         onSavedDetail: ((_ oldFingerprint: String?, _ savedId: UUID, _ credentialChanged: Bool, _ connectAfter: Bool) -> Void)? = nil,
          onDelete: ((ServerConnection) -> Void)? = nil,
          releaseSecret: @escaping (UUID, String) async -> Void = { _, _ in }) {
         self.nested = nested
         self.onSaved = onSaved
         self.onSavedAndConnect = onSavedAndConnect
+        self.onSavedDetail = onSavedDetail
         self.store = store
         self.keychain = keychain
         self.existing = existing
@@ -179,13 +185,16 @@ struct ConnectionFormNSHPage: View {
             defer { saving = false }
             do {
                 let id = existing?.id
+                let oldFingerprint = existing?.specFingerprint(in: store.connections)
+                let credentialChanged = model.secrets.given.password || model.secrets.given.key
                 let savedId = try await model.draft.save(existing: existing, store: store, keychain: keychain,
                                            settings: settings, keys: keyStore.keys,
                                            secrets: model.secrets,
                                            release: { ref in if let id { await releaseSecret(id, ref) } })
                 onSaved?(savedId)
+                onSavedDetail?(oldFingerprint, savedId, credentialChanged, connectAfter)
                 dismiss()
-                if connectAfter {
+                if connectAfter, onSavedDetail == nil {
                     onSavedAndConnect?(savedId)
                 }
             } catch {

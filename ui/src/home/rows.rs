@@ -17,7 +17,7 @@ use super::{
     Ctx, Intent,
     model::{
         AgentRow, AgentState, Connection, GlobalAgentRow, HostRow, Link, Mux, OtherPane,
-        WaitingRow, pane_icon,
+        QuietFailureReason, WaitingRow, pane_icon,
     },
     swipe::{self, Action, Tint},
 };
@@ -307,6 +307,36 @@ pub(crate) fn new_session_button(mux: Mux, connection: &str, ctx: &Ctx) -> AnyEl
     .into_element()
 }
 
+fn quiet_failure_words(reason: QuietFailureReason) -> String {
+    match reason {
+        QuietFailureReason::Dns => t!("Host not found · Check address"),
+        QuietFailureReason::Refused => t!("Connection refused · Check port"),
+        QuietFailureReason::Auth => t!("Sign-in failed · Check credentials"),
+        QuietFailureReason::HostKey => t!("Host key needs review"),
+        QuietFailureReason::Config => t!("Connection needs setup"),
+        QuietFailureReason::Timeout => t!("Timed out · Tap to retry"),
+        QuietFailureReason::Biometry => t!("Locked · Tap to unlock"),
+        QuietFailureReason::Other => t!("Offline · Tap to retry"),
+    }
+}
+
+fn quiet_failure_offers_edit(reason: QuietFailureReason) -> bool {
+    matches!(
+        reason,
+        QuietFailureReason::Dns
+            | QuietFailureReason::Refused
+            | QuietFailureReason::Auth
+            | QuietFailureReason::Config
+    )
+}
+
+fn saved_edit_button(connection: &str, ctx: &Ctx) -> AnyElement {
+    crate::ui::button::pill_icon_button("pencil", t!("Edit…"))
+        .on_press(ctx.asking(Intent::Edit(connection.to_owned())))
+        .test_id(&format!("home-saved-edit-{connection}"))
+        .into_element()
+}
+
 /// Deduplicates `program · path` when a shell prompt sets the pane command to
 /// `user@host:<path>` repeating `path`, keeping clean single-line monospace paths.
 fn other_subtitle_parts(
@@ -403,7 +433,7 @@ pub(crate) fn saved_card(hosts: Vec<Connection>, ctx: &Ctx) -> AnyElement {
             Some(creature) if creatures => Some(creature.clone()),
             _ => host.face.clone(),
         };
-        let saved = row(host.name.clone())
+        let mut saved = row(host.name.clone())
             .leading(
                 host_mark(host.initial.clone())
                     .face(face)
@@ -425,6 +455,14 @@ pub(crate) fn saved_card(hosts: Vec<Connection>, ctx: &Ctx) -> AnyElement {
                 Intent::Connect(id.clone())
             }))
             .test_id(&format!("connection-card-{}", host.name));
+        if !host.via_gone
+            && let Some(reason) = host.quiet_failure
+        {
+            saved = saved.detail(move || quiet_failure_words(reason).into());
+            if quiet_failure_offers_edit(reason) {
+                saved = saved.side_action(saved_edit_button(&id, ctx));
+            }
+        }
         let tray = vec![
             Action {
                 title: t!("Edit…"),

@@ -12172,6 +12172,10 @@ public struct HomeConnection: Equatable, Hashable {
      */
     public var viaGone: Bool
     /**
+     * Concise reason when the last quiet auto-connect retired to SAVED.
+     */
+    public var quietFailure: QuietFailureValue?
+    /**
      * Its session in this registry (`connect`'s id), when it has one.
      */
     public var session: UInt64?
@@ -12204,6 +12208,9 @@ public struct HomeConnection: Equatable, Hashable {
          * The jump host it goes through was deleted (F1).
          */viaGone: Bool = false, 
         /**
+         * Concise reason when the last quiet auto-connect retired to SAVED.
+         */quietFailure: QuietFailureValue? = nil, 
+        /**
          * Its session in this registry (`connect`'s id), when it has one.
          */session: UInt64?) {
         self.id = id
@@ -12217,6 +12224,7 @@ public struct HomeConnection: Equatable, Hashable {
         self.tmux = tmux
         self.disconnecting = disconnecting
         self.viaGone = viaGone
+        self.quietFailure = quietFailure
         self.session = session
     }
 
@@ -12247,6 +12255,7 @@ public struct FfiConverterTypeHomeConnection: FfiConverterRustBuffer {
                 tmux: FfiConverterBool.read(from: &buf), 
                 disconnecting: FfiConverterBool.read(from: &buf), 
                 viaGone: FfiConverterBool.read(from: &buf), 
+                quietFailure: FfiConverterOptionTypeQuietFailureValue.read(from: &buf), 
                 session: FfiConverterOptionUInt64.read(from: &buf)
         )
     }
@@ -12263,6 +12272,7 @@ public struct FfiConverterTypeHomeConnection: FfiConverterRustBuffer {
         FfiConverterBool.write(value.tmux, into: &buf)
         FfiConverterBool.write(value.disconnecting, into: &buf)
         FfiConverterBool.write(value.viaGone, into: &buf)
+        FfiConverterOptionTypeQuietFailureValue.write(value.quietFailure, into: &buf)
         FfiConverterOptionUInt64.write(value.session, into: &buf)
     }
 }
@@ -23685,6 +23695,118 @@ public func FfiConverterTypeProxyFailureValue_lower(_ value: ProxyFailureValue) 
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
 /**
+ * Why a background auto-connect failed and retired to SAVED.
+ */
+
+public enum QuietFailureValue: Equatable, Hashable {
+    
+    case dns
+    case refused
+    case auth
+    case hostKey
+    case config
+    case timeout
+    case biometry
+    case other
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension QuietFailureValue: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeQuietFailureValue: FfiConverterRustBuffer {
+    typealias SwiftType = QuietFailureValue
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> QuietFailureValue {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .dns
+        
+        case 2: return .refused
+        
+        case 3: return .auth
+        
+        case 4: return .hostKey
+        
+        case 5: return .config
+        
+        case 6: return .timeout
+        
+        case 7: return .biometry
+        
+        case 8: return .other
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: QuietFailureValue, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .dns:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .refused:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .auth:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .hostKey:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .config:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .timeout:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .biometry:
+            writeInt(&buf, Int32(7))
+        
+        
+        case .other:
+            writeInt(&buf, Int32(8))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeQuietFailureValue_lift(_ buf: RustBuffer) throws -> QuietFailureValue {
+    return try FfiConverterTypeQuietFailureValue.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeQuietFailureValue_lower(_ value: QuietFailureValue) -> RustBuffer {
+    return FfiConverterTypeQuietFailureValue.lower(value)
+}
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
  * Where a store hears whether the preferences can be believed.
  */
 
@@ -29693,6 +29815,30 @@ fileprivate struct FfiConverterOptionTypePageEvent: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypePageEvent.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeQuietFailureValue: FfiConverterRustBuffer {
+    typealias SwiftType = QuietFailureValue?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeQuietFailureValue.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeQuietFailureValue.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }

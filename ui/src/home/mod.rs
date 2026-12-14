@@ -14,7 +14,10 @@
 //!   the host, plus the way to all its sessions (with multiple live hosts,
 //!   cards without active agents fold to `home-card-expand-<connection>`);
 //!   or one row saying it connects, is lost, failed, or stalled.
-//! - SAVED: one card, a row per host that is not connected.
+//! - SAVED: one card, a row per host that is not connected. When a quiet
+//!   auto-connect fails and retires to SAVED, `quietFailure` adds a compact
+//!   inline subtitle reason (and `home-saved-edit-<connection>` for address/port
+//!   or credential issues).
 //!
 //! No version line, no tagline, no grid on a Home with hosts; the empty
 //! Home keeps the grid and the app's mark (§10, decision 1).
