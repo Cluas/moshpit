@@ -116,10 +116,22 @@ pub fn text_size() -> f32 {
     face::point_size_clamped(TextStyle::Body, font_scale(), face::LARGE, face::XX_LARGE)
 }
 
+/// Extra top breathing room on iOS 26+ page-sheet modal bars (`metrics.height >= 50`
+/// with no status-bar safe area) so 44 pt circular glass buttons sit concentric
+/// inside the sheet's top-corner radius instead of crowding the diagonal arc.
+pub(crate) fn sheet_top_inset(bar: BarMetrics) -> f32 {
+    if glass() && safe_area().top.0 < 1.0 && bar.height >= 50.0 {
+        8.0
+    } else {
+        0.0
+    }
+}
+
 /// The space the bar takes at the top of its page, the status bar's safe
-/// area included: where the page's content starts.
+/// area (plus modal sheet concentricity inset on iOS 26+ sheets) included:
+/// where the page's content starts.
 pub fn bar_space(bar: BarMetrics) -> Points {
-    px(safe_area().top.0 + bar.height)
+    px(safe_area().top.0 + sheet_top_inset(bar) + bar.height)
 }
 
 /// The bar's text size at Large, where it starts to grow.
@@ -459,7 +471,11 @@ fn nav_bar_with(bar: NavBar, back: bool) -> impl IntoElement {
         .right(px(0.0))
         .test_id("nav-bar")
         .child(behind)
-        .child(view().pt_safe_area().child(row))
+        .child(
+            view()
+                .pt(move || px(safe_area().top.0 + sheet_top_inset(metrics)))
+                .child(row),
+        )
 }
 
 /// A style that hides its view (CSS's `visibility: hidden`: laid out, not

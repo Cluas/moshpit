@@ -55,7 +55,7 @@ use crate::{
         status::Status,
         swatch::{self, CursorColor, cursor_colors},
         tokens::{number, token},
-        typography::TextToken,
+        typography::{TextToken, eyebrow},
     },
     voice_engine::Engine,
 };
@@ -1615,8 +1615,6 @@ fn appearance_choice(state: State, tell: &Tell) -> AnyElement {
     view()
         .w_full()
         .min_h(px(touch_target()))
-        .px(px(PADDING_X))
-        .py(px(10.0))
         .justify_center()
         .child(
             segmented(
@@ -1669,10 +1667,16 @@ fn appearance(
                 .test_id("settings-app-icon"),
         );
     }
-    // The appearance (R18): the system's, or light, or dark — under COLOR MODE.
-    let appearance_card = section()
-        .header(t!("COLOR MODE"))
-        .item(appearance_choice(state, tell), Inset::Content)
+    // Single-layer segmented strip directly on the paper/canvas surface (matching SIGN IN).
+    let appearance_card = view()
+        .w_full()
+        .gap(px(8.0))
+        .child(
+            view()
+                .ps(px(PADDING_X))
+                .child(eyebrow(text(t!("COLOR MODE"))).role(AccessibilityRole::Header)),
+        )
+        .child(appearance_choice(state, tell))
         .into_element();
     vec![
         group

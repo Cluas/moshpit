@@ -731,14 +731,46 @@ fn radar_badge_opens_agents_scope_and_jumps_to_remote_host() {
 
 #[test]
 fn scope_tabs_switch_between_window_agents_and_session() {
-    let (mut app, channel, _heard, _) = open_screen("tmux", "%2");
+    let (mut app, channel, heard, _) = open_screen("tmux", "%2");
     open_page(&mut app, &channel);
     app.0.wait_for("id:terminal-overview-scope").unwrap();
+    // Window scope still offers the `+ New Pane` slot card.
+    app.0.wait_for("id:overview-new-pane").unwrap();
+
+    // Switching to Agents reactively shows async picture summaries and Idle state.
+    app.0.press("id:terminal-overview-scope-agents").unwrap();
+    app.0.wait_for("id:overview-agents-view").unwrap();
+    post(
+        &mut app.0,
+        &channel,
+        &json!({
+            "op": "pictures",
+            "panes": {
+                "%7": ["* recap: Built release bundle cleanly", "❯"]
+            }
+        })
+        .to_string(),
+    );
+    app.0.wait_for("id:overview-pane-summary-%7").unwrap();
+    assert!(
+        app.0
+            .screen()
+            .shows("* recap: Built release bundle cleanly"),
+        "{:?}",
+        app.0.screen().texts()
+    );
+
+    // Session scope omits giant empty `+ New Pane` placeholder cards and uses header `+`.
     app.0.press("id:terminal-overview-scope-session").unwrap();
     app.0.wait_for("id:overview-session-view").unwrap();
-    // Session scope renders panes across multiple windows (%1 from @1 and %2 from @2).
     app.0.wait_for("id:overview-pane-%1").unwrap();
     app.0.wait_for("id:overview-pane-%2").unwrap();
+    assert!(!app.0.screen().matches("id:overview-new-pane").unwrap());
+    app.0.press("id:overview-session-new-pane-@1").unwrap();
+    assert_eq!(
+        next_of(&heard, "new-pane"),
+        json!({"ev": "new-pane", "window": "@1"})
+    );
     channel.close();
 }
 
@@ -755,6 +787,17 @@ fn ping_pong_return_bar_renders_and_emits_return_or_dismiss() {
     post(&mut app.0, &channel, &ch.to_string());
 
     app.0.wait_for("id:terminal-return-bar").unwrap();
+    let shelf = bounds(&app, "terminal-return-shelf");
+    let feather = bounds(&app, "terminal-edge-feather");
+    assert_eq!(shelf[0], 0.0, "shelf must span full width: {shelf:?}");
+    assert!(
+        shelf[2] >= 300.0,
+        "shelf must span screen width without leaking edges: {shelf:?}"
+    );
+    assert!(
+        feather[1] >= shelf[1] + shelf[3] - 0.5,
+        "edge feather ({feather:?}) must sit below return shelf ({shelf:?})"
+    );
     assert!(
         app.0.screen().shows("Return: claude · @mac-dev"),
         "{:?}",

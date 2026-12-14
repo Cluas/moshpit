@@ -125,10 +125,11 @@ final class TerminalNSHStage {
             container.backgroundColor = .clear
         }
 
-        /// Fills `slot`, `inset` in from its edges (bounds and center, so a
-        /// slide's transform keeps working).
+        /// Fills `slot`, giving at least 4 pt horizontal breathing room from physical
+        /// screen edges while preserving `inset` vertically (no line loss).
         func place(in slot: UIView) {
-            let box = slot.bounds.insetBy(dx: inset, dy: inset)
+            let horizontalInset = max(inset, 4)
+            let box = slot.bounds.insetBy(dx: horizontalInset, dy: inset)
             guard box.width > 0, box.height > 0 else { return }
             container.bounds = CGRect(origin: .zero, size: box.size)
             container.center = CGPoint(x: box.midX, y: box.midY)

@@ -1528,7 +1528,7 @@ fn connection_fields(draft: &Draft) -> AnyElement {
                     .mono()
                     .keyboard(KeyboardType::Url)
                     .default_value(start(draft, |s| s.host.clone()))
-                    .placeholder("user@example.com")
+                    .placeholder("example.com")
                     .element_ref(&host)
                     .next(&port)
                     .on_change(on_host_change)

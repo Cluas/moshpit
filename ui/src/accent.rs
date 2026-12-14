@@ -118,8 +118,8 @@ pub struct ScreenProps {
     pub surface: Prop<u64>,
 }
 
-/// A swatch's circle on this page (§6.10).
-pub const SWATCH: f32 = 36.0;
+/// A swatch's circle on this page: proportioned cleanly inside the 50 pt mini terminal stage.
+pub const SWATCH: f32 = 26.0;
 /// The grid: columns at least this wide, this far apart; rows `ROW_GAP`
 /// apart, inside the card's padding.
 pub const COLUMN_MIN: f32 = 152.0;

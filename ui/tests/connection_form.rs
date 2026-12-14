@@ -130,7 +130,7 @@ fn a_new_connection_shows_every_section() {
     // Placeholders are examples.
     for (id, example) in [
         ("connection-form-name", "Optional (defaults to host)"),
-        ("connection-form-host", "user@example.com"),
+        ("connection-form-host", "example.com"),
         ("connection-form-port", "22"),
         ("connection-form-username", "root"),
     ] {

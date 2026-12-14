@@ -36,6 +36,8 @@ use crate::ui::{
 
 /// How far under the top bar the banner area starts.
 const UNDER_BAR: f32 = 8.0;
+/// Full-width frosted shelf height holding the Ping-Pong return pill.
+const RETURN_SHELF_H: f32 = 56.0;
 /// How far above the shortcut bar the link chip sits.
 const ABOVE_BAR: f32 = 8.0;
 
@@ -147,60 +149,78 @@ pub(crate) fn over_pane(ctx: Ctx, order: Memo<super::switcher::Order>) -> AnyEle
         let ctx = ctx.clone();
         computed(move || ctx.compact())
     };
+    let has_return = {
+        let ctx = ctx.clone();
+        computed(move || ctx.chrome.with(|c| c.return_target.is_some()))
+    };
     view()
         .absolute()
         .inset_0()
         .pointer_events(PointerEvents::BoxNone)
+        .child(return_shelf(ctx.clone(), compact))
         .child(
             // Phase C frosted edge feather: gently dissolves scrolling terminal
-            // text under the glass top bar without shifting bar metrics.
+            // text under the glass top bar (and below any active return shelf)
+            // without shifting bar metrics.
             view()
                 .absolute()
                 .left(px(0.0))
                 .right(px(0.0))
-                .top(move || px(safe_area().top.0 + super::bar::height(compact.get())))
+                .top(move || {
+                    px(safe_area().top.0
+                        + super::bar::height(compact.get())
+                        + if has_return.get() {
+                            RETURN_SHELF_H
+                        } else {
+                            0.0
+                        })
+                })
                 .h(px(16.0))
                 .gradient_from(move || token("chrome").map(|c| Hsla { a: 0.72, ..c }))
                 .gradient_via(move || token("chrome").map(|c| Hsla { a: 0.22, ..c }))
                 .gradient_to(move || token("chrome").map(|c| Hsla { a: 0.0, ..c }))
                 .bg_linear_to_b()
                 .pointer_events(PointerEvents::None)
-                .accessibility_elements_hidden(true),
+                .accessibility_elements_hidden(true)
+                .test_id("terminal-edge-feather"),
         )
         .child(
             view()
                 .absolute()
                 .left(px(number("space-page")))
                 .right(px(number("space-page")))
-                .top(move || px(safe_area().top.0 + super::bar::height(compact.get()) + UNDER_BAR))
+                .top(move || {
+                    px(safe_area().top.0
+                        + super::bar::height(compact.get())
+                        + UNDER_BAR
+                        + if has_return.get() {
+                            RETURN_SHELF_H
+                        } else {
+                            0.0
+                        })
+                })
+                .gap(px(8.0))
                 .pointer_events(PointerEvents::BoxNone)
-                .child(return_bar(ctx.clone()))
-                .child(
-                    view()
-                        .w_full()
-                        .gap(px(8.0))
-                        .pointer_events(PointerEvents::BoxNone)
-                        .test_id("terminal-banners")
-                        .child(banner_slot(ctx.clone()))
-                        .child(notice_slot(ctx.clone()))
-                        .child(jump_notice(ctx.clone()))
-                        // The swipe's dots, under whatever banner is up.
-                        .child(super::switcher::dots(ctx, order)),
-                ),
+                .test_id("terminal-banners")
+                .child(banner_slot(ctx.clone()))
+                .child(notice_slot(ctx.clone()))
+                .child(jump_notice(ctx.clone()))
+                // The swipe's dots, under whatever banner is up.
+                .child(super::switcher::dots(ctx, order)),
         )
         .into_element()
 }
 
-/// Floating one-tap Ping-Pong return strip anchored just below the top bar
-/// after jumping to another agent/pane.
-fn return_bar(ctx: Ctx) -> AnyElement {
+/// Full-width frosted shelf holding the Ping-Pong return strip directly below
+/// the top bar so underlying terminal pixels never peek around its 16 pt ends.
+fn return_shelf(ctx: Ctx, compact: Memo<bool>) -> AnyElement {
     let target = {
         let ctx = ctx.clone();
         computed(move || ctx.chrome.with(|c| c.return_target.clone()))
     };
     dynamic(move || {
         let Some(target) = target.get() else {
-            return view().into_element();
+            return view().pointer_events(PointerEvents::None).into_element();
         };
         let ctx = ctx.clone();
         untracked(move || {
@@ -254,7 +274,30 @@ fn return_bar(ctx: Ctx) -> AnyElement {
                         .test_id("terminal-return-dismiss")
                         .on_press(ctx.asking(Intent::ReturnDismiss)),
                 );
-            apply_shadow_lg(pill).mb(px(8.0)).into_element()
+            view()
+                .absolute()
+                .left(px(0.0))
+                .right(px(0.0))
+                .top(move || px(safe_area().top.0 + super::bar::height(compact.get())))
+                .h(px(RETURN_SHELF_H))
+                .px(px(number("space-page")))
+                .justify_center()
+                .backdrop_blur(px(24.0))
+                .bg(move || token("chrome"))
+                .pointer_events(PointerEvents::BoxNone)
+                .test_id("terminal-return-shelf")
+                .child(apply_shadow_lg(pill))
+                .child(
+                    view()
+                        .absolute()
+                        .left(px(0.0))
+                        .right(px(0.0))
+                        .bottom(px(0.0))
+                        .h(px(0.5))
+                        .bg(move || token("border"))
+                        .pointer_events(PointerEvents::None),
+                )
+                .into_element()
         })
     })
     .into_element()

@@ -94,9 +94,9 @@ fn the_accents_show_as_named_swatches_the_pick_selected() {
     assert!(app.screen().matches("id:accent-cell-app-1a2b3c4d").unwrap());
     assert!(!app.screen().matches("id:accent-cell-signal-room").unwrap());
     assert_eq!(app.screen().count("label:/^Edit /").unwrap(), 0);
-    // The circle is 36 pt inside each accent card, and every swatch a 44 pt target at least.
+    // The circle matches `accent::SWATCH` inside each accent card, and every swatch a 44 pt target at least.
     let circle = bounds(&app, "accent-row-signal-room-color");
-    assert_eq!(circle.size.width.0, 36.0);
+    assert_eq!(circle.size.width.0, moshpit_ui::accent::SWATCH);
     for id in [
         "accent-row-signal-room",
         "accent-row-moshpit-classic",

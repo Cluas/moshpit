@@ -1167,9 +1167,26 @@ pub enum Summary {
 /// rows (bottom-up up to 40 rows), stripping box borders, horizontal rules,
 /// bare prompts, and generic version/agent headers.
 pub fn extract_semantic_line(rows: &[String]) -> Option<String> {
-    const HIGH_SIGNAL: [&str; 14] = [
-        "Allow", "Approve", "[Y/n]", "[y/N]", "Error", "FAILED", "PASS", "✓", "✗", "▸", "Running",
-        "Thinking", "Waiting", "Build",
+    const HIGH_SIGNAL: [&str; 19] = [
+        "Allow",
+        "Approve",
+        "[Y/n]",
+        "[y/N]",
+        "Error",
+        "FAILED",
+        "PASS",
+        "✓",
+        "✗",
+        "▸",
+        "Running",
+        "Thinking",
+        "Waiting",
+        "Build",
+        "recap:",
+        "Baked for",
+        "Worked for",
+        "Done",
+        "ask_question",
     ];
     let tail = &rows[rows.len().saturating_sub(40)..];
     let mut fallback: Option<String> = None;
@@ -1202,10 +1219,16 @@ fn clean_semantic_candidate(raw: &str) -> Option<String> {
         return None;
     }
     let lower = normalized.to_lowercase();
-    if is_version(&lower) || KNOWN_AGENTS.contains(&lower.as_str()) {
+    if is_version(&lower) || KNOWN_AGENTS.contains(&lower.as_str()) || is_status_bar_hint(&lower) {
         return None;
     }
     Some(normalized)
+}
+
+fn is_status_bar_hint(lower: &str) -> bool {
+    lower.contains("bypass permissions on")
+        || lower.contains("shift+tab to cycle")
+        || lower.contains("esc to cancel")
 }
 
 fn is_frame_char(c: char) -> bool {
@@ -2307,6 +2330,17 @@ mod tests {
         assert_eq!(
             extract_semantic_line(&plain).as_deref(),
             Some("Refactored token parser")
+        );
+
+        let claude_done = vec![
+            "* Baked for 1m 51s · done 12:59 AM".to_owned(),
+            "* recap: Installed build onto iPhone cleanly".to_owned(),
+            "❯".to_owned(),
+            "▸▸ bypass permissions on (shift+tab to cycle) · 1 agent".to_owned(),
+        ];
+        assert_eq!(
+            extract_semantic_line(&claude_done).as_deref(),
+            Some("* recap: Installed build onto iPhone cleanly")
         );
     }
 

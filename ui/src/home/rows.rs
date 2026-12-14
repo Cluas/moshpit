@@ -307,6 +307,35 @@ fn new_session_button(mux: Mux, connection: &str, ctx: &Ctx) -> AnyElement {
     .into_element()
 }
 
+/// Deduplicates `program · path` when a shell prompt sets the pane command to
+/// `user@host:<path>` repeating `path`, keeping clean single-line monospace paths.
+fn other_subtitle_parts(
+    program: &str,
+    shown_path: Option<&str>,
+    raw_path: Option<&str>,
+) -> (String, Option<String>) {
+    let Some(shown) = shown_path else {
+        return (program.to_owned(), None);
+    };
+    let trimmed = program.trim();
+    let prompt_path = trimmed
+        .split_once('@')
+        .and_then(|(_, rest)| rest.split_once(':'))
+        .map(|(_, path)| path.trim());
+    let redundant = trimmed == shown
+        || raw_path.is_some_and(|raw| trimmed == raw)
+        || prompt_path.is_some_and(|p| {
+            p == shown
+                || p == "~" && shown == "~"
+                || raw_path.is_some_and(|raw| p == raw || raw.ends_with(p.trim_start_matches('~')))
+        });
+    if redundant {
+        (shown.to_owned(), None)
+    } else {
+        (program.to_owned(), Some(shown.to_owned()))
+    }
+}
+
 /// A pane with no agent: called by its folder, `program · ~/path` under
 /// it, the program's symbol before it.
 fn other_pane(other: OtherPane, connection: &str, user: &str, tray: Vec<Action>, ctx: &Ctx) -> Row {
@@ -316,13 +345,19 @@ fn other_pane(other: OtherPane, connection: &str, user: &str, tray: Vec<Action>,
         title,
         path,
     } = other;
+    let shown = path.as_deref().map(|p| short_path(p, user));
+    let (lead, tail) = other_subtitle_parts(&program, shown.as_deref(), path.as_deref());
     let mut r = row(title).leading(icon(pane_icon(&program)).tone(Tone::Muted));
-    r = match path.map(|p| short_path(&p, user)) {
-        Some(path) => {
-            let program = program.clone();
-            r.subtitle_parts(move || program.clone().into(), move || path.clone().into())
+    r = match tail {
+        Some(right) => r.subtitle_parts(move || lead.clone().into(), move || right.clone().into()),
+        None => {
+            let single = r.subtitle(lead);
+            if shown.is_some() {
+                single.mono_subtitle()
+            } else {
+                single
+            }
         }
-        None => r.subtitle(program),
     };
     let connection = connection.to_owned();
     let id = format!("home-pane-{connection}-{pane}");
@@ -433,5 +468,25 @@ mod tests {
         assert_eq!(short_path("/root/work", "root"), "~/work");
         assert_eq!(short_path("/home/devops/x", "dev"), "/home/devops/x");
         assert_eq!(short_path("/srv/app", "dev"), "/srv/app");
+    }
+
+    #[test]
+    fn shell_prompt_matching_path_does_not_duplicate_subtitle() {
+        assert_eq!(
+            other_subtitle_parts(
+                "dev@example.com:~/code/google",
+                Some("~/code/google"),
+                Some("/Users/dev/code/google"),
+            ),
+            ("~/code/google".to_owned(), None)
+        );
+        assert_eq!(
+            other_subtitle_parts("dev@example.com:~", Some("~"), Some("/Users/dev")),
+            ("~".to_owned(), None)
+        );
+        assert_eq!(
+            other_subtitle_parts("zsh", Some("~/code/google"), Some("/Users/dev/code/google")),
+            ("zsh".to_owned(), Some("~/code/google".to_owned()))
+        );
     }
 }

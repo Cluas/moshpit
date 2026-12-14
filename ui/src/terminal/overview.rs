@@ -1035,7 +1035,7 @@ fn cards(ctx: Ctx, model: Memo<Overview>, prompts: Prompts, anchor: Anchor) -> A
                 }
                 match active_scope {
                     Scope::Window => match card {
-                        Some(card) => pane_grid(ctx, overview, card, prompts, anchor),
+                        Some(card) => pane_grid(ctx, overview, card, prompts, anchor, true),
                         None => view().into_element(),
                     },
                     Scope::Agents => agents_view(ctx, overview, remote, prompts, anchor),
@@ -1135,28 +1135,32 @@ fn agents_view(
         let items: Vec<AnyElement> = local
             .into_iter()
             .map(|(card, cell)| {
-                let semantic = ctx.pictures.with(|p| {
-                    p.get(&cell.pane)
-                        .and_then(|rows| crate::home::model::extract_semantic_line(rows))
-                });
                 let card_el = pane_card(
                     &ctx, &overview, card, cell, &prompts, now, &words, anchor, box_h,
                 );
-                if let Some(summary) = semantic {
-                    view()
-                        .gap(px(2.0))
-                        .child(card_el)
-                        .child(
-                            chrome_text(TextToken::Caption, summary)
-                                .number_of_lines(1u32)
-                                .truncate()
-                                .text_color(move || token("subtle-foreground"))
-                                .test_id(&format!("overview-pane-summary-{}", cell.pane)),
-                        )
-                        .into_element()
-                } else {
-                    card_el
-                }
+                let pictures = ctx.pictures;
+                let pane_id = cell.pane.clone();
+                let semantic_slot = dynamic(move || {
+                    let summary = pictures.with(|p| {
+                        p.get(&pane_id)
+                            .and_then(|rows| crate::home::model::extract_semantic_line(rows))
+                    });
+                    let pane_id = pane_id.clone();
+                    untracked(move || match summary {
+                        Some(summary) => chrome_text(TextToken::Caption, summary)
+                            .number_of_lines(1u32)
+                            .truncate()
+                            .text_color(move || token("subtle-foreground"))
+                            .test_id(&format!("overview-pane-summary-{pane_id}"))
+                            .into_element(),
+                        None => view().into_element(),
+                    })
+                });
+                view()
+                    .gap(px(2.0))
+                    .child(card_el)
+                    .child(semantic_slot)
+                    .into_element()
             })
             .collect();
         stack = stack.child(rows_of(items));
@@ -1308,62 +1312,123 @@ fn remote_agent_row(ctx: &Ctx, r: RemoteAgent, now: f64, divider_below: bool) ->
     }
 }
 
-/// Multi-window `Session` view: groups every window in the active session
-/// with its pane cards.
+fn session_new_pane_button(ctx: &Ctx, window: &str) -> AnyElement {
+    crate::ui::button::pill_icon_button("plus", t!("New Pane"))
+        .on_press(ctx.asking(Intent::NewPane(window.to_owned())))
+        .test_id(&format!("overview-session-new-pane-{window}"))
+        .into_element()
+}
+
+fn session_window_header(
+    ctx: &Ctx,
+    card: &Card,
+    win_icon: &'static str,
+    compact_count: bool,
+) -> AnyElement {
+    let waiting = card
+        .cells
+        .iter()
+        .filter(|c| c.signal == Some(AgentSignal::Attention))
+        .count();
+    let mut title_row = view()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .min_w(px(0.0))
+        .flex_shrink(1.0)
+        .child(icon(win_icon).size(IconSize::Sm).tone(Tone::Muted))
+        .child(
+            chrome_text(
+                TextToken::Subhead,
+                format!("#{} {}", card.index, card.place),
+            )
+            .font_weight(FontWeight::SEMIBOLD)
+            .number_of_lines(1u32)
+            .truncate()
+            .text_color(move || token("foreground")),
+        );
+    if !compact_count {
+        title_row = title_row.child(
+            chrome_text(
+                TextToken::Footnote,
+                crate::plural!("%lld panes", card.cells.len() as i64),
+            )
+            .flex_shrink_0()
+            .text_color(move || token("muted-foreground")),
+        );
+    }
+    let mut trailing = view()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .flex_shrink_0();
+    if waiting > 0 {
+        trailing = trailing.child(
+            crate::ui::status::badge(crate::plural!("%lld waiting", waiting as i64))
+                .variant(crate::ui::status::BadgeVariant::Warning),
+        );
+    }
+    trailing = trailing.child(session_new_pane_button(ctx, &card.window));
+    view()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(8.0))
+        .child(title_row)
+        .child(trailing)
+        .into_element()
+}
+
+/// Multi-window `Session` view: packs single-pane windows into a compact grid
+/// (without empty `+ New Pane` boxes) and shows multi-pane windows grouped by tab.
 fn session_view(ctx: Ctx, overview: Overview, prompts: Prompts, anchor: Anchor) -> AnyElement {
     let win_icon = vocab(overview.mux).window_icon;
+    let now = switcher::unix_now();
+    let words = Words::here();
+    let inner_w = (window().width.0 - 2.0 * number("space-page")).max(0.0);
+    let cols = columns(inner_w);
+    let col_w =
+        ((inner_w - GAP * (cols.saturating_sub(1) as f32)) / cols.max(1) as f32).max(CARD_MIN);
+    let box_h = box_height(col_w);
+
     let mut stack = view().gap(px(20.0)).test_id("overview-session-view");
-    for card in &overview.cards {
-        let waiting = card
-            .cells
-            .iter()
-            .filter(|c| c.signal == Some(AgentSignal::Attention))
-            .count();
-        let mut header = view()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap(px(8.0))
-            .child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.0))
-                    .min_w(px(0.0))
-                    .flex_shrink(1.0)
-                    .child(icon(win_icon).size(IconSize::Sm).tone(Tone::Muted))
-                    .child(
-                        chrome_text(
-                            TextToken::Subhead,
-                            format!("#{} {}", card.index, card.place),
-                        )
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .number_of_lines(1u32)
-                        .text_color(move || token("foreground")),
-                    )
-                    .child(
-                        chrome_text(
-                            TextToken::Footnote,
-                            crate::plural!("%lld panes", card.cells.len() as i64),
-                        )
-                        .text_color(move || token("muted-foreground")),
-                    ),
-            );
-        if waiting > 0 {
-            header = header.child(
-                crate::ui::status::badge(crate::plural!("%lld waiting", waiting as i64))
-                    .variant(crate::ui::status::BadgeVariant::Warning),
-            );
+    let mut single_tiles: Vec<AnyElement> = Vec::new();
+    let flush_singles = |stack: View, singles: &mut Vec<AnyElement>| -> View {
+        if singles.is_empty() {
+            return stack;
         }
-        let section_box = view().gap(px(10.0)).child(header).child(pane_grid(
-            ctx.clone(),
-            overview.clone(),
-            card.clone(),
-            prompts.clone(),
-            anchor,
-        ));
+        let batch = std::mem::take(singles);
+        stack.child(rows_of(batch))
+    };
+
+    for card in &overview.cards {
+        if card.cells.len() == 1 {
+            let cell = &card.cells[0];
+            let tile = view()
+                .gap(px(8.0))
+                .child(session_window_header(&ctx, card, win_icon, true))
+                .child(pane_card(
+                    &ctx, &overview, card, cell, &prompts, now, &words, anchor, box_h,
+                ))
+                .into_element();
+            single_tiles.push(tile);
+            continue;
+        }
+        stack = flush_singles(stack, &mut single_tiles);
+        let section_box = view()
+            .gap(px(10.0))
+            .child(session_window_header(&ctx, card, win_icon, false))
+            .child(pane_grid(
+                ctx.clone(),
+                overview.clone(),
+                card.clone(),
+                prompts.clone(),
+                anchor,
+                false,
+            ));
         stack = stack.child(section_box);
     }
+    stack = flush_singles(stack, &mut single_tiles);
     stack.into_element()
 }
 
@@ -1463,13 +1528,14 @@ fn card_label(
 }
 
 /// The window's pane page: a card per pane, in rows of as many columns as
-/// fit, and last "＋ New pane".
+/// fit, optionally ending with "＋ New pane".
 fn pane_grid(
     ctx: Ctx,
     overview: Overview,
     card: Card,
     prompts: Prompts,
     anchor: Anchor,
+    include_new_pane: bool,
 ) -> AnyElement {
     let now = switcher::unix_now();
     let words = Words::here();
@@ -1487,7 +1553,9 @@ fn pane_grid(
             )
         })
         .collect();
-    items.push(new_pane_card(&ctx, &card.window, box_h));
+    if include_new_pane {
+        items.push(new_pane_card(&ctx, &card.window, box_h));
+    }
     view()
         .test_id(&format!("overview-pane-page-{}", card.window))
         .child(rows_of(items))
@@ -1514,6 +1582,7 @@ fn pane_card(
             Some((line, status, _)) => (line, Some(status), spoken_state(signal, cell.since, now)),
             None => (String::new(), None, String::new()),
         },
+        None if cell.is_agent => (t!("Idle"), Some(Status::Idle), t!("idle")),
         None => (String::new(), None, String::new()),
     };
     // The pane in its box (inner clip keeps text & corner border neat while

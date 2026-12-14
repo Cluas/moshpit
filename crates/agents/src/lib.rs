@@ -1839,9 +1839,28 @@ pub fn should_announce(state: AgentState, episode: f64, last_announced: Option<f
     state == AgentState::Attention && last_announced != Some(episode)
 }
 
+/// Whether a working stamp's title names a blocking interactive prompt or
+/// question where the human must answer before progress resumes.
+fn is_blocking_prompt(title: &str) -> bool {
+    let lower = title.trim().to_lowercase();
+    matches!(lower.as_str(), "ask_question" | "askuserquestion")
+        || lower.starts_with("ask_question:")
+        || lower.starts_with("ask_question ")
+        || lower.starts_with("askuserquestion:")
+        || lower.starts_with("askuserquestion ")
+        || lower.contains("[y/n]")
+        || lower.contains("(y/n)")
+        || lower.contains("allow / deny")
+        || lower.contains("allow/deny")
+        || lower.contains("waiting for approval")
+        || lower.contains("needs approval")
+        || lower.contains("confirm?")
+}
+
 /// A stamp the host got wrong, or that time made wrong: a shell in the
 /// foreground means the agent is gone (done); Claude's idle reminder is a
-/// parked agent, not a question.
+/// parked agent, not a question; a working agent stalled inside an
+/// interactive prompt or `ask_question` needs the human (`Attention`).
 pub fn reclassify(state: AgentState, title: Option<&str>, foreground: Option<&str>) -> AgentState {
     if foreground.is_some_and(is_shell) {
         return AgentState::Done;
@@ -1850,6 +1869,9 @@ pub fn reclassify(state: AgentState, title: Option<&str>, foreground: Option<&st
         && title.is_some_and(|title| title.to_lowercase().contains("waiting for your input"))
     {
         return AgentState::Done;
+    }
+    if state == AgentState::Working && title.is_some_and(is_blocking_prompt) {
+        return AgentState::Attention;
     }
     state
 }

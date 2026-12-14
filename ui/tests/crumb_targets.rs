@@ -303,6 +303,83 @@ fn no_intent(rx: &std::sync::mpsc::Receiver<String>) {
     }
 }
 
+#[test]
+fn breadcrumb_capsule_hugs_trailing_agent_without_dead_gap() {
+    // Reproduce real-device sequence: first bare identity (`crumbs: null`),
+    // then unsqueezed tree crumbs, then squeezed with radar badge (`otherWorking: 1`).
+    let mut initial = chrome("moshpit", "12", "agy", true);
+    initial.as_object_mut().unwrap().remove("crumbs");
+    initial["host"] = json!("very-long-hostname.example.com");
+    let (mut app, channel, _) = start_observing_with(
+        Screen::Terminal,
+        Params::default(),
+        "terminal-screen",
+        |config| {
+            config.viewport = Size::new(Points(402.0), Points(700.0));
+            config.environment.idiom = Idiom::Phone;
+            config.environment.safe_area = Edges {
+                top: Points(47.0),
+                bottom: Points(34.0),
+                left: Points(0.0),
+                right: Points(0.0),
+            };
+        },
+    );
+    post(&mut app, &channel, &initial.to_string());
+    app.wait_for("id:terminal-breadcrumb").unwrap();
+
+    let measure_pads = |app: &App| {
+        let nodes = app.screen().layout_nodes();
+        let cap = node_by_id(&nodes, "terminal-breadcrumb").bounds;
+        let first_icon = node_by_id(&nodes, "terminal-crumb-session");
+        let last_seg = node_by_id(&nodes, "terminal-crumb-pane");
+        let mut max_right = 0.0_f32;
+        let mut min_left = f32::MAX;
+        for n in &nodes {
+            if within(&nodes, n.id, first_icon.id)
+                && n.id != first_icon.id
+                && n.bounds.size.width.0 > 0.0
+                && n.bounds.size.width.0 < 30.0
+            {
+                min_left = min_left.min(n.bounds.origin.x.0);
+            }
+            if within(&nodes, n.id, last_seg.id)
+                && n.id != last_seg.id
+                && (n.text.is_some()
+                    || (n.bounds.size.width.0 > 0.0 && n.bounds.size.width.0 < 12.0))
+            {
+                max_right = max_right.max(n.bounds.origin.x.0 + n.bounds.size.width.0);
+            }
+        }
+        (
+            min_left - cap.origin.x.0,
+            (cap.origin.x.0 + cap.size.width.0) - max_right,
+        )
+    };
+
+    // Unsqueezed with full session name: symmetric capsule padding on both ends.
+    let unsqueezed = chrome("moshpit", "12", "agy", true);
+    post(&mut app, &channel, &unsqueezed.to_string());
+    app.wait_for("label:agy").unwrap();
+    let (left_pad, right_pad) = measure_pads(&app);
+    assert!(
+        (right_pad - left_pad).abs() <= 2.5 && right_pad <= 14.0,
+        "unsqueezed capsule padding should be symmetric: left_pad={left_pad}, right_pad={right_pad}"
+    );
+
+    // Squeezed (icon-only session) + numbered window: trailing dot still hugs capsule right edge.
+    let mut squeezed = chrome("moshpit", "12:moshpit", "agy", true);
+    squeezed["otherWorking"] = json!(1);
+    post(&mut app, &channel, &squeezed.to_string());
+    app.wait_for("id:terminal-radar-badge").unwrap();
+    let (_squeezed_left, squeezed_right) = measure_pads(&app);
+    assert!(
+        squeezed_right <= 14.0,
+        "trailing segment should hug capsule right edge without dead space: right_pad={squeezed_right}"
+    );
+    channel.close();
+}
+
 /// The bar has no ＋ at any width: each segment makes its own kind (its
 /// list ends in a New row), so the breadcrumb keeps the room.
 #[test]

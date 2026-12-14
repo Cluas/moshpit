@@ -13,7 +13,7 @@
 
 use std::time::Duration;
 
-use nsh_core::prelude::*;
+use nsh_core::{color::Hsla, prelude::*};
 
 use super::{
     Ctx, Intent,
@@ -128,10 +128,12 @@ fn shown_popover(ctx: Ctx, shown: Memo<bool>, opacity: AnimatedValue) -> AnyElem
         .inset_0()
         .child(
             // Takes the press outside the popover: it closes the popover
-            // and reaches nothing under it.
+            // and reaches nothing under it, softening high-contrast terminal glyphs.
             view()
                 .absolute()
                 .inset_0()
+                .bg(move || token("scrim").map(|c| Hsla { a: c.a * 0.55, ..c }))
+                .bind_opacity(&opacity)
                 .accessibility_elements_hidden(true)
                 .on_press(dismiss.clone()),
         )

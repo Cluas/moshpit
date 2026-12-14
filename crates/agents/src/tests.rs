@@ -304,6 +304,25 @@ fn an_idle_reminder_attention_is_a_parked_agent_and_a_dead_agent_heals() {
     for state in [AgentState::Attention, AgentState::Working] {
         assert_eq!(reclassify(state, None, Some("zsh")), AgentState::Done);
     }
+    for prompt in [
+        "ask_question",
+        "ask_question: choose backend",
+        "AskUserQuestion",
+        "Allow / Deny bash",
+        "Deploy [Y/n]",
+        "Continue (y/n)",
+        "Waiting for approval",
+    ] {
+        assert_eq!(
+            reclassify(AgentState::Working, Some(prompt), Some("agy")),
+            AgentState::Attention,
+            "{prompt}"
+        );
+    }
+    assert_eq!(
+        reclassify(AgentState::Working, Some("fix permission bug"), Some("claude")),
+        AgentState::Working
+    );
 }
 
 // MARK: - Turn endings (AgentActivityMonitorTests)

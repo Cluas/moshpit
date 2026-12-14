@@ -289,3 +289,41 @@ fn on_glass_a_sheets_buttons_are_the_systems_circles() {
     circle(&app, "ssh-keys-add");
     channel.close();
 }
+
+#[test]
+fn ios26_modal_sheet_bar_buttons_sit_concentric_from_top_edge() {
+    let params = Params {
+        bar: Some(moshpit_ui::nav_bar::BarMetrics { height: 56.0 }),
+        ..Params::default()
+    };
+    let (mut app, channel, _) = start_observing_with(
+        Screen::ConnectionForm,
+        params,
+        "connection-form",
+        |config| {
+            config.viewport = Size::new(Points(WIDTH), Points(HEIGHT));
+            config.environment.idiom = Idiom::Phone;
+            config.environment.os_version = (26, 0);
+            config.environment.safe_area = Edges::default();
+        },
+    );
+    let draft = FormState {
+        port: "22".into(),
+        ..FormState::default()
+    };
+    post(
+        &mut app,
+        &channel,
+        &FormMessage::Form(Box::new(draft)).to_json(),
+    );
+    app.wait_for("id:connection-form-cancel").unwrap();
+    let cancel = node(&app.screen().layout_nodes(), "connection-form-cancel")
+        .unwrap()
+        .bounds;
+    assert_eq!((cancel.size.width.0, cancel.size.height.0), (44.0, 44.0));
+    assert!(
+        cancel.origin.y.0 >= 13.0,
+        "modal sheet close button should clear the top-corner arc: {cancel:?}"
+    );
+    channel.close();
+}

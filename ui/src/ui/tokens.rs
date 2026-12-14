@@ -122,9 +122,9 @@ fn fixed() -> Vec<(&'static str, Rgba, Rgba)> {
         ("info", rgb(0x2F6FEB), rgb(0x7AA7FF)),
         ("info-text", rgb(0x2558C9), rgb(0x9DBDFF)),
         ("info-soft", alpha(0x2F6FEB, 0.12), alpha(0x7AA7FF, 0.16)),
-        ("done", rgb(0x14804A), rgb(0x4ADE9B)),
-        ("done-text", rgb(0x14804A), rgb(0x5AE8A8)),
-        ("done-soft", alpha(0x14804A, 0.10), alpha(0x4ADE9B, 0.12)),
+        ("done", rgb(0x2F6FEB), rgb(0x7AA7FF)),
+        ("done-text", rgb(0x2558C9), rgb(0x9DBDFF)),
+        ("done-soft", alpha(0x2F6FEB, 0.12), alpha(0x7AA7FF, 0.16)),
         // Agent identity badges (AGY / CLD / CDX / GEM).
         ("agent-agy", rgb(0x4E4CD8), rgb(0x9896FF)),
         (
@@ -1109,7 +1109,7 @@ mod tests {
                 for text in ["foreground", "muted-foreground", "primary-text"] {
                     check(text, on, *under, READABLE);
                 }
-                for status in ["success", "warning", "info", "destructive"] {
+                for status in ["success", "warning", "info", "done", "destructive"] {
                     let text = format!("{status}-text");
                     check(&text, on, *under, READABLE);
                     // A status's text on its own wash, laid on this surface.
@@ -1341,5 +1341,14 @@ mod tests {
         }
         assert!(tokens.number("card-border-width").is_some());
         assert!(tokens.number("card-blur").is_some());
+    }
+
+    #[test]
+    fn done_uses_electric_blue_distinct_from_working_green() {
+        let colors = colors(&AppTheme::SIGNAL_ROOM);
+        assert_eq!(token(&colors, "done"), token(&colors, "info"));
+        assert_eq!(token(&colors, "done-text"), token(&colors, "info-text"));
+        assert_ne!(token(&colors, "done"), token(&colors, "success"));
+        assert_ne!(token(&colors, "done-text"), token(&colors, "success-text"));
     }
 }

@@ -587,6 +587,7 @@ fn breadcrumb(ctx: Ctx) -> AnyElement {
             Some(plan) => {
                 let names = plan.names(&t!("agent"));
                 capsule(view())
+                    .px(px(0.0))
                     .absolute()
                     .left(px(0.0))
                     .top(px(0.0))
@@ -629,6 +630,7 @@ fn breadcrumb(ctx: Ctx) -> AnyElement {
         })
     };
     let shown = capsule(view())
+        .px(px(0.0))
         .flex_shrink(1.0)
         .min_w(px(0.0))
         .relative()
@@ -673,29 +675,62 @@ const TARGET: f32 = 44.0;
 /// The room between a segment and a `›`.
 const GAP: f32 = 6.0;
 
-/// A segment's box: its target. It reaches past `content` on each side by
-/// the row's gap and half a `›` (`separator`: a `›`'s width, as laid out),
-/// to the separator's middle, so a tap between two segments goes to the
-/// nearer one (at the row's ends, that far into the capsule's padding);
-/// and 4 pt above and below the capsule. Negative margins give the room
-/// back, so the words and the separators stay where they were; a segment
-/// shorter than the target (a window called `1`) widens just enough for
-/// its box to be [`TARGET`] wide. When the capsule is short of room it
-/// shrinks by `shrink` (NSH's items don't by default), down to its target,
-/// its words truncating.
-fn segment_box(content: AnyElement, separator: Signal<f32>, shrink: f32) -> View {
-    let reach = move || GAP + separator.get() / 2.0;
-    view()
+/// A segment's box: its target. Horizontal padding inside each segment supplies
+/// `GAP + separator/2` toward each adjacent `›` and the capsule's `12 pt` outer
+/// padding on the ends, while `.min_w(TARGET)` ensures even narrow segments meet
+/// the 44 pt hit target without negative horizontal margins (which would make Taffy
+/// reserve trailing slack inside the capsule). When `has_left_sep` is true, the
+/// leading `›` is positioned across the left seam at `-separator / 2` so it
+/// occupies zero flex width without needing a zero-width view wrapper.
+fn segment_box(
+    content: AnyElement,
+    separator_width: Signal<f32>,
+    shrink: f32,
+    has_left_sep: bool,
+    has_right_sep: bool,
+) -> View {
+    const CAPSULE_PAD: f32 = 12.0;
+    let reach_l = move || {
+        if has_left_sep {
+            GAP + separator_width.get() / 2.0
+        } else {
+            CAPSULE_PAD
+        }
+    };
+    let reach_r = move || {
+        if has_right_sep {
+            GAP + separator_width.get() / 2.0
+        } else {
+            CAPSULE_PAD
+        }
+    };
+    let mut box_view = view()
+        .relative()
         .flex_shrink(shrink)
+        .min_w(px(TARGET))
         .flex_row()
         .items_center()
         .justify_center()
-        .min_w(px(TARGET))
         .h(px(TARGET))
-        .px(move || px(reach()))
-        .mx(move || px(-reach()))
+        .pl(move || px(reach_l()))
+        .pr(move || px(reach_r()))
         .my(px(-(TARGET - PIECE) / 2.0))
-        .child(content)
+        .child(view().min_w(px(0.0)).flex_shrink(1.0).child(content));
+    if has_left_sep {
+        box_view = box_view.child(
+            view()
+                .absolute()
+                .left(move || px(-separator_width.get() / 2.0))
+                .top(px(0.0))
+                .bottom(px(0.0))
+                .flex_row()
+                .items_center()
+                .pointer_events(PointerEvents::None)
+                .accessibility_elements_hidden(true)
+                .child(separator(Some(separator_width))),
+        );
+    }
+    box_view
 }
 
 /// The segments in a row; `named`: the session segment spells its name
@@ -706,15 +741,22 @@ fn row(plan: &Crumbs, names: &super::model::Names, named: bool, ctx: Option<Ctx>
     // The remembered plan's segments are inert: the controller they would
     // navigate is being rebuilt.
     let live = plan.live;
-    // A `›`'s width, as laid out: how far the targets reach.
-    let separator_width = signal(0.0_f32);
+    // A `›`'s width, seeded from metrics and refined on layout so pass 1 never
+    // over-expands `min_w(TARGET)` before `separator` measures.
+    let separator_width = signal(measure_text("400 15px system-ui", "›").0.max(5.0));
+    let has_pane = names.pane.is_some();
     // The session and the window give up room first; the pane, the name
     // that matters most, last. Its factor is 1, not a fraction: a lone
     // item still shrinking with a factor under 1 takes only that fraction
     // of what is short (CSS's rule), and the pane ran past the capsule.
     let button = |crumb: Crumb, label: String, content: AnyElement| -> AnyElement {
         let shrink = if crumb == Crumb::Pane { 1.0 } else { 1000.0 };
-        let target = segment_box(content, separator_width, shrink);
+        let (left_sep, right_sep) = match crumb {
+            Crumb::Session => (false, true),
+            Crumb::Window => (true, has_pane),
+            Crumb::Pane => (true, false),
+        };
+        let target = segment_box(content, separator_width, shrink, left_sep, right_sep);
         match &ctx {
             Some(ctx) => {
                 let target = target
@@ -796,19 +838,14 @@ fn row(plan: &Crumbs, names: &super::model::Names, named: bool, ctx: Option<Ctx>
     let mut row = view()
         .flex_row()
         .items_center()
-        .gap(px(GAP))
+        .gap(px(0.0))
         .min_w(px(0.0))
         .flex_shrink(1.0)
         .child(session)
-        .child(separator(Some(separator_width)))
         .child(window);
     if let Some(pane) = &names.pane {
         let label = names.pane_label.clone().unwrap_or_else(|| pane.clone());
-        row = row.child(separator(Some(separator_width))).child(button(
-            Crumb::Pane,
-            label,
-            agent_segment(pane, plan.signal),
-        ));
+        row = row.child(button(Crumb::Pane, label, agent_segment(pane, plan.signal)));
     }
     row.into_element()
 }
@@ -917,6 +954,7 @@ fn identity(ctx: &Ctx) -> AnyElement {
         .chrome
         .with_untracked(|c| (c.user.clone(), c.host.clone(), c.mux));
     let mut row = view()
+        .px(px(12.0))
         .flex_shrink(1.0)
         .min_w(px(0.0))
         .flex_row()
