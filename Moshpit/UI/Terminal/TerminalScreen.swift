@@ -709,19 +709,11 @@ struct TerminalScreen: View {
         // the Host Setup sheet stays available for a change of mind.
         .alert(
             String(localized: "Enable agent notifications on \(connection.displayName)?"),
-            isPresented: Binding(
-                get: { autoCare.needsConsent?.id == connection.id.uuidString },
-                set: { if !$0 { autoCare.dismissConsent() } })
+            isPresented: consentAlertPresented
         ) {
-            Button(String(localized: "Enable")) {
-                autoCare.grantConsent(connection)
-            }
-            Button(String(localized: "Not Now"), role: .cancel) { autoCare.dismissConsent() }
-            Button(String(localized: "Don't Ask Again"), role: .destructive) {
-                autoCare.decline(connection)
-            }
+            consentAlertButtons
         } message: {
-            Text(String(localized: "Moshpit installs its hook scripts in ~/.moshpit and registers them in Claude Code's settings, so agents can reach you when they need you. Everything can be removed from Host Setup."))
+            consentAlertMessage
         }
         .alert(active?.viewModel.endedByServer == true
                    ? String(localized: "Session ended") : String(localized: "Connection Error"),
@@ -781,25 +773,7 @@ struct TerminalScreen: View {
             isPresented: $showHostSwitcher,
             titleVisibility: .visible
         ) {
-            if let prev = router.previousFocus, prev != currentFocusLocation {
-                Button("↩ \(prev.label) · \(prev.host)") {
-                    Haptics.select()
-                    returnBannerVisible = false
-                    returnBannerTask?.cancel()
-                    router.pingPong(from: currentFocusLocation)
-                }
-            }
-            ForEach(quickSwitchHosts, id: \.connection.id) { entry in
-                Button(entry.label) {
-                    Haptics.select()
-                    router.recordOrigin(currentFocusLocation, beforeJumpingTo: entry.connection.id, paneId: entry.attentionPaneId)
-                    router.request(connectionId: entry.connection.id, paneId: entry.attentionPaneId)
-                }
-            }
-            Button(String(localized: "All hosts")) {
-                leave()
-            }
-            Button(String(localized: "Cancel"), role: .cancel) {}
+            hostSwitcherDialogButtons
         }
         .onChange(of: active?.remotePreview?.phase) { _, phase in
             switch phase {
@@ -909,6 +883,50 @@ struct TerminalScreen: View {
     /// it carries the old one's, so it comes up under the veil.
     nonisolated static func liveAfterSwap(carried: Bool) -> Bool {
         carried
+    }
+
+    private var consentAlertPresented: Binding<Bool> {
+        Binding(
+            get: { autoCare.needsConsent?.id == connection.id.uuidString },
+            set: { if !$0 { autoCare.dismissConsent() } })
+    }
+
+    @ViewBuilder
+    private var consentAlertButtons: some View {
+        Button(String(localized: "Enable")) {
+            autoCare.grantConsent(connection)
+        }
+        Button(String(localized: "Not Now"), role: .cancel) { autoCare.dismissConsent() }
+        Button(String(localized: "Don't Ask Again"), role: .destructive) {
+            autoCare.decline(connection)
+        }
+    }
+
+    private var consentAlertMessage: Text {
+        Text(String(localized: "Moshpit installs its hook scripts in ~/.moshpit and registers them in Claude Code's settings, so agents can reach you when they need you. Everything can be removed from Host Setup."))
+    }
+
+    @ViewBuilder
+    private var hostSwitcherDialogButtons: some View {
+        if let prev = router.previousFocus, prev != currentFocusLocation {
+            Button("↩ \(prev.label) · \(prev.host)") {
+                Haptics.select()
+                returnBannerVisible = false
+                returnBannerTask?.cancel()
+                router.pingPong(from: currentFocusLocation)
+            }
+        }
+        ForEach(quickSwitchHosts, id: \.connection.id) { entry in
+            Button(entry.label) {
+                Haptics.select()
+                router.recordOrigin(currentFocusLocation, beforeJumpingTo: entry.connection.id, paneId: entry.attentionPaneId)
+                router.request(connectionId: entry.connection.id, paneId: entry.attentionPaneId)
+            }
+        }
+        Button(String(localized: "All hosts")) {
+            leave()
+        }
+        Button(String(localized: "Cancel"), role: .cancel) {}
     }
 
     /// The alert's buttons (P0-3: non-destructive recovery). Errors no longer
