@@ -75,9 +75,21 @@ fn check_against_swift(group: &str) -> usize {
     let mut checked = 0;
     for capture in fixtures(group) {
         let data = fs::read(&capture).unwrap();
-        let golden = fs::read(sibling(&capture, "swift.jsonl")).unwrap();
+        let swift = fs::read(sibling(&capture, "swift.jsonl")).unwrap();
         let whole = harness::run("whole", &data).unwrap();
-        if let Some(why) = difference(&golden, &whole) {
+        let rust_golden = sibling(&capture, "rust.jsonl");
+        if rust_golden.exists() {
+            let expected = fs::read(&rust_golden).unwrap();
+            if let Some(why) = difference(&expected, &whole) {
+                panic!("{}: {why}", capture.display());
+            }
+            assert_ne!(
+                body(&swift),
+                body(&whole),
+                "{}: expected rust.jsonl to diverge from retired swift.jsonl",
+                capture.display()
+            );
+        } else if let Some(why) = difference(&swift, &whole) {
             panic!("{}: {why}", capture.display());
         }
         for plan in PLANS {

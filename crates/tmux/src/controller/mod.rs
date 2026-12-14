@@ -527,6 +527,11 @@ enum Reply {
         request: u64,
     },
     AgentHooks,
+    /// `refresh-client -A %pane:continue`, which tmux 3.6a answers with
+    /// `%continue %pane` inside its own reply block.
+    ContinuePane {
+        pane: String,
+    },
 }
 
 /// What follows a pane discovery's reply.
@@ -1043,7 +1048,23 @@ impl Controller {
         let paused: Vec<String> = self.paused_panes.iter().cloned().collect();
         self.paused_panes.clear();
         for pane in paused {
-            self.send(format!("refresh-client -A {pane}:continue"));
+            self.continue_pane(pane);
+        }
+    }
+
+    pub(super) fn continue_pane(&mut self, pane: String) {
+        self.send_command(
+            format!("refresh-client -A {pane}:continue"),
+            Reply::ContinuePane { pane },
+        );
+    }
+
+    fn pane_continued(&mut self, pane_id: &str) {
+        self.paused_panes.remove(pane_id);
+        // Only capture full pane content when visible; off-screen drain only
+        // resumes `%output` for `bell_detectors`.
+        if !self.size.pins_released || self.timers.is_armed(&Slot::ForegroundProbe) {
+            self.resync_pane(pane_id, true);
         }
     }
 
@@ -1265,7 +1286,7 @@ impl Controller {
             }
             Event::Pause { pane_id } => {
                 if is_valid_id(&pane_id) {
-                    if self.size.pins_released {
+                    if self.size.pins_released && !self.timers.is_armed(&Slot::ForegroundProbe) {
                         // Background / non-visible pane flooding output: hold it paused
                         // and drain periodically while foregrounded so agent status stays live.
                         self.paused_panes.insert(pane_id);
@@ -1276,18 +1297,13 @@ impl Controller {
                         // `on/off/continue/pause` is the vocabulary: the `:+`
                         // this once sent earned an %error and the pane stayed
                         // paused for good.
-                        self.send(format!("refresh-client -A {pane_id}:continue"));
+                        self.continue_pane(pane_id);
                     }
                 }
             }
             Event::Continue { pane_id } => {
                 if is_valid_id(&pane_id) {
-                    self.paused_panes.remove(&pane_id);
-                    // Only capture full pane content when visible; off-screen drain only
-                    // resumes `%output` for `bell_detectors`.
-                    if !self.size.pins_released {
-                        self.resync_pane(&pane_id, true);
-                    }
+                    self.pane_continued(&pane_id);
                 }
             }
             Event::PaneModeChanged { pane_id } => {
@@ -1583,6 +1599,12 @@ impl Controller {
             Reply::PrefixKey { request } => self.prefix_key_answered(request, response),
             Reply::StaleCopyMode { pane } => self.stale_copy_mode_answered(&pane, response),
             Reply::PaneMode { pane } => self.pane_mode_answered(&pane, response),
+            Reply::ContinuePane { pane } => {
+                let marker = format!("%continue {pane}");
+                if !response.is_error && response.lines.iter().any(|l| l.trim() == marker) {
+                    self.pane_continued(&pane);
+                }
+            }
             Reply::PanePath { request } => self.pane_path_answered(request, response),
             Reply::Snapshot { pane, generation } => {
                 self.snapshot_answered(&pane, generation, response)

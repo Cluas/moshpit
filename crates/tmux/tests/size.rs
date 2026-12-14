@@ -1911,3 +1911,78 @@ fn background_flow_control_holds_paused_panes_and_suppresses_output_until_visibl
             .any(|c| c == "refresh-client -A %0:continue")
     );
 }
+
+#[test]
+fn continue_inside_reply_block_resyncs_when_visible_and_skips_capture_when_offscreen() {
+    let mut rig = Rig::new(Config {
+        size_owner_label: "iPhone".into(),
+        foreign_quiet_repin_delay: 30.0,
+        ..Config::default()
+    });
+    rig.with(|c, _| {
+        c.set_initial_client_size(70, 35);
+        c.set_our_client_name(Some("moshpit-a".into()));
+    });
+    rig.respond(Box::new(|command, _| {
+        if command == moshpit_tmux::controller::VERSION_READ {
+            return ok(["v=3.4"]);
+        }
+        if command.starts_with("list-sessions") {
+            return ok(["$0 1 main"]);
+        }
+        if command.starts_with("list-windows") && !command.contains("zoom=") {
+            return ok(["$0 @0 0 200x50,0,0,0 1 1 main"]);
+        }
+        if command.starts_with("list-panes") {
+            return ok(["%0 @0 0 200 50 1 0 0 bash"]);
+        }
+        if command.starts_with("display-message") {
+            return ok(["0 0"]);
+        }
+        if command == "refresh-client -A %0:continue" {
+            // tmux 3.6a emits `%continue %0` inside the reply block of
+            // `refresh-client -A %0:continue` rather than outside it.
+            return ok(["%continue %0"]);
+        }
+        None
+    }));
+    rig.boot();
+    rig.push("%session-changed $0 main\n");
+    rig.settle();
+
+    // Visible: in-block `%continue %0` resyncs `%0` via `capture-pane`.
+    let before_visible = rig.commands.len();
+    rig.push("%pause %0\n");
+    rig.settle();
+    let visible_cmds = rig.since(before_visible);
+    assert!(
+        visible_cmds
+            .iter()
+            .any(|c| c == "refresh-client -A %0:continue")
+    );
+    assert!(
+        visible_cmds
+            .iter()
+            .any(|c| c.starts_with("capture-pane") && c.contains("%0")),
+        "expected visible in-block %continue to trigger capture-pane resync: {:?}",
+        visible_cmds
+    );
+
+    // Off-screen: throttled 5s drain answers with in-block `%continue %0` without capture-pane.
+    rig.with(|c, now| c.release_window_pins(now));
+    let before_offscreen = rig.commands.len();
+    rig.push("%pause %0\n");
+    rig.wait(5_000);
+    rig.settle();
+    let offscreen_cmds = rig.since(before_offscreen);
+    assert!(
+        offscreen_cmds
+            .iter()
+            .any(|c| c == "refresh-client -A %0:continue")
+    );
+    assert!(
+        !offscreen_cmds.iter().any(|c| c.starts_with("capture-pane")),
+        "offscreen in-block %continue must not force capture-pane: {:?}",
+        offscreen_cmds
+    );
+}

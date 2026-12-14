@@ -71,6 +71,16 @@
       "swift_before": "slow",
       "swift_fix": "perf(tmux): extract control-mode lines in linear time",
       "bench": "equivalence.py bench, M2, one feed: 0.6-0.8 MB/s before, 32.6-35.2 MB/s after; 4 KB feeds: 27.6 -> 33.3 MB/s; 32 KB feeds: 26.9 -> 33.9 MB/s (Rust: 390-450 MB/s)."
+    },
+    {
+      "id": "extended-output-dropped",
+      "swift": "TmuxControlClient.swift:344-346",
+      "symptom": "With the pause-after flag set, tmux sends all pane output as %extended-output (captures/pause.bin); the parser skipped it as an unknown directive, so panes stopped receiving live output.",
+      "trigger": "Any %extended-output line while pause-after flow control is active (captures/pause.bin, synthetic/recovery.bin).",
+      "fix": "Parse %extended-output %pane <meta> : <data> on raw bytes using the same octal-escape and truncated-%begin recovery path as %output. The frozen *.swift.jsonl goldens keep the retired Swift parser's drop behaviour while *.rust.jsonl records the fixed output.",
+      "fixtures": ["captures/pause", "synthetic/recovery"],
+      "swift_before": "events",
+      "swift_fix": "none (Swift retired)"
     }
   ],
   "notes": [
@@ -78,13 +88,7 @@
       "id": "continue-inside-block",
       "swift": "TmuxControlClient.swift:246-291 with TmuxSessionController.swift:3052-3066",
       "symptom": "tmux 3.6a writes %continue inside the reply block of the 'refresh-client -A %N:continue' that caused it (captures/pause.bin). The parser keeps it as block content, so onContinue never fires and the controller's resync after a pause never runs.",
-      "rust": "Same as Swift. Latent: the app never sets pause-after, so %pause never arrives."
-    },
-    {
-      "id": "extended-output-dropped",
-      "swift": "TmuxControlClient.swift:344-346",
-      "symptom": "With the pause-after flag set, tmux sends all pane output as %extended-output (captures/pause.bin); the parser skips it as an unknown directive, so the panes would go blank.",
-      "rust": "Same as Swift. Latent for the same reason."
+      "rust": "ControlParser still keeps in-block %continue lines as block content so capture-pane text isn't disrupted; Controller handles Reply::ContinuePane to mark the pane continued and resync when visible."
     },
     {
       "id": "junk-prefixed-output",

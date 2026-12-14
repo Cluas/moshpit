@@ -1684,7 +1684,7 @@ impl Controller {
             let paused: Vec<String> = self.paused_panes.iter().cloned().collect();
             self.paused_panes.clear();
             for pane in paused {
-                self.send(format!("refresh-client -A {pane}:continue"));
+                self.continue_pane(pane);
             }
         }
         // What moved while away, numbers and order included (B586).

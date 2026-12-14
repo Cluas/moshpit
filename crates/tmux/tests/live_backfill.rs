@@ -217,3 +217,64 @@ fn a_pane_printing_through_the_attach_keeps_every_line() {
         assert_eq!(rows, expected, "round {round}: missing {missing:?}");
     }
 }
+
+/// Real tmux >= 3.2 emits `%extended-output` once `refresh-client -f
+/// pause-after=2` is armed; typing via `view_input` must arrive as
+/// `PaneOutput` bytes without needing a manual recapture.
+#[test]
+#[ignore = "needs tmux; see the module docs"]
+fn typing_with_pause_after_delivers_extended_output() {
+    let server = Server::start("typing-extended");
+    server.tmux(&[
+        "new-session",
+        "-d",
+        "-s",
+        "chat",
+        "-x",
+        &COLS.to_string(),
+        "-y",
+        &ROWS.to_string(),
+        "cat",
+    ]);
+    let (child, stdin, rx) = server.client("chat");
+    let mut phone = Phone {
+        controller: Controller::new(Config::default()),
+        child,
+        stdin,
+        rx,
+        start: Instant::now(),
+        panes: BTreeMap::new(),
+    };
+    phone
+        .controller
+        .set_initial_client_size(i64::from(COLS), i64::from(ROWS));
+    let now = phone.now();
+    phone.controller.begin_control_mode(now);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let pane = loop {
+        phone.pump(50);
+        if let Some(pane) = phone.controller.snapshot().active_pane_id.clone() {
+            break pane;
+        }
+        assert!(Instant::now() < deadline, "attached");
+    };
+    let now = phone.now();
+    phone
+        .controller
+        .view_grid(&pane, i64::from(COLS), i64::from(ROWS), now);
+    phone.pump(300);
+
+    let baseline = phone.panes.get(&pane).map_or(0, Vec::len);
+    let now = phone.now();
+    phone
+        .controller
+        .view_input(&pane, b"claude-echo-check\r", now);
+    phone.pump(500);
+
+    let received = phone.panes.get(&pane).map_or(&[][..], |v| &v[baseline..]);
+    let text = String::from_utf8_lossy(received);
+    assert!(
+        text.contains("claude-echo-check"),
+        "expected typed echo via %extended-output, got {text:?}"
+    );
+}
