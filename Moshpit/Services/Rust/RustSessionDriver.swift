@@ -429,6 +429,8 @@ final class RustSessionDriver: RustSessionListener {
         case .moshMetrics(let srtt, let roaming):
             session.metricsSink?(srtt, roaming)
             session.coordinator.prediction?.srttMs = srtt
+        case .sshRtt(let rttMs):
+            session.sshRttSink?(rttMs)
         case .moshDiagnostics(let datagrams, let parseFailures, let gaps, let applied, let sent,
                               let user, let acked, let channel, let held):
             // The pill's long-press popover reads these (B263: never filled
@@ -1150,6 +1152,11 @@ final class RustSessionDriver: RustSessionListener {
     func repaint() {
         guard let id else { return }
         core.sessions.repaint(session: id)
+    }
+
+    func probeRtt() {
+        guard let id else { return }
+        core.sessions.probeRtt(session: id)
     }
 
     func createFirstTmuxSession() {

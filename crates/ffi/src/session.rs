@@ -451,6 +451,10 @@ pub enum SessionEventKind {
         srtt_ms: f64,
         roaming: bool,
     },
+    /// Measured SSH protocol round-trip latency (ms) from a lightweight ping or probe.
+    SshRtt {
+        rtt_ms: f64,
+    },
     /// mosh's protocol counters (the transport pill's long-press popover),
     /// at most twice a second while they move.
     MoshDiagnostics {
@@ -749,6 +753,8 @@ pub struct SessionReadModel {
     pub return_path_dead: bool,
     pub attach_stalled: bool,
     pub mosh_srtt_ms: Option<f64>,
+    #[uniffi(default = None)]
+    pub ssh_rtt_ms: Option<f64>,
     pub mosh_roaming: bool,
     pub mosh_server_pid: Option<i64>,
 }
@@ -1137,6 +1143,11 @@ impl CoreSessions {
         self.sessions.repaint(session);
     }
 
+    /// Triggers a debounced lightweight SSH RTT probe if the session is live on SSH.
+    pub fn probe_rtt(&self, session: u64) {
+        self.sessions.probe_rtt(session);
+    }
+
     pub fn answer_host_key(&self, session: u64, prompt: u64, trust: bool) {
         self.sessions.answer_host_key(session, prompt, trust);
     }
@@ -1260,6 +1271,7 @@ impl CoreSessions {
             return_path_dead: view.return_path_dead,
             attach_stalled: view.attach_stalled,
             mosh_srtt_ms: view.mosh_srtt_ms,
+            ssh_rtt_ms: view.ssh_rtt_ms,
             mosh_roaming: view.mosh_roaming,
             mosh_server_pid: view.mosh_server_pid,
         })
@@ -1565,6 +1577,7 @@ fn event_value(event: core::Event) -> Option<SessionEvent> {
         EventKind::MoshMetrics { srtt_ms, roaming } => {
             SessionEventKind::MoshMetrics { srtt_ms, roaming }
         }
+        EventKind::SshRtt { rtt_ms } => SessionEventKind::SshRtt { rtt_ms },
         EventKind::MoshDiagnostics(d) => SessionEventKind::MoshDiagnostics {
             datagrams_received: d.datagrams_received,
             parse_failures: d.parse_failures,

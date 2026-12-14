@@ -2712,6 +2712,11 @@ public protocol CoreSessionsProtocol: AnyObject, Sendable {
     func paste(session: UInt64, pane: String, text: String) 
     
     /**
+     * Triggers a debounced lightweight SSH RTT probe if the session is live on SSH.
+     */
+    func probeRtt(session: UInt64) 
+    
+    /**
      * Promotes a quiet background auto-connect session to interactive mode.
      */
     func promoteInteractive(session: UInt64) 
@@ -3040,6 +3045,17 @@ open func paste(session: UInt64, pane: String, text: String)  {try! rustCall() {
         FfiConverterUInt64.lower(session),
         FfiConverterString.lower(pane),
         FfiConverterString.lower(text),$0
+    )
+}
+}
+    
+    /**
+     * Triggers a debounced lightweight SSH RTT probe if the session is live on SSH.
+     */
+open func probeRtt(session: UInt64)  {try! rustCall() {
+    uniffi_moshpit_ffi_fn_method_coresessions_probe_rtt(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(session),$0
     )
 }
 }
@@ -14455,12 +14471,13 @@ public struct SessionReadModel: Equatable, Hashable {
     public var returnPathDead: Bool
     public var attachStalled: Bool
     public var moshSrttMs: Double?
+    public var sshRttMs: Double?
     public var moshRoaming: Bool
     public var moshServerPid: Int64?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(state: SessionStateValue, attach: UInt64, panes: [PaneValue], degrade: DegradeValue?, transport: TransportValue?, returnPathDead: Bool, attachStalled: Bool, moshSrttMs: Double?, moshRoaming: Bool, moshServerPid: Int64?) {
+    public init(state: SessionStateValue, attach: UInt64, panes: [PaneValue], degrade: DegradeValue?, transport: TransportValue?, returnPathDead: Bool, attachStalled: Bool, moshSrttMs: Double?, sshRttMs: Double? = nil, moshRoaming: Bool, moshServerPid: Int64?) {
         self.state = state
         self.attach = attach
         self.panes = panes
@@ -14469,6 +14486,7 @@ public struct SessionReadModel: Equatable, Hashable {
         self.returnPathDead = returnPathDead
         self.attachStalled = attachStalled
         self.moshSrttMs = moshSrttMs
+        self.sshRttMs = sshRttMs
         self.moshRoaming = moshRoaming
         self.moshServerPid = moshServerPid
     }
@@ -14497,6 +14515,7 @@ public struct FfiConverterTypeSessionReadModel: FfiConverterRustBuffer {
                 returnPathDead: FfiConverterBool.read(from: &buf), 
                 attachStalled: FfiConverterBool.read(from: &buf), 
                 moshSrttMs: FfiConverterOptionDouble.read(from: &buf), 
+                sshRttMs: FfiConverterOptionDouble.read(from: &buf), 
                 moshRoaming: FfiConverterBool.read(from: &buf), 
                 moshServerPid: FfiConverterOptionInt64.read(from: &buf)
         )
@@ -14511,6 +14530,7 @@ public struct FfiConverterTypeSessionReadModel: FfiConverterRustBuffer {
         FfiConverterBool.write(value.returnPathDead, into: &buf)
         FfiConverterBool.write(value.attachStalled, into: &buf)
         FfiConverterOptionDouble.write(value.moshSrttMs, into: &buf)
+        FfiConverterOptionDouble.write(value.sshRttMs, into: &buf)
         FfiConverterBool.write(value.moshRoaming, into: &buf)
         FfiConverterOptionInt64.write(value.moshServerPid, into: &buf)
     }
@@ -24638,6 +24658,11 @@ public enum SessionEventKind: Equatable, Hashable {
     case moshMetrics(srttMs: Double, roaming: Bool
     )
     /**
+     * Measured SSH protocol round-trip latency (ms) from a lightweight ping or probe.
+     */
+    case sshRtt(rttMs: Double
+    )
+    /**
      * mosh's protocol counters (the transport pill's long-press popover),
      * at most twice a second while they move.
      */
@@ -24761,24 +24786,27 @@ public struct FfiConverterTypeSessionEventKind: FfiConverterRustBuffer {
         case 20: return .moshMetrics(srttMs: try FfiConverterDouble.read(from: &buf), roaming: try FfiConverterBool.read(from: &buf)
         )
         
-        case 21: return .moshDiagnostics(datagramsReceived: try FfiConverterUInt64.read(from: &buf), parseFailures: try FfiConverterUInt64.read(from: &buf), gapEvents: try FfiConverterUInt64.read(from: &buf), appliedHostNum: try FfiConverterUInt64.read(from: &buf), packetsSent: try FfiConverterUInt64.read(from: &buf), lastUserNum: try FfiConverterUInt64.read(from: &buf), serverAckedUserNum: try FfiConverterUInt64.read(from: &buf), channelState: try FfiConverterString.read(from: &buf), inputHeld: try FfiConverterBool.read(from: &buf)
+        case 21: return .sshRtt(rttMs: try FfiConverterDouble.read(from: &buf)
         )
         
-        case 22: return .inputDiscarded(stream: try FfiConverterUInt64.read(from: &buf), bytes: try FfiConverterUInt64.read(from: &buf), why: try FfiConverterTypeDiscardedValue.read(from: &buf)
+        case 22: return .moshDiagnostics(datagramsReceived: try FfiConverterUInt64.read(from: &buf), parseFailures: try FfiConverterUInt64.read(from: &buf), gapEvents: try FfiConverterUInt64.read(from: &buf), appliedHostNum: try FfiConverterUInt64.read(from: &buf), packetsSent: try FfiConverterUInt64.read(from: &buf), lastUserNum: try FfiConverterUInt64.read(from: &buf), serverAckedUserNum: try FfiConverterUInt64.read(from: &buf), channelState: try FfiConverterString.read(from: &buf), inputHeld: try FfiConverterBool.read(from: &buf)
         )
         
-        case 23: return .resumeChecked(awayMs: try FfiConverterUInt64.read(from: &buf), waitedMs: try FfiConverterUInt64.read(from: &buf), outcome: try FfiConverterTypeResumeOutcomeValue.read(from: &buf), throughTmux: try FfiConverterBool.read(from: &buf), held: try FfiConverterUInt32.read(from: &buf)
+        case 23: return .inputDiscarded(stream: try FfiConverterUInt64.read(from: &buf), bytes: try FfiConverterUInt64.read(from: &buf), why: try FfiConverterTypeDiscardedValue.read(from: &buf)
         )
         
-        case 24: return .closed
-        
-        case 25: return .flushed(token: try FfiConverterUInt64.read(from: &buf)
+        case 24: return .resumeChecked(awayMs: try FfiConverterUInt64.read(from: &buf), waitedMs: try FfiConverterUInt64.read(from: &buf), outcome: try FfiConverterTypeResumeOutcomeValue.read(from: &buf), throughTmux: try FfiConverterBool.read(from: &buf), held: try FfiConverterUInt32.read(from: &buf)
         )
         
-        case 26: return .herdrAnswer(token: try FfiConverterUInt64.read(from: &buf), answer: try FfiConverterTypeHerdrAnswerValue.read(from: &buf)
+        case 25: return .closed
+        
+        case 26: return .flushed(token: try FfiConverterUInt64.read(from: &buf)
         )
         
-        case 27: return .delivered(token: try FfiConverterUInt64.read(from: &buf), delivered: try FfiConverterBool.read(from: &buf)
+        case 27: return .herdrAnswer(token: try FfiConverterUInt64.read(from: &buf), answer: try FfiConverterTypeHerdrAnswerValue.read(from: &buf)
+        )
+        
+        case 28: return .delivered(token: try FfiConverterUInt64.read(from: &buf), delivered: try FfiConverterBool.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -24898,8 +24926,13 @@ public struct FfiConverterTypeSessionEventKind: FfiConverterRustBuffer {
             FfiConverterBool.write(roaming, into: &buf)
             
         
-        case let .moshDiagnostics(datagramsReceived,parseFailures,gapEvents,appliedHostNum,packetsSent,lastUserNum,serverAckedUserNum,channelState,inputHeld):
+        case let .sshRtt(rttMs):
             writeInt(&buf, Int32(21))
+            FfiConverterDouble.write(rttMs, into: &buf)
+            
+        
+        case let .moshDiagnostics(datagramsReceived,parseFailures,gapEvents,appliedHostNum,packetsSent,lastUserNum,serverAckedUserNum,channelState,inputHeld):
+            writeInt(&buf, Int32(22))
             FfiConverterUInt64.write(datagramsReceived, into: &buf)
             FfiConverterUInt64.write(parseFailures, into: &buf)
             FfiConverterUInt64.write(gapEvents, into: &buf)
@@ -24912,14 +24945,14 @@ public struct FfiConverterTypeSessionEventKind: FfiConverterRustBuffer {
             
         
         case let .inputDiscarded(stream,bytes,why):
-            writeInt(&buf, Int32(22))
+            writeInt(&buf, Int32(23))
             FfiConverterUInt64.write(stream, into: &buf)
             FfiConverterUInt64.write(bytes, into: &buf)
             FfiConverterTypeDiscardedValue.write(why, into: &buf)
             
         
         case let .resumeChecked(awayMs,waitedMs,outcome,throughTmux,held):
-            writeInt(&buf, Int32(23))
+            writeInt(&buf, Int32(24))
             FfiConverterUInt64.write(awayMs, into: &buf)
             FfiConverterUInt64.write(waitedMs, into: &buf)
             FfiConverterTypeResumeOutcomeValue.write(outcome, into: &buf)
@@ -24928,22 +24961,22 @@ public struct FfiConverterTypeSessionEventKind: FfiConverterRustBuffer {
             
         
         case .closed:
-            writeInt(&buf, Int32(24))
+            writeInt(&buf, Int32(25))
         
         
         case let .flushed(token):
-            writeInt(&buf, Int32(25))
+            writeInt(&buf, Int32(26))
             FfiConverterUInt64.write(token, into: &buf)
             
         
         case let .herdrAnswer(token,answer):
-            writeInt(&buf, Int32(26))
+            writeInt(&buf, Int32(27))
             FfiConverterUInt64.write(token, into: &buf)
             FfiConverterTypeHerdrAnswerValue.write(answer, into: &buf)
             
         
         case let .delivered(token,delivered):
-            writeInt(&buf, Int32(27))
+            writeInt(&buf, Int32(28))
             FfiConverterUInt64.write(token, into: &buf)
             FfiConverterBool.write(delivered, into: &buf)
             
@@ -33392,6 +33425,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_moshpit_ffi_checksum_method_coresessions_paste() != 55320) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_moshpit_ffi_checksum_method_coresessions_probe_rtt() != 11299) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_moshpit_ffi_checksum_method_coresessions_promote_interactive() != 1766) {

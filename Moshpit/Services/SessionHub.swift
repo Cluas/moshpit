@@ -328,6 +328,10 @@ final class SessionHub {
         /// transport so the hub can mirror it into `SessionMetrics`.
         @ObservationIgnored var metricsSink: ((Double, Bool) -> Void)?
 
+        /// Called on the main actor with measured SSH protocol RTT (ms) for
+        /// the terminal's transport popover without touching Mosh prediction state.
+        @ObservationIgnored var sshRttSink: ((Double) -> Void)?
+
         /// Called on the main actor with live protocol counters from the mosh
         /// transport, mirrored into `SessionMetrics.moshDiagnostics` for the
         /// terminal pill's long-press diagnostic overlay.
@@ -747,6 +751,14 @@ final class SessionHub {
             }
             self.metrics.metrics[id] = m
         }
+        active.sshRttSink = { [weak self] rttMs in
+            guard let self, rttMs.isFinite, rttMs >= 0 else { return }
+            var m = self.metrics.metrics[id] ?? SessionMetrics()
+            m.srttMs = rttMs
+            m.srttHistory.append(rttMs)
+            if m.srttHistory.count > 24 { m.srttHistory.removeFirst(m.srttHistory.count - 24) }
+            self.metrics.metrics[id] = m
+        }
         active.diagnosticsSink = { [weak self] diagnostics in
             guard let self else { return }
             var m = self.metrics.metrics[id] ?? SessionMetrics()
@@ -845,6 +857,8 @@ final class SessionHub {
         var m = metrics.metrics[connectionId] ?? SessionMetrics()
         m.state = .saved
         m.connectedAt = nil
+        m.srttMs = nil
+        m.srttHistory = []
         m.isRoaming = false
         metrics.metrics[connectionId] = m
     }
@@ -982,5 +996,10 @@ extension SessionHub.ActiveSession {
     func requestRepaint() {
         coordinator.veilForSwitch()
         rust?.repaint()
+    }
+
+    /// Refreshes measured SSH protocol RTT when opening the transport popover.
+    func probeRtt() {
+        rust?.probeRtt()
     }
 }

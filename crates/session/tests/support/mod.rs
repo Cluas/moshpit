@@ -887,7 +887,10 @@ impl Bench {
             .filter(|e| {
                 !matches!(
                     e.kind,
-                    EventKind::MoshMetrics { .. } | EventKind::View { .. } | EventKind::TreeChanged
+                    EventKind::MoshMetrics { .. }
+                        | EventKind::SshRtt { .. }
+                        | EventKind::View { .. }
+                        | EventKind::TreeChanged
                 )
             })
             .collect()

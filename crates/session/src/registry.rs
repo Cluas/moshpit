@@ -168,6 +168,11 @@ impl Sessions {
         self.send(id, Msg::Repaint);
     }
 
+    /// Triggers a debounced lightweight SSH RTT probe if the session is live on SSH.
+    pub fn probe_rtt(&self, id: SessionId) {
+        self.send(id, Msg::ProbeRtt);
+    }
+
     /// A mosh session that hears nothing back: use SSH instead.
     pub fn switch_to_ssh(&self, id: SessionId) {
         self.send(id, Msg::SwitchToSsh);

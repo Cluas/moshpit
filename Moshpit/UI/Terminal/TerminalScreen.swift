@@ -1942,7 +1942,7 @@ extension TerminalScreen {
             mosh: connection.dialsMosh,
             state: connState,
             pill: transportKind,
-            srtt: metrics?.srttMs.map { Int($0.rounded()) },
+            srtt: metrics?.srttMs.map { max(1, Int($0.rounded())) },
             connectedAt: metrics?.connectedAt.map { Int($0.timeIntervalSince1970) },
             canSwitch: true,
             canSetup: active != nil,
@@ -2460,6 +2460,7 @@ extension TerminalScreen {
             switchProtocol()
         case .diagnostics:
             showMoshDiagnostics = true
+            active?.probeRtt()
         case .diagnosticsDismiss:
             showMoshDiagnostics = false
         case .repaint:

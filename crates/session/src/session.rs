@@ -67,6 +67,12 @@ use crate::tmux_leg::{
 /// before failing fast back to Swift's circuit breaker.
 const QUIET_DIAL_TIMEOUT: Duration = Duration::from_secs(6);
 
+/// Minimum spacing between on-demand SSH RTT probes for the same session.
+const SSH_RTT_PROBE_DEBOUNCE_MS: u64 = 3_000;
+
+/// Timeout for an on-demand or initial SSH RTT ping probe.
+const SSH_RTT_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// How long content delivered on purpose waits for the session to be live
 /// and its pane there (a reconnect after the phone was asleep).
 pub const DELIVERY_WAIT: Duration = Duration::from_secs(20);
@@ -178,6 +184,14 @@ pub(crate) enum Msg {
         generation: u64,
         probe: u64,
         result: Probe,
+        rtt_ms: Option<f64>,
+    },
+    /// On-demand SSH RTT measurement requested by the UI (debounced).
+    ProbeRtt,
+    /// Result of a standalone SSH RTT ping probe.
+    SshRttMeasured {
+        generation: u64,
+        rtt_ms: f64,
     },
     Shell {
         generation: u64,
@@ -309,6 +323,7 @@ pub struct SessionView {
     pub return_path_dead: bool,
     pub attach_stalled: bool,
     pub mosh_srtt_ms: Option<f64>,
+    pub ssh_rtt_ms: Option<f64>,
     /// mosh is roaming, or what was typed has waited over a second for
     /// mosh-server's acknowledgement of what went before it
     /// ([`Self::input_held`]): the pill's amber and "mosh is reconnecting"
@@ -376,6 +391,7 @@ impl SessionView {
             return_path_dead: false,
             attach_stalled: false,
             mosh_srtt_ms: None,
+            ssh_rtt_ms: None,
             mosh_roaming: false,
             input_held: false,
             mosh_diagnostics: None,
@@ -858,6 +874,8 @@ pub(crate) struct Actor {
     /// What the session owes the host and is doing about it (stopping a
     /// mosh-server, handing pins back): the disconnect waits for them.
     owed: Vec<JoinHandle<()>>,
+    /// Timestamp (actor clock ms) of the last standalone SSH RTT probe.
+    last_ssh_rtt_probe_at: Option<u64>,
 }
 
 impl Actor {
@@ -945,6 +963,7 @@ impl Actor {
             orphans: Vec::new(),
             debt_renderer_server: None,
             owed: Vec::new(),
+            last_ssh_rtt_probe_at: None,
         }
     }
 
@@ -1341,6 +1360,7 @@ impl Actor {
                 generation,
                 probe,
                 result,
+                rtt_ms,
             } => {
                 if self.life.resume_pending()
                     && let Some(question) = self.resume_question.as_mut()
@@ -1350,9 +1370,18 @@ impl Actor {
                 {
                     question.answer = Some((result, now));
                 }
+                if result == Probe::Alive
+                    && let Some(rtt_ms) = rtt_ms
+                {
+                    self.record_ssh_rtt(generation, rtt_ms);
+                }
                 self.life.probe_answered(generation, probe, result, now);
                 // Deliveries waited for a delivery's question (B524).
                 self.try_deliver();
+            }
+            Msg::ProbeRtt => self.measure_ssh_rtt(false),
+            Msg::SshRttMeasured { generation, rtt_ms } => {
+                self.record_ssh_rtt(generation, rtt_ms);
             }
             Msg::Shell { generation, end } => match end {
                 ShellEnd::Exited { status } => {
@@ -1716,6 +1745,9 @@ impl Actor {
                     self.note_established(&established);
                     self.act().await;
                     self.start_leg(generation, established);
+                    if transport == Transport::Ssh {
+                        self.measure_ssh_rtt(true);
+                    }
                     self.reap_orphans();
                     self.try_deliver();
                 } else {
@@ -1891,6 +1923,11 @@ impl Actor {
                             view.mosh_srtt_ms = None;
                             view.mosh_diagnostics = None;
                         }
+                        if !matches!(state, SessionState::Connected)
+                            || transport == Some(Transport::Mosh)
+                        {
+                            view.ssh_rtt_ms = None;
+                        }
                     });
                     self.emit(EventKind::State(state.clone()));
                     if ended {
@@ -1941,14 +1978,62 @@ impl Actor {
         }
     }
 
-    async fn ping_ssh(ssh: &Ssh, timeout: Duration) -> Probe {
+    async fn ping_ssh_timed(ssh: &Ssh, timeout: Duration) -> (Probe, Option<f64>) {
+        let started = tokio::time::Instant::now();
         if ssh.ping(timeout).await {
-            Probe::Alive
+            (Probe::Alive, Some(started.elapsed().as_secs_f64() * 1000.0))
         } else if ssh.is_closed() {
-            Probe::Failed
+            (Probe::Failed, None)
         } else {
-            Probe::TimedOut
+            (Probe::TimedOut, None)
         }
+    }
+
+    fn record_ssh_rtt(&mut self, generation: u64, rtt_ms: f64) {
+        if generation != self.life.generation()
+            || self.life.live() != Some(Transport::Ssh)
+            || !rtt_ms.is_finite()
+            || rtt_ms < 0.0
+        {
+            return;
+        }
+        let mut smoothed = rtt_ms;
+        self.update(|view| {
+            smoothed = match view.ssh_rtt_ms {
+                Some(prev) if prev.is_finite() => prev * 0.3 + rtt_ms * 0.7,
+                _ => rtt_ms,
+            };
+            view.ssh_rtt_ms = Some(smoothed);
+        });
+        self.emit(EventKind::SshRtt { rtt_ms: smoothed });
+    }
+
+    fn measure_ssh_rtt(&mut self, force: bool) {
+        if self.life.live() != Some(Transport::Ssh) {
+            return;
+        }
+        let now = self.now();
+        if !force
+            && self
+                .last_ssh_rtt_probe_at
+                .is_some_and(|at| now.saturating_sub(at) < SSH_RTT_PROBE_DEBOUNCE_MS)
+        {
+            return;
+        }
+        let generation = self.life.generation();
+        let Some(ssh) = self.leg_of(generation).and_then(Leg::ssh).cloned() else {
+            return;
+        };
+        self.last_ssh_rtt_probe_at = Some(now);
+        let me = self.me.clone();
+        tokio::spawn(async move {
+            let (probe, rtt_ms) = Self::ping_ssh_timed(&ssh, SSH_RTT_PROBE_TIMEOUT).await;
+            if probe == Probe::Alive
+                && let Some(rtt_ms) = rtt_ms
+            {
+                let _ = me.send(Msg::SshRttMeasured { generation, rtt_ms });
+            }
+        });
     }
 
     fn dial(&mut self, generation: u64, protocol: crate::spec::Protocol) {
@@ -1997,11 +2082,12 @@ impl Actor {
         };
         let me = self.me.clone();
         tokio::spawn(async move {
-            let result = Self::ping_ssh(&ssh, timeout).await;
+            let (result, rtt_ms) = Self::ping_ssh_timed(&ssh, timeout).await;
             let _ = me.send(Msg::Probe {
                 generation,
                 probe,
                 result,
+                rtt_ms,
             });
         });
     }
@@ -2040,28 +2126,32 @@ impl Actor {
                 generation,
                 probe,
                 result: Probe::Failed,
+                rtt_ms: None,
             });
             return;
         };
         let me = self.me.clone();
         tokio::spawn(async move {
             let started = tokio::time::Instant::now();
-            let result = match tmux {
+            let (result, rtt_ms) = match tmux {
                 Some(answer) => match tokio::time::timeout(timeout, answer).await {
-                    Ok(Ok(Some(true))) => Probe::Alive,
-                    Ok(Ok(Some(false))) | Ok(Err(_)) => Probe::Failed,
+                    Ok(Ok(Some(true))) => {
+                        (Probe::Alive, Some(started.elapsed().as_secs_f64() * 1000.0))
+                    }
+                    Ok(Ok(Some(false))) | Ok(Err(_)) => (Probe::Failed, None),
                     // Nothing attached to ask (an attach that stalled).
                     Ok(Ok(None)) => {
-                        Self::ping_ssh(&ssh, timeout.saturating_sub(started.elapsed())).await
+                        Self::ping_ssh_timed(&ssh, timeout.saturating_sub(started.elapsed())).await
                     }
-                    Err(_) => Probe::TimedOut,
+                    Err(_) => (Probe::TimedOut, None),
                 },
-                None => Self::ping_ssh(&ssh, timeout).await,
+                None => Self::ping_ssh_timed(&ssh, timeout).await,
             };
             let _ = me.send(Msg::Probe {
                 generation,
                 probe,
                 result,
+                rtt_ms,
             });
         });
     }
@@ -5048,7 +5138,8 @@ mod tests {
                 Ok(Msg::Probe {
                     generation: 1,
                     probe: 1,
-                    result: Probe::Failed
+                    result: Probe::Failed,
+                    rtt_ms: None,
                 })
             ),
             "the question answers itself: input isn't held"
@@ -5723,6 +5814,7 @@ mod tests {
                 generation,
                 probe: question + 1,
                 result: Probe::Alive,
+                rtt_ms: None,
             })
             .await;
         let stale = actor.resume_question.as_ref().and_then(|q| q.answer);
@@ -5733,6 +5825,7 @@ mod tests {
                 generation,
                 probe: question,
                 result: Probe::Alive,
+                rtt_ms: None,
             })
             .await;
         let own = actor.resume_question.as_ref().and_then(|q| q.answer);
@@ -7031,6 +7124,59 @@ mod tests {
         assert!(!view.mosh_roaming, "not roaming");
         assert_eq!(view.mosh_srtt_ms, None);
         assert!(view.mosh_diagnostics.is_none());
+    }
+
+    #[tokio::test]
+    async fn ssh_probe_alive_records_ssh_rtt_without_touching_mosh_srtt() {
+        let (mut actor, mut events) = live_actor(false);
+        let generation = actor.life.generation();
+        assert_eq!(actor.view.lock().unwrap().ssh_rtt_ms, None);
+
+        // Alive probe reports initial SSH RTT and leaves mosh_srtt_ms untouched.
+        actor
+            .handle(Msg::Probe {
+                generation,
+                probe: 99,
+                result: Probe::Alive,
+                rtt_ms: Some(12.0),
+            })
+            .await;
+        let view = actor.view.lock().unwrap().clone();
+        assert_eq!(view.ssh_rtt_ms, Some(12.0));
+        assert_eq!(view.mosh_srtt_ms, None);
+
+        // Standalone measurement applies 0.3 / 0.7 smoothing.
+        actor
+            .handle(Msg::SshRttMeasured {
+                generation,
+                rtt_ms: 22.0,
+            })
+            .await;
+        let expected = 12.0 * 0.3 + 22.0 * 0.7;
+        assert_eq!(actor.view.lock().unwrap().ssh_rtt_ms, Some(expected));
+
+        // Stale generation is ignored.
+        actor
+            .handle(Msg::SshRttMeasured {
+                generation: generation + 1,
+                rtt_ms: 99.0,
+            })
+            .await;
+        assert_eq!(actor.view.lock().unwrap().ssh_rtt_ms, Some(expected));
+
+        let rtts: Vec<f64> = std::iter::from_fn(|| events.try_recv().ok())
+            .filter_map(|e| match e.kind {
+                EventKind::SshRtt { rtt_ms } => Some(rtt_ms),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rtts, vec![12.0, expected]);
+
+        // Disconnecting / leaving Connected clears ssh_rtt_ms.
+        let now = actor.now();
+        actor.life.lost(generation, now + 1);
+        actor.act().await;
+        assert_eq!(actor.view.lock().unwrap().ssh_rtt_ms, None);
     }
 
     /// B618: keys a mosh flow never delivered go with it when another server
