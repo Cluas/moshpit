@@ -372,7 +372,7 @@ fn group(which: Group, keys: Signal<Vec<Key>>, tell: Tell, toasts: Toasts) -> An
                     "ssh-keys-device",
                 ),
                 Group::Imported => (t!("IMPORTED"), None, "ssh-keys-imported"),
-                Group::Missing => (t!("NOT ON THIS IPHONE"), None, "ssh-keys-missing"),
+                Group::Missing => (t!("NOT ON THIS DEVICE"), None, "ssh-keys-missing"),
             };
             let mut section = section().header(header).test_id(id);
             if let Some(footer) = footer {
@@ -469,7 +469,7 @@ fn key_row(key: Key, missing: bool, tell: Tell, toasts: Toasts) -> Row {
     if missing {
         // B781: its private half stayed on the device it was made or
         // imported on.
-        row = row.subtitle(t!("This key isn't on this iPhone"));
+        row = row.subtitle(t!("This key isn't on this device"));
     } else if let Some(kind) = &key.refused {
         // B780: one the app can't sign in with says why, before a sign-in
         // fails; it can still go (Delete Key).
@@ -565,7 +565,7 @@ fn device_title(os: Os) -> String {
 fn device_footer(os: Os) -> String {
     match os {
         Os::Apple => {
-            t!("Hardware-backed keys cannot be exported; every signature triggers Face ID.")
+            t!("Hardware-backed keys cannot be exported; Face ID protects signing when enabled.")
         }
         Os::Android => t!(
             "Keys in the Android Keystore cannot be exported; every signature is made inside it."

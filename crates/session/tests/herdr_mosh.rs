@@ -1602,3 +1602,59 @@ fn switching_back_while_a_switch_away_is_out_never_types_into_the_pane_switched_
     rig.run(500);
     assert_eq!(rig.landed_in(&term(A)), "after");
 }
+
+#[test]
+fn the_switch_veil_stays_up_while_raw_replay_streams_past_silent_cap() {
+    let mut rig = Rig::booted();
+    rig.marks.clear();
+    rig.act(Action::SelectPane(B.to_owned()));
+    // Schedule continuous replay paints every 100 ms up to 4.5s (> 3s cover_cap).
+    rig.paints
+        .extend((3..=45).map(|step| rig.now + 180 + step * 100));
+    rig.run(4_600);
+    let veiled = rig
+        .marks
+        .iter()
+        .find(|(_, code)| *code == view_marks::VEIL)
+        .map(|(at, _)| *at)
+        .expect("veiled");
+    assert!(
+        !rig.marks
+            .iter()
+            .any(|(_, code)| *code == view_marks::REVEAL),
+        "veil lifted mid-replay: {:?}",
+        rig.marks
+    );
+    assert!(
+        rig.marks
+            .iter()
+            .any(|(arg, code)| *code == view_marks::EXTEND_COVER && *arg >= 15_000),
+        "expected ExtendCover to cover streaming cap: {:?}",
+        rig.marks
+    );
+    // Replay stops: reveal fires cleanly once quiet elapses.
+    rig.run(400);
+    let revealed = rig
+        .marks
+        .iter()
+        .find(|(_, code)| *code == view_marks::REVEAL)
+        .map(|(at, _)| *at)
+        .expect("revealed after streaming stopped");
+    assert!(revealed >= veiled + 180 + 4_500, "{veiled} → {revealed}");
+}
+
+#[test]
+fn first_attach_redraw_extends_cover_again() {
+    let rig = Rig::booted();
+    assert_eq!(rig.redraws.len(), 1);
+    let extend_count = rig
+        .marks
+        .iter()
+        .filter(|(_, code)| *code == view_marks::EXTEND_COVER)
+        .count();
+    assert!(
+        extend_count >= 2,
+        "expected EXTEND_COVER both on initial Veil and on Redraw: {:?}",
+        rig.marks
+    );
+}

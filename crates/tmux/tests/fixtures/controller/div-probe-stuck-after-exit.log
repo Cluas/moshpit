@@ -17,7 +17,7 @@
 @15 settle
 . open %0
 . view %0 veil
-. view %0 extend 2.000
+. view %0 extend 5.500
 . pane %0 \x1b[0m\x1b[H\x1b[K\x1b[2;1H\x1b[J\x1b[3J\x1b[HREADY\x1b[0m\x1b[9999;1H\x0a
 . view %0 cover?
 . view %0 veil
@@ -79,7 +79,7 @@
 @30 rule ok display-message => 0 0
 @31 settle
 . view %0 veil
-. view %0 extend 2.000
+. view %0 extend 5.500
 . note hooks
 > set-option -s @moshpit_cc 'moshpit-a'
 > display-message -p -t '@0' '#{window_panes} #{window_zoomed_flag} #{pane_id} #{window_layout} #{window-size} #{@moshpit_layout}'

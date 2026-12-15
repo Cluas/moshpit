@@ -203,6 +203,8 @@ pub fn AddKeyScreen(props: ScreenProps) -> impl IntoElement {
     let tell = tell_host(channel);
     let ready = computed(move || state.with(Option::is_some));
     let import = computed(move || read(state, |s| s.method == Method::Import).unwrap_or(false));
+    let again = computed(move || read(state, |s| s.again).unwrap_or(false));
+    let working = computed(move || read(state, |s| s.working).unwrap_or(false));
     let error = computed(move || read(state, |s| s.error.clone()).flatten());
     say_error(error, tell.clone());
     let body = {
@@ -262,22 +264,28 @@ pub fn AddKeyScreen(props: ScreenProps) -> impl IntoElement {
             .into_element()
         }
     };
-    // The submit button's title follows the method: the bar is made again
-    // when it changes.
+    // The submit button's title follows the method, and the page title follows
+    // Import Again: the bar is made again when either changes.
     let nav = dynamic({
         let tell = tell.clone();
         move || {
-            let title = if import.get() {
+            let is_again = again.get();
+            let title = if import.get() || is_again {
                 t!("Import")
             } else {
                 t!("Generate")
+            };
+            let heading = if is_again {
+                t!("Import Again")
+            } else {
+                t!("Add Key")
             };
             let tell = tell.clone();
             untracked(move || {
                 nav_bar::nav_bar(nav_bar::NavBar {
                     metrics: bar,
                     back_title: String::new(),
-                    title: nav_bar::fixed(t!("Add Key")),
+                    title: nav_bar::fixed(heading),
                     leading: Some(nav_bar::BarButton {
                         label: t!("Cancel"),
                         content: nav_bar::BarContent::Close,
@@ -290,20 +298,23 @@ pub fn AddKeyScreen(props: ScreenProps) -> impl IntoElement {
                         }),
                         menu: None,
                     }),
-                    trailing: vec![nav_bar::BarButton {
-                        label: title,
-                        content: nav_bar::BarContent::Text,
-                        enabled: computed(move || {
-                            read(state, |s| s.can_submit && !s.working).unwrap_or(false)
-                        }),
-                        emphasized: true,
-                        test_id: "add-key-submit",
-                        on_press: Box::new(move || {
-                            dismiss_keyboard();
-                            tell(json!({"ev": "submit"}));
-                        }),
-                        menu: None,
-                    }],
+                    trailing: vec![
+                        nav_bar::BarButton {
+                            label: title,
+                            content: nav_bar::BarContent::Text,
+                            enabled: computed(move || {
+                                read(state, |s| s.can_submit && !s.working).unwrap_or(false)
+                            }),
+                            emphasized: true,
+                            test_id: "add-key-submit",
+                            on_press: Box::new(move || {
+                                dismiss_keyboard();
+                                tell(json!({"ev": "submit"}));
+                            }),
+                            menu: None,
+                        }
+                        .busy(working),
+                    ],
                     on_back: Box::new(|| {}),
                     scrolled,
                 })
@@ -494,43 +505,56 @@ fn generate_sections(state: State, tell: Tell) -> Vec<AnyElement> {
             tell.clone(),
         ));
     }
-    vec![
-        section()
-            .header(t!("KEY DETAILS"))
-            .footer(t!(
-                "ED25519 recommended: 32-byte keys, fast signatures, no practical break to date."
-            ))
-            .item(
-                view()
-                    .w_full()
-                    .child(text_field(
-                        t!("Name"),
-                        t!("Name"),
-                        name,
-                        false,
-                        "name",
-                        "add-key-name",
+    let details = view()
+        .w_full()
+        .gap(px(8.0))
+        .child(
+            section()
+                .header(t!("KEY DETAILS"))
+                .item(
+                    view()
+                        .w_full()
+                        .child(text_field(
+                            t!("Name"),
+                            t!("e.g. MacBook Pro"),
+                            name,
+                            false,
+                            "name",
+                            "add-key-name",
+                            tell.clone(),
+                        ))
+                        .child(algorithm)
+                        .into_element(),
+                    Inset::Content,
+                )
+                .item(
+                    text_field(
+                        t!("Comment"),
+                        t!("Comment"),
+                        comment,
+                        true,
+                        "comment",
+                        "add-key-comment",
                         tell.clone(),
-                    ))
-                    .child(algorithm)
-                    .into_element(),
-                Inset::Content,
-            )
-            .item(
-                text_field(
-                    t!("Comment"),
-                    t!("Comment"),
-                    comment,
-                    true,
-                    "comment",
-                    "add-key-comment",
-                    tell.clone(),
+                    ),
+                    Inset::Content,
                 ),
-                Inset::Content,
-            )
-            .into_element(),
-        kept.into_element(),
-    ]
+        )
+        // Hide the ED25519 recommendation when Secure Enclave is on (ECDSA-P256).
+        .child(when(
+            move || !hardware(),
+            || {
+                view().px(px(PADDING_X)).child(
+                    TextToken::Footnote
+                        .apply(text(t!(
+                            "ED25519 recommended: 32-byte keys, fast signatures, no practical break to date."
+                        )))
+                        .text_color(move || token("muted-foreground")),
+                )
+            },
+        ))
+        .into_element();
+    vec![details, kept.into_element()]
 }
 
 /// Import's sections: the key (its name and comment) and the private key
@@ -647,7 +671,7 @@ fn import_sections(state: State, tell: Tell) -> Vec<AnyElement> {
             .item(
                 text_field(
                     t!("Name"),
-                    t!("Name"),
+                    t!("e.g. MacBook Pro"),
                     name,
                     false,
                     "name",
@@ -786,28 +810,27 @@ fn words(os: Os) -> Words {
     }
 }
 
-/// The new key's fingerprint, once there is one.
-///
-/// B602: this was BIND TO HOSTS, a chip for each host the key would be
-/// "bound" to — a label stored on the key and nothing else. No connection
-/// signed in with the key for it, the footer sent the person to a detail
-/// page that doesn't exist, and SSH Keys listed the chips as the hosts the
-/// key is used for, whatever the connections said. A connection picks its
-/// key; SSH Keys lists the ones that do.
+/// The key's SHA256 fingerprint, shown only once a real fingerprint is
+/// available (live preview while importing a valid private key, or if a
+/// generated key fails to save to the Keychain).
 fn fingerprint_section(state: State) -> AnyElement {
-    section()
-        .row(
-            row(t!("Fingerprint"))
-                .subtitle_with(move || {
-                    read(state, |s| s.fingerprint.clone())
-                        .flatten()
-                        .unwrap_or_else(|| t!("—:—:—:—:—:—:—:—:—:—  (shown after generation)"))
-                        .into()
-                })
-                .mono_subtitle()
-                .test_id("add-key-fingerprint"),
-        )
-        .into_element()
+    let fingerprint = computed(move || read(state, |s| s.fingerprint.clone()).flatten());
+    dynamic(move || {
+        let fp = fingerprint.get();
+        untracked(move || {
+            fp.map(|fp| {
+                section()
+                    .row(
+                        row(t!("Fingerprint"))
+                            .subtitle(fp)
+                            .mono_subtitle()
+                            .test_id("add-key-fingerprint"),
+                    )
+                    .into_element()
+            })
+        })
+    })
+    .into_element()
 }
 
 #[cfg(test)]

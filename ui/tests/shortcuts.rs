@@ -266,7 +266,7 @@ fn the_shortcuts_page_speaks_the_apps_language() {
     let (mut app, channel) = start(Screen::Shortcuts, zh_hans(), "shortcuts");
     post(&mut app, &channel, &standard());
     app.wait_for("id:shortcut-row-esc").unwrap();
-    for text in ["快捷键", "完成", "在栏上 · 5/12", "自己做的", "可以加的"] {
+    for text in ["快捷键", "完成", "在栏上 · 5/12", "自定义", "可用快捷键"] {
         assert!(
             app.screen().shows(text),
             "{text}: {:?}",
@@ -319,6 +319,10 @@ mod editor {
             start_observing(Screen::AddShortcut, Params::default(), "add-shortcut");
         post(&mut app, &channel, &editor(new_draft(), false));
         app.wait_for("id:shortcut-key").unwrap();
+        // Quick keys stay collapsed by default until toggled open.
+        assert!(!app.screen().matches("id:shortcut-preset-PREFIX").unwrap());
+        app.press("id:shortcut-quick-keys-toggle").unwrap();
+        app.wait_for("id:shortcut-preset-PREFIX").unwrap();
         for text in [
             "Add Shortcut",
             "SLOT 7/12",
@@ -332,8 +336,6 @@ mod editor {
             "Main key",
             "Sends",
             "ACTION",
-            "Payload",
-            "Append Return",
             "Repeat on hold",
             "DISPLAY",
             "Chip Label",
@@ -366,6 +368,8 @@ mod editor {
         let (mut app, channel) = start(Screen::AddShortcut, Params::default(), "add-shortcut");
         let told = hear(&channel);
         post(&mut app, &channel, &editor(new_draft(), false));
+        app.wait_for("id:shortcut-quick-keys-toggle").unwrap();
+        app.press("id:shortcut-quick-keys-toggle").unwrap();
         app.wait_for("id:shortcut-preset-PREFIX").unwrap();
         app.press("id:shortcut-preset-PREFIX").unwrap();
         let draft = last_draft(&told);
@@ -494,6 +498,8 @@ mod editor {
         let (mut app, channel) = start(Screen::AddShortcut, zh_hans(), "add-shortcut");
         let told = hear(&channel);
         post(&mut app, &channel, &editor(new_draft(), false));
+        app.wait_for("id:shortcut-quick-keys-toggle").unwrap();
+        app.press("id:shortcut-quick-keys-toggle").unwrap();
         app.wait_for("id:shortcut-preset-C-c").unwrap();
         for text in ["前缀键", "控制键", "特殊键", "移动", "功能键"] {
             assert!(

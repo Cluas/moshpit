@@ -18,8 +18,9 @@ use nsh_core::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::ui::{
+    agent_glyph::{AgentBrand, GLYPH_SIZE, brand_glyph},
     icon::{IconSize, Tone, icon},
-    status::{DotSize, Status, status_dot},
+    status::{Breath, DotSize, Status, status_dot},
     tokens::{FACES, creature_ink, token},
     typography::TextToken,
 };
@@ -252,6 +253,8 @@ impl IntoElement for HostMark {
             .flex_shrink_0()
             .rounded_full()
             .bg(move || token(fill))
+            .border(px(0.5))
+            .border_color(move || token("border"))
             .items_center()
             .justify_center()
             .accessibility_elements_hidden(true)
@@ -261,14 +264,25 @@ impl IntoElement for HostMark {
                 MarkSize::Md => DotSize::Md,
                 MarkSize::Sm => DotSize::Sm,
             };
-            // A spinner is wider than a dot: it sits on the corner in its
-            // own 16 pt.
-            let inner = if status == Status::Connecting {
-                16.0
+            // While connecting, keep the host corner badge a calm amber dot
+            // (breathing on Home's shared breath) so the Connecting… row below
+            // carries the sole spinner without double-spinner overlap.
+            let corner_status = if status == Status::Connecting {
+                Status::Attention
             } else {
-                dot.points()
+                status
             };
-            let outer = inner + 2.0 * RING;
+            let mut dot_view = status_dot(corner_status).size(dot).into_element();
+            if status == Status::Connecting
+                && !reduce_motion()
+                && let Some(Breath(shared)) = use_context::<Breath>()
+            {
+                dot_view = view()
+                    .bind_opacity(&shared.interpolate(&[0.0, 1.0], &[1.0, 0.45]))
+                    .child(dot_view)
+                    .into_element();
+            }
+            let outer = dot.points() + 2.0 * RING;
             mark = mark.child(
                 view()
                     .absolute()
@@ -280,7 +294,7 @@ impl IntoElement for HostMark {
                     .bg(move || token("card"))
                     .items_center()
                     .justify_center()
-                    .child(status_dot(status).size(dot)),
+                    .child(dot_view),
             );
         }
         if let Some(id) = test_id {
@@ -363,6 +377,62 @@ pub fn agent_mark(status: Status) -> AnyElement {
         _ => ("sparkle", Tone::Muted),
     };
     icon(name).size(IconSize::Md).tone(tone).into_element()
+}
+
+/// 28x28 continuous squircle identity badge for mainstream coding agents
+/// (Claude, Antigravity/`agy`, Codex, Gemini, Cursor, OpenCode, Copilot,
+/// Cline, Kimi, CodeBuddy, Qwen, Kiro, Aider, Qoder, Goose, Amp, Factory)
+/// with an ambient status pip at the corner.
+/// Falls back to [`agent_mark`] for unrecognized agents.
+pub fn agent_identity_mark(agent: &str, status: Status) -> AnyElement {
+    let Some(brand) = AgentBrand::parse(agent) else {
+        return agent_mark(status);
+    };
+    let (_fg, bg) = brand.tokens();
+    let pip_token = match status {
+        Status::Attention => "warning",
+        Status::Working => "success",
+        Status::Done => "done",
+        _ => "subtle-foreground",
+    };
+    let tile = view()
+        .w(px(28.0))
+        .h(px(28.0))
+        .rounded(px(7.5))
+        .border_curve(BorderCurve::Continuous)
+        .bg(move || token(bg))
+        .border(px(0.5))
+        .border_color(move || token("border"))
+        .items_center()
+        .justify_center()
+        .child(brand_glyph(brand, GLYPH_SIZE));
+    view()
+        .relative()
+        .w(px(28.0))
+        .h(px(28.0))
+        .flex_shrink_0()
+        .accessibility_elements_hidden(true)
+        .child(tile)
+        .child(
+            view()
+                .absolute()
+                .top(px(-2.0))
+                .right(px(-2.0))
+                .w(px(9.0))
+                .h(px(9.0))
+                .rounded_full()
+                .bg(move || token("card"))
+                .items_center()
+                .justify_center()
+                .child(
+                    view()
+                        .w(px(6.0))
+                        .h(px(6.0))
+                        .rounded_full()
+                        .bg(move || token(pip_token)),
+                ),
+        )
+        .into_element()
 }
 
 #[cfg(test)]

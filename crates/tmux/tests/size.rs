@@ -929,7 +929,9 @@ fn a_window_another_device_pinned_is_recorded_as_it_was_before_that_pin() {
 fn the_layout_found_is_shared_with_the_next_device() {
     let rig = pinned_split(&format!("3 0 %0 {SPLIT} latest"));
     assert!(
-        rig.has(&format!("set-option -w -t @0 @moshpit_layout '3|-|{SPLIT}'")),
+        rig.has(&format!(
+            "set-option -w -t @0 @moshpit_layout '3|-|{SPLIT}'"
+        )),
         "{:#?}",
         rig.commands
     );
@@ -1797,4 +1799,190 @@ fn the_hand_back_script_runs_as_it_reads() {
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
+}
+
+#[test]
+fn background_flow_control_holds_paused_panes_and_suppresses_output_until_visible() {
+    let mut rig = Rig::new(Config {
+        size_owner_label: "iPhone".into(),
+        foreign_quiet_repin_delay: 30.0,
+        ..Config::default()
+    });
+    rig.with(|c, _| {
+        c.set_initial_client_size(70, 35);
+        c.set_our_client_name(Some("moshpit-a".into()));
+    });
+    rig.respond(Box::new(|command, _| {
+        if command == moshpit_tmux::controller::VERSION_READ {
+            return ok(["v=3.4"]);
+        }
+        if command.starts_with("list-sessions") {
+            return ok(["$0 1 main"]);
+        }
+        if command.starts_with("list-windows") && !command.contains("zoom=") {
+            return ok(["$0 @0 0 200x50,0,0,0 1 1 main"]);
+        }
+        if command.starts_with("list-panes") {
+            return ok(["%0 @0 0 200 50 1 0 0 bash"]);
+        }
+        if command.starts_with("display-message") {
+            return ok(["0 0"]);
+        }
+        None
+    }));
+    rig.boot();
+    rig.push("%session-changed $0 main\n");
+    rig.settle();
+    assert!(rig.has("refresh-client -f pause-after=2"));
+
+    // While off-screen in the foreground (`release_window_pins`), %pause holds at first and
+    // drains at 5s without forcing a full-screen capture-pane resync.
+    let before_pause = rig.commands.len();
+    rig.with(|c, now| c.release_window_pins(now));
+    rig.push("%pause %0\n");
+    assert!(
+        !rig.since(before_pause)
+            .iter()
+            .any(|c| c == "refresh-client -A %0:continue"),
+        "paused pane holds initially while off-screen: {:?}",
+        rig.since(before_pause)
+    );
+    let before_drain = rig.commands.len();
+    rig.wait(5_000);
+    rig.push("%continue %0\n");
+    let drain_cmds = rig.since(before_drain);
+    assert!(
+        drain_cmds
+            .iter()
+            .any(|c| c == "refresh-client -A %0:continue"),
+        "expected throttled 5s pause drain while foregrounded: {:?}",
+        drain_cmds
+    );
+    assert!(
+        !drain_cmds.iter().any(|c| c.starts_with("capture-pane")),
+        "off-screen drain should not issue full capture-pane resync: {:?}",
+        drain_cmds
+    );
+
+    // App background emits no-output and suppresses paused drain until app foreground.
+    rig.push("%pause %0\n");
+    let before_bg = rig.commands.len();
+    rig.with(|c, now| c.app_background(now));
+    rig.wait(5_000);
+    let bg_cmds = rig.since(before_bg);
+    assert!(bg_cmds.iter().any(|c| c == "refresh-client -f no-output"));
+    assert!(
+        !bg_cmds.iter().any(|c| c == "refresh-client -A %0:continue"),
+        "paused drain must stay suppressed while app is backgrounded: {:?}",
+        bg_cmds
+    );
+
+    let before_fg = rig.commands.len();
+    rig.with(|c, now| c.app_foreground(now));
+    rig.wait(5_000);
+    let fg_cmds = rig.since(before_fg);
+    assert!(fg_cmds.iter().any(|c| c == "refresh-client -f !no-output"));
+    assert!(
+        fg_cmds.iter().any(|c| c == "refresh-client -A %0:continue"),
+        "returning to foreground resumes throttled drain for paused panes: {:?}",
+        fg_cmds
+    );
+    assert!(
+        !fg_cmds
+            .iter()
+            .any(|c| c == "refresh-client -f !ignore-size"),
+        "app_foreground should not claim window sizing"
+    );
+
+    // Coming back visible clears any held paused panes and !no-output if still active.
+    rig.push("%pause %0\n");
+    rig.with(|c, now| c.app_background(now));
+    let before_repin = rig.commands.len();
+    rig.with(|c, now| c.repin_active_window(now));
+    let repin_cmds = rig.since(before_repin);
+    assert!(
+        repin_cmds
+            .iter()
+            .any(|c| c == "refresh-client -f !no-output")
+    );
+    assert!(
+        repin_cmds
+            .iter()
+            .any(|c| c == "refresh-client -A %0:continue")
+    );
+}
+
+#[test]
+fn continue_inside_reply_block_resyncs_when_visible_and_skips_capture_when_offscreen() {
+    let mut rig = Rig::new(Config {
+        size_owner_label: "iPhone".into(),
+        foreign_quiet_repin_delay: 30.0,
+        ..Config::default()
+    });
+    rig.with(|c, _| {
+        c.set_initial_client_size(70, 35);
+        c.set_our_client_name(Some("moshpit-a".into()));
+    });
+    rig.respond(Box::new(|command, _| {
+        if command == moshpit_tmux::controller::VERSION_READ {
+            return ok(["v=3.4"]);
+        }
+        if command.starts_with("list-sessions") {
+            return ok(["$0 1 main"]);
+        }
+        if command.starts_with("list-windows") && !command.contains("zoom=") {
+            return ok(["$0 @0 0 200x50,0,0,0 1 1 main"]);
+        }
+        if command.starts_with("list-panes") {
+            return ok(["%0 @0 0 200 50 1 0 0 bash"]);
+        }
+        if command.starts_with("display-message") {
+            return ok(["0 0"]);
+        }
+        if command == "refresh-client -A %0:continue" {
+            // tmux 3.6a emits `%continue %0` inside the reply block of
+            // `refresh-client -A %0:continue` rather than outside it.
+            return ok(["%continue %0"]);
+        }
+        None
+    }));
+    rig.boot();
+    rig.push("%session-changed $0 main\n");
+    rig.settle();
+
+    // Visible: in-block `%continue %0` resyncs `%0` via `capture-pane`.
+    let before_visible = rig.commands.len();
+    rig.push("%pause %0\n");
+    rig.settle();
+    let visible_cmds = rig.since(before_visible);
+    assert!(
+        visible_cmds
+            .iter()
+            .any(|c| c == "refresh-client -A %0:continue")
+    );
+    assert!(
+        visible_cmds
+            .iter()
+            .any(|c| c.starts_with("capture-pane") && c.contains("%0")),
+        "expected visible in-block %continue to trigger capture-pane resync: {:?}",
+        visible_cmds
+    );
+
+    // Off-screen: throttled 5s drain answers with in-block `%continue %0` without capture-pane.
+    rig.with(|c, now| c.release_window_pins(now));
+    let before_offscreen = rig.commands.len();
+    rig.push("%pause %0\n");
+    rig.wait(5_000);
+    rig.settle();
+    let offscreen_cmds = rig.since(before_offscreen);
+    assert!(
+        offscreen_cmds
+            .iter()
+            .any(|c| c == "refresh-client -A %0:continue")
+    );
+    assert!(
+        !offscreen_cmds.iter().any(|c| c.starts_with("capture-pane")),
+        "offscreen in-block %continue must not force capture-pane: {:?}",
+        offscreen_cmds
+    );
 }

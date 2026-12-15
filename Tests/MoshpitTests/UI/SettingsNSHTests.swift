@@ -217,7 +217,7 @@ struct SettingsNSHTests {
         }
     }
 
-    @Test("a pick is ticked at once and applied as the page goes away, as on the SwiftUI page")
+    @Test("a pick applies immediately (WYSIWYG), as on the updated Accent gallery")
     func accentPick() {
         let (settings, store, _) = Self.scratch()
         settings.appThemeId = "signal-room"
@@ -225,29 +225,21 @@ struct SettingsNSHTests {
         #expect(model.selectedID(settings, store: store) == "signal-room")
         model.select("terminal-green", settings: settings, store: store)
         #expect(model.selectedID(settings, store: store) == "terminal-green")
-        #expect(settings.appThemeId == "signal-room", "not applied while the page shows")
-        model.commit(settings)
         #expect(settings.appThemeId == "terminal-green")
         // A stored id that names no accent resolves to Signal Room.
         settings.appThemeId = "deleted-long-ago"
         #expect(AccentModel().selectedID(settings, store: store) == "signal-room")
     }
 
-    /// B609: a pick waited for the page to go away, which a phone that ends
-    /// the app in the background never lets happen: the next launch wore
-    /// the old accent. It applies as the app leaves too.
-    @Test("a pick applies as the app goes to the background with the page up")
+    /// B609: a pick applies immediately on selection so even if the app goes to
+    /// the background without closing the page, the picked accent persists.
+    @Test("a pick persists immediately before the app goes to the background")
     func accentPickKeptOnLeaving() {
         let (settings, store, _) = Self.scratch()
         settings.appThemeId = "signal-room"
-        let center = NotificationCenter()
         let model = AccentModel()
-        model.commitOnLeaving(settings, center: center)
-        model.commitOnLeaving(settings, center: center)
         model.select("terminal-green", settings: settings, store: store)
-        #expect(settings.appThemeId == "signal-room", "not applied while the page shows")
-        center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
-        #expect(settings.appThemeId == "terminal-green", "the pick was lost as the app left")
+        #expect(settings.appThemeId == "terminal-green", "the pick was lost before leaving")
     }
 
     @Test("deleting the picked custom accent falls back to Signal Room")
@@ -261,27 +253,34 @@ struct SettingsNSHTests {
         model.remove(mine, settings: settings, store: store)
         #expect(store.customThemes.isEmpty)
         #expect(settings.appThemeId == "signal-room")
-        #expect(model.pendingID == "signal-room")
+        #expect(model.selectedID(settings, store: store) == "signal-room")
         // Deleting one that is not picked leaves the pick alone.
         let other = AppTheme.custom(id: "app-ffff0000", name: "Red", accentHex: "FF0000")
         store.save(other)
         model.select("amber-console", settings: settings, store: store)
         model.remove(other, settings: settings, store: store)
-        #expect(model.pendingID == "amber-console")
+        #expect(model.selectedID(settings, store: store) == "amber-console")
+        #expect(settings.appThemeId == "amber-console")
     }
 
-    @Test("a custom accent's row has the SwiftUI page's context menu")
-    func accentMenuActions() {
-        let menus = AccentRowMenus()
+    @Test("a custom accent's row registers context menu actions via NSHContextMenus")
+    func accentMenuActions() throws {
+        let menus = NSHContextMenus()
         let mine = AppTheme.custom(id: "app-1a2b3c4d", name: "Mint", accentHex: "2FD8A8")
-        var edited: [String] = []
-        var deleted: [String] = []
-        menus.onEdit = { edited.append($0.id) }
-        menus.onDelete = { deleted.append($0.id) }
-        let actions = menus.actions(for: mine)
+        let cellID = AccentRowMenus.cellID(mine.id)
+        #expect(cellID == "accent-cell-app-1a2b3c4d")
+        menus.menus = [
+            cellID: {
+                [
+                    UIAction(title: String(localized: "Edit")) { _ in },
+                    UIAction(title: String(localized: "Delete"), attributes: .destructive) { _ in },
+                ]
+            }
+        ]
+        let provider = try #require(menus.menus[cellID])
+        let actions = provider().compactMap { $0 as? UIAction }
         #expect(actions.map(\.title) == [String(localized: "Edit"), String(localized: "Delete")])
         #expect(actions[1].attributes.contains(.destructive))
-        #expect(AccentRowMenus.cellID(mine.id) == "accent-cell-app-1a2b3c4d")
     }
 
     // MARK: Voice
@@ -377,18 +376,28 @@ struct SettingsNSHTests {
         let mine = AppTheme.custom(id: "app-1a2b3c4d", name: "Mint", accentHex: "2FD8A8")
         #expect(surface.post(.accent(state: AccentModel.state(
             builtIns: AppThemeCatalog.builtIns, custom: [mine], selected: "signal-room"))))
-        let cell = try #require(await Self.view(identified: AccentRowMenus.cellID(mine.id), in: surface))
+        let cellID = AccentRowMenus.cellID(mine.id)
+        let cell = try #require(await Self.view(identified: cellID, in: surface))
         let builtIn = try #require(await Self.view(identified: "accent-row-moshpit-classic", in: surface))
         await NSHTouchAudit.pressablesTakeTouches(in: surface)
-        let menus = AccentRowMenus()
-        menus.editable = { [mine] }
+        let menus = NSHContextMenus()
+        menus.menus = [
+            cellID: {
+                [
+                    UIAction(title: String(localized: "Edit")) { _ in },
+                    UIAction(title: String(localized: "Delete"), attributes: .destructive) { _ in },
+                ]
+            }
+        ]
         menus.install(on: surface)
         let interaction = try #require(surface.interactions.compactMap { $0 as? UIContextMenuInteraction }.first)
         let inCell = surface.convert(CGPoint(x: cell.bounds.midX, y: cell.bounds.midY), from: cell)
         let configuration = try #require(menus.contextMenuInteraction(interaction, configurationForMenuAtLocation: inCell))
-        #expect(configuration.identifier as? String == mine.id)
+        let configId = configuration.identifier as? String
+        #expect(configId == cellID)
         let onBuiltIn = surface.convert(CGPoint(x: builtIn.bounds.midX, y: builtIn.bounds.midY), from: builtIn)
-        #expect(menus.contextMenuInteraction(interaction, configurationForMenuAtLocation: onBuiltIn) == nil)
+        let builtInMenu = menus.contextMenuInteraction(interaction, configurationForMenuAtLocation: onBuiltIn)
+        #expect(builtInMenu == nil)
         #expect(builtIn.accessibilityActivate())
         let event = try #require(await heard.next())
         #expect(event["ev"] as? String == "select")

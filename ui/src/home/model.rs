@@ -10,7 +10,10 @@
 //! rows a collapsed session hides, who is waiting) is worked out here, from
 //! that data, the way `HomeView.swift`'s `ConnectionCard` works it out.
 
-use std::{cmp::Ordering, collections::HashMap};
+use std::{
+    cmp::Ordering,
+    collections::{HashMap, HashSet},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -200,6 +203,23 @@ pub struct Connection {
     /// a tap opens its form instead of dialling.
     #[serde(default, skip_serializing_if = "is_false")]
     pub via_gone: bool,
+    /// Concise reason when the last quiet auto-connect failed and retired to SAVED.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_failure: Option<QuietFailureReason>,
+}
+
+/// Why a background auto-connect retired back to SAVED.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum QuietFailureReason {
+    Dns,
+    Refused,
+    Auth,
+    HostKey,
+    Config,
+    Timeout,
+    Biometry,
+    Other,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -365,6 +385,9 @@ pub struct Hook {
     /// when the app first saw it there (the island's clock).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<f64>,
+    /// Optional task/topic title from the agent's hook or prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -501,8 +524,11 @@ pub fn display_command(command: &str) -> String {
 
 /// A pane's icon: what is running, at a glance (`paneIcon(for:)`).
 pub fn pane_icon(command: &str) -> &'static str {
-    match command.to_lowercase().as_str() {
-        "claude" | "codex" | "aider" | "agy" => "sparkle",
+    let lower = command.to_lowercase();
+    if KNOWN_AGENTS.contains(&lower.as_str()) {
+        return "sparkle";
+    }
+    match lower.as_str() {
         "vim" | "nvim" | "vi" | "nano" | "emacs" | "hx" => "square.and.pencil",
         "git" | "lazygit" | "tig" => "arrow.triangle.branch",
         "ssh" | "mosh" | "mosh-client" => "network",
@@ -927,6 +953,16 @@ impl Connection {
             .filter(|a| a.state == AgentState::NeedsYou)
             .count()
     }
+
+    /// The first waiting agent's pane on this connection, in NEEDS YOU's order
+    /// (longest waiting first), for jumping straight from the card's waiting
+    /// badge to the pane that needs attention.
+    pub fn first_waiting_pane(&self) -> Option<String> {
+        needs_you(std::slice::from_ref(self), "")
+            .into_iter()
+            .next()
+            .map(|w| w.row.pane)
+    }
 }
 
 /// What the status line says and where its tap goes.
@@ -967,7 +1003,30 @@ pub fn index(connections: &[Connection]) -> HashMap<&str, &Connection> {
 
 /// The agents Home knows by their program (UI-DESIGN §6.1, the naming
 /// rules' first), as [`display_command`] names them: `2.1.322` is claude.
-pub const KNOWN_AGENTS: [&str; 6] = ["claude", "codex", "aider", "agy", "gemini", "opencode"];
+pub const KNOWN_AGENTS: &[&str] = &[
+    "claude",
+    "codex",
+    "aider",
+    "agy",
+    "antigravity",
+    "gemini",
+    "opencode",
+    "goose",
+    "amp",
+    "cline",
+    "qwen",
+    "qoder",
+    "qodercli",
+    "factory",
+    "droid",
+    "codebuddy",
+    "cbc",
+    "cursor",
+    "cursor-agent",
+    "copilot",
+    "kimi",
+    "kiro",
+];
 
 /// Shells: a window named after one was named by tmux, not by a person.
 const SHELLS: [&str; 7] = ["zsh", "bash", "fish", "sh", "dash", "ksh", "tmux"];
@@ -1037,6 +1096,37 @@ pub struct AgentRow {
     pub state: AgentState,
     /// Since when it is in this state (Unix seconds); none for an idle one.
     pub since: Option<f64>,
+    /// Window index on the multiplexer for disambiguating same-named panes.
+    pub window_index: Option<i64>,
+    /// Session or workspace display name for compact location breadcrumbs.
+    pub session_name: String,
+    /// Optional task summary from `@moshpit_title` when more specific than `agent`.
+    pub task_title: Option<String>,
+}
+
+/// A cross-host agent entry in Home's global Agent Radar.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GlobalAgentRow {
+    pub row: AgentRow,
+    /// The connection's display name.
+    pub host: String,
+    /// Login user for abbreviating `~` in paths.
+    pub user: String,
+}
+
+/// Counts of agents across every online host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AgentCounts {
+    pub needs_you: usize,
+    pub working: usize,
+    pub done: usize,
+    pub idle: usize,
+}
+
+impl AgentCounts {
+    pub fn total(self) -> usize {
+        self.needs_you + self.working + self.done + self.idle
+    }
 }
 
 /// An agent waiting on a human, in Home's NEEDS YOU section: its host named
@@ -1102,6 +1192,140 @@ pub enum Summary {
     Online { connections: usize },
     /// No connection is up: nothing at the top.
     Nothing,
+}
+
+/// Extracts the most informative semantic line from recent terminal screen
+/// rows (bottom-up up to 40 rows), stripping box borders, horizontal rules,
+/// bare prompts, and generic version/agent headers.
+pub fn extract_semantic_line(rows: &[String]) -> Option<String> {
+    const HIGH_SIGNAL: [&str; 19] = [
+        "Allow",
+        "Approve",
+        "[Y/n]",
+        "[y/N]",
+        "Error",
+        "FAILED",
+        "PASS",
+        "✓",
+        "✗",
+        "▸",
+        "Running",
+        "Thinking",
+        "Waiting",
+        "Build",
+        "recap:",
+        "Baked for",
+        "Worked for",
+        "Done",
+        "ask_question",
+    ];
+    let tail = &rows[rows.len().saturating_sub(40)..];
+    let mut fallback: Option<String> = None;
+
+    for raw in tail.iter().rev() {
+        let Some(cleaned) = clean_semantic_candidate(raw) else {
+            continue;
+        };
+        if HIGH_SIGNAL.iter().any(|kw| cleaned.contains(kw)) || cleaned.contains("Test") {
+            return Some(truncate_chars(&cleaned, 72));
+        }
+        if fallback.is_none() {
+            fallback = Some(cleaned);
+        }
+    }
+
+    fallback.map(|s| truncate_chars(&s, 72))
+}
+
+fn clean_semantic_candidate(raw: &str) -> Option<String> {
+    let trimmed = raw
+        .trim()
+        .trim_matches(|c: char| is_frame_char(c) || c.is_whitespace());
+    if trimmed.is_empty() {
+        return None;
+    }
+    let normalized = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.is_empty() || is_rule_or_chrome_noise(&normalized) || is_bare_prompt(&normalized)
+    {
+        return None;
+    }
+    let lower = normalized.to_lowercase();
+    if is_version(&lower) || KNOWN_AGENTS.contains(&lower.as_str()) || is_status_bar_hint(&lower) {
+        return None;
+    }
+    Some(normalized)
+}
+
+fn is_status_bar_hint(lower: &str) -> bool {
+    lower.contains("bypass permissions on")
+        || lower.contains("shift+tab to cycle")
+        || lower.contains("esc to cancel")
+}
+
+fn is_frame_char(c: char) -> bool {
+    matches!(
+        c,
+        '─' | '│'
+            | '╭'
+            | '╮'
+            | '╰'
+            | '╯'
+            | '═'
+            | '║'
+            | '┌'
+            | '┐'
+            | '└'
+            | '┘'
+            | '━'
+            | '┃'
+            | '├'
+            | '┤'
+            | '┬'
+            | '┴'
+            | '┼'
+            | '┄'
+            | '┅'
+            | '┆'
+            | '┇'
+            | '┈'
+            | '┉'
+            | '┊'
+            | '┋'
+    )
+}
+
+fn is_rule_or_chrome_noise(s: &str) -> bool {
+    let mut has_alnum = false;
+    for c in s.chars() {
+        if c.is_alphanumeric() {
+            has_alnum = true;
+            break;
+        }
+    }
+    if !has_alnum {
+        return true;
+    }
+    s.chars()
+        .all(|c| is_frame_char(c) || matches!(c, '-' | '=' | '_' | '*' | '·' | '•' | '~' | ' '))
+}
+
+fn is_bare_prompt(s: &str) -> bool {
+    let t = s.trim();
+    if matches!(t, "$" | "%" | "#" | "❯" | ">") {
+        return true;
+    }
+    // Classic `user@host:path$` or `~ ❯` shell prompt with nothing typed after.
+    (t.ends_with('$') || t.ends_with('%') || t.ends_with('❯'))
+        && (t.contains('@') || t.starts_with('~') || t.starts_with('/'))
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        return s.to_owned();
+    }
+    let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
 }
 
 /// The agent pane `pane` runs: its hook's name, else its program when that
@@ -1269,7 +1493,7 @@ pub fn agent_rows(connection: &Connection, fallback: &str) -> Vec<AgentRow> {
     let Some(control) = &connection.control else {
         return Vec::new();
     };
-    control
+    let mut rows: Vec<AgentRow> = control
         .panes_in_tree_order()
         .into_iter()
         .filter_map(|pane| {
@@ -1277,6 +1501,16 @@ pub fn agent_rows(connection: &Connection, fallback: &str) -> Vec<AgentRow> {
             let state = AgentState::of(hook);
             let named = pane_title(control, pane, fallback);
             let agent = named.agent?;
+            let window = control.window(&pane.window);
+            let session_name = window
+                .and_then(|w| control.sessions.iter().find(|s| s.id == w.session))
+                .map(|s| control.session_display_name(s))
+                .unwrap_or_default();
+            let task_title = hook
+                .and_then(|h| h.title.as_deref())
+                .map(str::trim)
+                .filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case(&agent))
+                .map(str::to_owned);
             Some(AgentRow {
                 connection: connection.id.clone(),
                 pane: pane.id.clone(),
@@ -1287,9 +1521,106 @@ pub fn agent_rows(connection: &Connection, fallback: &str) -> Vec<AgentRow> {
                 since: (state != AgentState::Idle)
                     .then(|| hook.and_then(|h| h.since))
                     .flatten(),
+                window_index: window.map(|w| w.index),
+                session_name,
+                task_title,
             })
         })
-        .collect()
+        .collect();
+    disambiguate_titles(&mut rows);
+    rows
+}
+
+fn disambiguate_titles(rows: &mut [AgentRow]) {
+    let mut windows_by_title: HashMap<String, HashSet<i64>> = HashMap::new();
+    for row in rows.iter() {
+        if let Some(idx) = row.window_index {
+            windows_by_title
+                .entry(row.title.clone())
+                .or_default()
+                .insert(idx);
+        }
+    }
+    for row in rows.iter_mut() {
+        if windows_by_title
+            .get(&row.title)
+            .is_some_and(|w| w.len() > 1)
+            && let Some(idx) = row.window_index
+        {
+            row.title = format!("#{idx} {}", row.title);
+        }
+    }
+}
+
+/// Counts of every agent state across all connected hosts.
+pub fn agent_counts(connections: &[Connection], fallback: &str) -> AgentCounts {
+    let mut counts = AgentCounts::default();
+    for connection in connections.iter().filter(|c| lists_agents(c)) {
+        for row in agent_rows(connection, fallback) {
+            match row.state {
+                AgentState::NeedsYou => counts.needs_you += 1,
+                AgentState::Working => counts.working += 1,
+                AgentState::Done => counts.done += 1,
+                AgentState::Idle => counts.idle += 1,
+            }
+        }
+    }
+    counts
+}
+
+/// Every agent across all connected hosts sorted by urgency and recency:
+/// NeedsYou (oldest first) > Working > Done (newest first) > Idle.
+pub fn all_agents(connections: &[Connection], fallback: &str) -> Vec<GlobalAgentRow> {
+    let rank = |s: AgentState| match s {
+        AgentState::NeedsYou => 0,
+        AgentState::Working => 1,
+        AgentState::Done => 2,
+        AgentState::Idle => 3,
+    };
+    let mut items: Vec<(usize, usize, GlobalAgentRow)> = connections
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| lists_agents(c))
+        .flat_map(|(host_idx, connection)| {
+            agent_rows(connection, fallback)
+                .into_iter()
+                .enumerate()
+                .map(move |(pane_idx, row)| {
+                    (
+                        host_idx,
+                        pane_idx,
+                        GlobalAgentRow {
+                            row,
+                            host: connection.name.clone(),
+                            user: connection.user.clone(),
+                        },
+                    )
+                })
+        })
+        .collect();
+    items.sort_by(|a, b| {
+        let state_ord = rank(a.2.row.state).cmp(&rank(b.2.row.state));
+        if state_ord != Ordering::Equal {
+            return state_ord;
+        }
+        let time_ord = match a.2.row.state {
+            AgentState::NeedsYou => {
+                a.2.row
+                    .since
+                    .unwrap_or(f64::INFINITY)
+                    .total_cmp(&b.2.row.since.unwrap_or(f64::INFINITY))
+            }
+            AgentState::Working | AgentState::Done => {
+                b.2.row
+                    .since
+                    .unwrap_or(f64::NEG_INFINITY)
+                    .total_cmp(&a.2.row.since.unwrap_or(f64::NEG_INFINITY))
+            }
+            AgentState::Idle => Ordering::Equal,
+        };
+        time_ord.then(a.0.cmp(&b.0)).then(a.1.cmp(&b.1))
+    });
+    items.into_iter().map(|(_, _, item)| item).collect()
 }
 
 /// Whether Home lists `connection`'s agents: it is live with a multiplexer
@@ -1381,26 +1712,49 @@ pub fn host_rows(connection: &Connection, idle_expanded: bool, fallback: &str) -
             rows.extend(idle.into_iter().map(HostRow::Agent));
         }
     }
-    let others = control
-        .panes_in_tree_order()
-        .into_iter()
-        .filter(|pane| !agents.iter().any(|a| a.pane == pane.id))
-        .take(OTHER_PANES_SHOWN)
-        .map(|pane| {
-            let named = pane_title(control, pane, fallback);
-            HostRow::Other(OtherPane {
-                pane: pane.id.clone(),
-                program: named.program,
-                title: named.title,
-                path: pane.path.clone(),
-            })
-        });
-    rows.extend(others);
+    if agents.is_empty() {
+        let others = control
+            .panes_in_tree_order()
+            .into_iter()
+            .take(OTHER_PANES_SHOWN)
+            .map(|pane| {
+                let named = pane_title(control, pane, fallback);
+                HostRow::Other(OtherPane {
+                    pane: pane.id.clone(),
+                    program: named.program,
+                    title: named.title,
+                    path: pane.path.clone(),
+                })
+            });
+        rows.extend(others);
+    }
     rows.push(HostRow::All {
         mux: control.mux,
         count: control.sessions.len(),
     });
     rows
+}
+
+/// Whether `connection` is live with a multiplexer and has at least one active or finished agent.
+pub fn has_active_agents(connection: &Connection, fallback: &str) -> bool {
+    lists_agents(connection)
+        && agent_rows(connection, fallback).iter().any(|a| {
+            matches!(
+                a.state,
+                AgentState::NeedsYou | AgentState::Working | AgentState::Done
+            )
+        })
+}
+
+/// Number of idle agents on `connection`.
+pub fn idle_agent_count(connection: &Connection, fallback: &str) -> usize {
+    if !lists_agents(connection) {
+        return 0;
+    }
+    agent_rows(connection, fallback)
+        .iter()
+        .filter(|a| a.state == AgentState::Idle)
+        .count()
 }
 
 /// What the top of Home says (§6.1, structure 2): the NEEDS YOU section
@@ -1456,8 +1810,10 @@ pub enum CardBody {
         /// The jump host whose leg failed, said first.
         leg: Option<String>,
     },
-    /// The server turned the credentials down: "Edit connection…".
-    EditConnection,
+    /// The connection's own config caused the failure (credentials refused, or
+    /// its jump host was deleted, chained or unresolved): "Edit Connection"
+    /// instead of a fruitless reconnect loop.
+    EditConnection { reason: FailureReason },
     /// tmux's attach never confirmed: "Retry connecting tmux" (⋯ also has
     /// "Open a plain shell").
     RetryAttach,
@@ -1482,7 +1838,12 @@ pub fn card_body(connection: &Connection, idle_expanded: bool, fallback: &str) -
         },
         Link::Stalled => CardBody::RetryAttach,
         Link::Dead => match connection.failure.as_ref().map(|f| f.reason) {
-            Some(FailureReason::Auth) => CardBody::EditConnection,
+            Some(
+                reason @ (FailureReason::Auth
+                | FailureReason::ViaDeleted
+                | FailureReason::ViaChained
+                | FailureReason::ViaUnresolved),
+            ) => CardBody::EditConnection { reason },
             reason => CardBody::Reconnect {
                 lost_at: connection.lost_at,
                 reason,
@@ -1647,12 +2008,14 @@ mod tests {
                     state: Some("attention".into()),
                     agent: Some("claude".into()),
                     since: Some(1000.0),
+                    title: None,
                 },
                 Hook {
                     pane: "%9".into(),
                     state: Some("working".into()),
                     agent: None,
                     since: Some(2000.0),
+                    title: None,
                 },
             ],
             ..Control::default()
@@ -1755,18 +2118,21 @@ mod tests {
             state: Some("idle".into()),
             agent: Some("codex".into()),
             since: Some(5.0),
+            title: None,
         });
         control.hooks.push(Hook {
             pane: "%3".into(),
             state: Some("idle".into()),
             agent: None,
             since: None,
+            title: None,
         });
         control.hooks.push(Hook {
             pane: "%gone".into(),
             state: Some("attention".into()),
             agent: None,
             since: None,
+            title: None,
         });
         let entries = agent_entries(&control, "agent");
         let panes: Vec<&str> = entries.iter().map(|e| e.pane.as_str()).collect();
@@ -1790,6 +2156,7 @@ mod tests {
             state: Some("working".into()),
             agent: agent.map(Into::into),
             since: None,
+            title: None,
         };
         let mut control = control();
         control.hooks = vec![
@@ -1929,5 +2296,132 @@ mod tests {
         // A dead session is not live, and its stale stamps wait on no one.
         let gone = super::status(&[saved, dead]);
         assert_eq!((gone.live, gone.waiting, gone.target), (0, 0, None));
+    }
+
+    #[test]
+    fn dead_config_failures_route_to_edit_connection() {
+        for reason in [
+            FailureReason::Auth,
+            FailureReason::ViaDeleted,
+            FailureReason::ViaChained,
+            FailureReason::ViaUnresolved,
+        ] {
+            let dead = Connection {
+                id: "c".into(),
+                name: "box".into(),
+                link: Link::Dead,
+                failure: Some(ConnectionFailure {
+                    reason,
+                    detail: String::new(),
+                    unreachable: None,
+                    leg: None,
+                }),
+                ..Connection::default()
+            };
+            assert_eq!(
+                card_body(&dead, false, "agent"),
+                Some(CardBody::EditConnection { reason }),
+                "{reason:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn first_waiting_pane_picks_longest_waiting() {
+        let mut ctrl = control();
+        ctrl.hooks = vec![
+            Hook {
+                pane: "%2".into(),
+                state: Some("attention".into()),
+                agent: Some("claude".into()),
+                since: Some(200.0),
+                title: None,
+            },
+            Hook {
+                pane: "%1".into(),
+                state: Some("attention".into()),
+                agent: Some("codex".into()),
+                since: Some(100.0),
+                title: None,
+            },
+        ];
+        let live = Connection {
+            id: "c".into(),
+            name: "box".into(),
+            link: Link::Live,
+            control: Some(ctrl),
+            ..Connection::default()
+        };
+        assert_eq!(live.first_waiting_pane().as_deref(), Some("%1"));
+        let mut dead = live;
+        dead.link = Link::Dead;
+        assert_eq!(dead.first_waiting_pane(), None);
+    }
+
+    #[test]
+    fn extract_semantic_line_strips_noise_and_prefers_high_signal() {
+        let rows = vec![
+            "╭──────────────────────────────╮".to_owned(),
+            "│ ▸ Allow bash: cargo test     │".to_owned(),
+            "│ working directory ready      │".to_owned(),
+            "╰──────────────────────────────╯".to_owned(),
+            "---".to_owned(),
+            "dev@gpu:~/src/app$".to_owned(),
+            "❯".to_owned(),
+        ];
+        assert_eq!(
+            extract_semantic_line(&rows).as_deref(),
+            Some("▸ Allow bash: cargo test")
+        );
+
+        let plain = vec![
+            "────────".to_owned(),
+            "2.1.322".to_owned(),
+            "claude".to_owned(),
+            "Refactored token parser".to_owned(),
+            "  ".to_owned(),
+        ];
+        assert_eq!(
+            extract_semantic_line(&plain).as_deref(),
+            Some("Refactored token parser")
+        );
+
+        let claude_done = vec![
+            "* Baked for 1m 51s · done 12:59 AM".to_owned(),
+            "* recap: Installed build onto iPhone cleanly".to_owned(),
+            "❯".to_owned(),
+            "▸▸ bypass permissions on (shift+tab to cycle) · 1 agent".to_owned(),
+        ];
+        assert_eq!(
+            extract_semantic_line(&claude_done).as_deref(),
+            Some("* recap: Installed build onto iPhone cleanly")
+        );
+    }
+
+    #[test]
+    fn heuristic_agents_recognize_zero_setup_clis() {
+        for prog in [
+            "agy",
+            "antigravity",
+            "gemini",
+            "opencode",
+            "goose",
+            "amp",
+            "cline",
+            "qwen",
+            "qoder",
+            "qodercli",
+            "factory",
+            "droid",
+            "codebuddy",
+            "cbc",
+            "cursor",
+            "cursor-agent",
+            "copilot",
+            "kimi",
+            "kiro",
+        ] {
+            assert!(KNOWN_AGENTS.contains(&prog), "missing {prog}");
+        }
     }
 }

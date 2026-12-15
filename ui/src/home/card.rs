@@ -19,7 +19,7 @@ use nsh_core::{EllipsizeMode, prelude::*};
 use serde_json::json;
 
 use super::{
-    Ctx, Intent, agent_word, animate_rows,
+    ConsentPrompt, Ctx, Intent, agent_word, animate_rows,
     model::{
         CardBody, Connection, FailureReason, Link, Mux, Unreachable, UnreachableReason, card_body,
     },
@@ -27,6 +27,7 @@ use super::{
     swipe::{self, Action, Tint},
 };
 use crate::ui::{
+    button::{Size, Variant, button},
     feedback::{SpinnerSize, spinner},
     icon::{IconSize, Tone, icon},
     mark::host_mark,
@@ -51,15 +52,32 @@ pub(crate) fn card(connection: ReadSignal<Connection>, ctx: Ctx) -> AnyElement {
         let (ctx, id) = (ctx.clone(), id.clone());
         computed(move || {
             let open = ctx.idle_open(&id);
-            connection.with(|c| card_body(c, open, &agent_word()))
+            connection.with(|c| {
+                let fallback = agent_word();
+                (
+                    card_body(c, open, &fallback),
+                    ctx.card_expanded(c, &fallback),
+                )
+            })
         })
     };
     let first = Cell::new(true);
     let was_connecting = Cell::new(false);
+    let consent_for_host = {
+        let (consent, id) = (ctx.consent, id.clone());
+        computed(move || {
+            let live = connection.with(|c| c.link == Link::Live && !c.disconnecting);
+            if !live {
+                return None;
+            }
+            consent.with(|c| c.clone().filter(|p| p.connection == id))
+        })
+    };
     let shown = {
         let ctx = ctx.clone();
         dynamic(move || {
-            let current = body.get();
+            let (current, expanded) = body.get();
+            let prompt = consent_for_host.get();
             let connecting = matches!(current, Some(CardBody::Connecting { .. }));
             if !first.replace(false) {
                 animate_rows();
@@ -73,7 +91,17 @@ pub(crate) fn card(connection: ReadSignal<Connection>, ctx: Ctx) -> AnyElement {
             was_connecting.set(connecting);
             let connection = connection.get_untracked();
             let ctx = ctx.clone();
-            untracked(move || body_view(current, &connection, &ctx))
+            untracked(move || {
+                let main = body_view(current, expanded, &connection, &ctx);
+                match prompt {
+                    Some(prompt) => view()
+                        .w_full()
+                        .child(consent_strip(prompt, &connection.name, &ctx))
+                        .child(main)
+                        .into_element(),
+                    None => main,
+                }
+            })
         })
     };
     section()
@@ -157,6 +185,7 @@ fn head(connection: ReadSignal<Connection>, ctx: Ctx) -> AnyElement {
     let now = ctx.now;
     let link = computed(move || connection.with(|c| c.link));
     let waiting = computed(move || connection.with(Connection::waiting));
+    let first_waiting = computed(move || connection.with(Connection::first_waiting_pane));
     let status = computed(move || connection.with(mark_status));
     let address = computed(move || connection.with(|c| format!("{}@{}", c.user, c.host)));
     let up = computed(move || {
@@ -210,7 +239,9 @@ fn head(connection: ReadSignal<Connection>, ctx: Ctx) -> AnyElement {
                     if fell_back {
                         badge.variant(BadgeVariant::Warning)
                     } else {
-                        badge
+                        // Quiet outline keeps normal SSH/mosh low-noise so
+                        // warning/fallback badges and waiting agents stand out.
+                        badge.variant(BadgeVariant::Outline)
                     }
                 })
             }));
@@ -238,21 +269,11 @@ fn head(connection: ReadSignal<Connection>, ctx: Ctx) -> AnyElement {
                             .tabular_nums()
                             .text_color(move || token("muted-foreground"))
                     },
-                ))
-                .child(dynamic(move || {
-                    let n = waiting.get();
-                    untracked(move || {
-                        (n > 0).then(|| {
-                            badge(crate::plural!("%lld waiting", n as i64))
-                                .variant(BadgeVariant::Warning)
-                                .into_element()
-                        })
-                    })
-                }));
+                ));
             view()
                 .flex_1()
                 .min_w(px(0.0))
-                .gap(px(2.0))
+                .gap(px(3.0))
                 .child(name_line)
                 .child(second_line)
         })
@@ -293,7 +314,7 @@ fn head(connection: ReadSignal<Connection>, ctx: Ctx) -> AnyElement {
         .min_w(px(0.0))
         .flex_row()
         .items_center()
-        .gap(px(12.0))
+        .gap(px(14.0))
         .min_h(px(HEAD_HEIGHT))
         .pl(px(PADDING_X))
         .py(px(12.0))
@@ -307,13 +328,83 @@ fn head(connection: ReadSignal<Connection>, ctx: Ctx) -> AnyElement {
         .test_id(&format!("connection-card-{named}"))
         .child(mark)
         .child(lines);
-    let row = view()
+    let waiting_pill = {
+        let (ctx, id, named) = (ctx.clone(), id.clone(), named.clone());
+        move || {
+            let n = waiting.get();
+            if n == 0 {
+                return view().into_element();
+            }
+            let (ctx, id, named) = (ctx.clone(), id.clone(), named.clone());
+            untracked(move || {
+                let words = crate::plural!("%lld waiting", n as i64);
+                let label = words.clone();
+                view()
+                    .flex_row()
+                    .items_center()
+                    .justify_center()
+                    .flex_shrink(if accessible.get_untracked() { 1.0 } else { 0.0 })
+                    .max_w(relative(1.0))
+                    .min_w(px(MORE))
+                    .min_h(px(MORE))
+                    .px(px(4.0))
+                    .role(AccessibilityRole::Button)
+                    .label(label)
+                    .on_press(move || {
+                        if connection.with_untracked(|c| c.disconnecting) {
+                            return;
+                        }
+                        if let Some(pane) = first_waiting.get_untracked() {
+                            ctx.ask(Intent::Pane {
+                                connection: id.clone(),
+                                pane,
+                            });
+                        } else {
+                            ctx.ask(Intent::Enter(id.clone()));
+                        }
+                    })
+                    .test_id(&format!("card-waiting-{named}"))
+                    .child(badge(words).variant(BadgeVariant::Warning))
+                    .into_element()
+            })
+        }
+    };
+    let inline_waiting = {
+        let waiting_pill = waiting_pill.clone();
+        when(
+            move || !accessible.get() && waiting.get() > 0,
+            move || dynamic(waiting_pill.clone()),
+        )
+    };
+    let stacked_waiting = {
+        let waiting_pill = waiting_pill;
+        when(
+            move || accessible.get() && waiting.get() > 0,
+            move || {
+                view()
+                    .w_full()
+                    .flex_row()
+                    .items_center()
+                    .px(px(PADDING_X))
+                    .pb(px(8.0))
+                    .child(dynamic(waiting_pill.clone()))
+            },
+        )
+    };
+    let top_row = view()
         .w_full()
         .flex_row()
         .items_center()
-        .pr(px(6.0))
+        .pr(px(8.0))
         .child(target)
+        .child(inline_waiting)
         .child(more(connection, &named, ctx.clone()));
+    let row = view()
+        .w_full()
+        .bg(move || token("surface-elevated"))
+        .child(top_row)
+        .child(stacked_waiting);
+    let dead_initial = connection.with_untracked(|c| c.link == Link::Dead);
     let tray = vec![
         Action {
             title: t!("Edit…"),
@@ -322,12 +413,22 @@ fn head(connection: ReadSignal<Connection>, ctx: Ctx) -> AnyElement {
             intent: Intent::Edit(id.clone()),
             row: None,
         },
-        Action {
-            title: t!("Disconnect"),
-            symbol: "bolt.slash",
-            tint: Tint::Warn,
-            intent: Intent::Disconnect(id.clone()),
-            row: None,
+        if dead_initial {
+            Action {
+                title: t!("Dismiss"),
+                symbol: "xmark.circle",
+                tint: Tint::Warn,
+                intent: Intent::DismissDead(id.clone()),
+                row: None,
+            }
+        } else {
+            Action {
+                title: t!("Disconnect"),
+                symbol: "bolt.slash",
+                tint: Tint::Warn,
+                intent: Intent::Disconnect(id.clone()),
+                row: None,
+            }
         },
         Action {
             title: t!("Delete…"),
@@ -370,7 +471,7 @@ fn more(connection: ReadSignal<Connection>, name: &str, ctx: Ctx) -> AnyElement 
                     .into_element()
             });
         }
-        let dead = connection.with(|c| c.link == Link::Dead);
+        let (link, mux) = connection.with(|c| (c.link, c.control.as_ref().map(|ctrl| ctrl.mux)));
         let id = connection.with_untracked(|c| c.id.clone());
         let (ctx, name) = (ctx.clone(), name.clone());
         untracked(move || {
@@ -380,16 +481,40 @@ fn more(connection: ReadSignal<Connection>, name: &str, ctx: Ctx) -> AnyElement 
                     "destructive": id == "delete", "group": group,
                 })
             };
-            let items = vec![
-                if dead {
-                    item("connect", t!("Connect"), "terminal", 0)
-                } else {
-                    item("open", t!("Open"), "terminal", 0)
-                },
-                item("edit", t!("Edit…"), "pencil", 0),
-                item("disconnect", t!("Disconnect"), "bolt.slash", 0),
-                item("delete", t!("Delete…"), "trash", 1),
-            ];
+            let mut items = vec![if link == Link::Dead {
+                item("connect", t!("Connect"), "terminal", 0)
+            } else {
+                item("open", t!("Open"), "terminal", 0)
+            }];
+            if link == Link::Live && mux == Some(Mux::Herdr) {
+                items.push(item("new-agent-task", t!("New Agent Task…"), "sparkles", 0));
+            }
+            if link == Link::Stalled {
+                items.push(item(
+                    "open-plain-shell",
+                    t!("Open a plain shell"),
+                    "terminal",
+                    0,
+                ));
+            }
+            if link == Link::Live {
+                items.push(item(
+                    "host-setup",
+                    t!("Host Setup…"),
+                    "wrench.and.screwdriver",
+                    0,
+                ));
+                if mux.is_some() {
+                    items.push(item("refresh", t!("Refresh"), "arrow.clockwise", 0));
+                }
+            }
+            items.push(item("edit", t!("Edit…"), "pencil", 0));
+            if link == Link::Dead {
+                items.push(item("dismiss", t!("Dismiss"), "xmark.circle", 0));
+            } else {
+                items.push(item("disconnect", t!("Disconnect"), "bolt.slash", 0));
+            }
+            items.push(item("delete", t!("Delete…"), "trash", 1));
             let menu = native("moshpit/action-menu")
                 .absolute()
                 .inset_0()
@@ -402,7 +527,12 @@ fn more(connection: ReadSignal<Connection>, name: &str, ctx: Ctx) -> AnyElement 
                         _ if &*event.name != "select" => return,
                         Some("open") => Intent::Enter(id),
                         Some("connect") => Intent::Connect(id),
+                        Some("new-agent-task") => Intent::NewAgentTask(id),
+                        Some("open-plain-shell") => Intent::OpenPlainShell(id),
+                        Some("host-setup") => Intent::HostSetup(id),
+                        Some("refresh") => Intent::Refresh(id),
                         Some("edit") => Intent::Edit(id),
+                        Some("dismiss") => Intent::DismissDead(id),
                         Some("disconnect") => Intent::Disconnect(id),
                         Some("delete") => Intent::Delete(id),
                         _ => return,
@@ -509,7 +639,12 @@ fn lost_words(lost_at: f64, now: f64) -> String {
 }
 
 /// What a card shows under its head.
-fn body_view(body: Option<CardBody>, connection: &Connection, ctx: &Ctx) -> AnyElement {
+fn body_view(
+    body: Option<CardBody>,
+    expanded: bool,
+    connection: &Connection,
+    ctx: &Ctx,
+) -> AnyElement {
     let id = connection.id.clone();
     let name = connection.name.clone();
     let one = |r: crate::ui::row::Row| {
@@ -520,6 +655,31 @@ fn body_view(body: Option<CardBody>, connection: &Connection, ctx: &Ctx) -> AnyE
     };
     match body {
         None => view().into_element(),
+        Some(CardBody::Rows(_)) if !expanded => {
+            let Some(control) = connection.control.as_ref() else {
+                return view().into_element();
+            };
+            let fallback = super::agent_word();
+            let idle_count = super::model::idle_agent_count(connection, &fallback);
+            let title = match control.mux {
+                Mux::Tmux => t!("All sessions"),
+                Mux::Herdr => t!("All workspaces"),
+            };
+            let mut r = row(title)
+                .value(control.sessions.len().to_string())
+                .disclosure(move || false)
+                .side_action(rows::new_session_button(control.mux, &id, ctx))
+                .on_press({
+                    let ctx = ctx.clone();
+                    let id = id.clone();
+                    move || ctx.toggle_card(&id, false)
+                })
+                .test_id(&format!("home-card-expand-{id}"));
+            if idle_count > 0 {
+                r = r.subtitle(crate::plural!("%lld idle", idle_count as i64));
+            }
+            one(r)
+        }
         Some(CardBody::Rows(host_rows)) => section()
             .variant(SectionVariant::Plain)
             .rows(
@@ -573,28 +733,58 @@ fn body_view(body: Option<CardBody>, connection: &Connection, ctx: &Ctx) -> AnyE
                 (None, Some(why)) => r.subtitle(why),
                 (None, None) => r,
             };
+            let local_network = unreachable.as_ref().is_some_and(|u| u.local_network);
             let r = if full { r.wrap_subtitle() } else { r };
-            one(r
+            let reconnect = r
                 .on_press(ctx.asking(Intent::Connect(id)))
-                .test_id(&format!("card-dead-{name}")))
+                .test_id(&format!("card-dead-{name}"));
+            if local_network {
+                let open_settings = row(t!("Open Settings"))
+                    .leading(icon("gear").tone(Tone::Muted))
+                    .chevron()
+                    .on_press(ctx.asking(Intent::OpenIosSettings))
+                    .test_id(&format!("card-open-settings-{name}"));
+                section()
+                    .variant(SectionVariant::Plain)
+                    .rows([reconnect, open_settings])
+                    .into_element()
+            } else {
+                one(reconnect)
+            }
         }
-        Some(CardBody::EditConnection) => {
+        Some(CardBody::EditConnection { reason }) => {
+            let symbol = match reason {
+                FailureReason::Auth => "key",
+                _ => "exclamationmark.triangle",
+            };
             let mut r = row(t!("Edit Connection"))
                 .tone(RowTone::Primary)
-                .leading(icon("key").tone(Tone::Primary));
-            if let Some(why) = reason_words(FailureReason::Auth) {
-                r = r.subtitle(why);
+                .leading(icon(symbol).tone(Tone::Primary));
+            if let Some(why) = reason_words(reason) {
+                r = r.subtitle(why).wrap_subtitle();
             }
             one(r
                 .on_press(ctx.asking(Intent::Edit(id)))
                 .test_id(&format!("card-edit-{name}")))
         }
-        Some(CardBody::RetryAttach) => one(row(t!("Retry connecting tmux"))
-            .tone(RowTone::Primary)
-            .leading(icon("arrow.clockwise").tone(Tone::Primary))
-            .subtitle(t!("tmux isn't answering"))
-            .on_press(ctx.asking(Intent::RetryAttach(id)))
-            .test_id(&format!("card-attach-stalled-retry-{name}"))),
+        Some(CardBody::RetryAttach) => {
+            let retry = row(t!("Retry connecting tmux"))
+                .tone(RowTone::Primary)
+                .leading(icon("arrow.clockwise").tone(Tone::Primary))
+                .subtitle(t!("tmux isn't answering"))
+                .on_press(ctx.asking(Intent::RetryAttach(id.clone())))
+                .test_id(&format!("card-attach-stalled-retry-{name}"));
+            let plain = row(t!("Open a plain shell"))
+                .leading(icon("terminal").tone(Tone::Muted))
+                .subtitle(t!("Bypass tmux for this session"))
+                .chevron()
+                .on_press(ctx.asking(Intent::OpenPlainShell(id)))
+                .test_id(&format!("card-open-plain-shell-{name}"));
+            section()
+                .variant(SectionVariant::Plain)
+                .rows([retry, plain])
+                .into_element()
+        }
         Some(CardBody::Mismatch(mismatch)) => {
             let notice = mismatch.notice.clone();
             let mut b = banner(BannerTone::Warning, move || notice.clone().into())
@@ -611,4 +801,69 @@ fn body_view(body: Option<CardBody>, connection: &Connection, ctx: &Ctx) -> AnyE
             .on_press(ctx.asking(Intent::Enter(id)))
             .test_id(&format!("card-open-terminal-{name}"))),
     }
+}
+
+/// First-time agent notification consent surfaced inline on the host's Home
+/// card so connecting in-place never silently misses push/status setup.
+fn consent_strip(prompt: ConsentPrompt, name: &str, ctx: &Ctx) -> AnyElement {
+    let id = prompt.connection;
+    let message = if prompt.agents.is_empty() {
+        t!("Enable agent notifications on this host?")
+    } else {
+        t!(
+            "Enable agent notifications for %@?",
+            arg1 = prompt.agents.join(", ")
+        )
+    };
+    let actions = view()
+        .w_full()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(8.0))
+        .child(
+            button(t!("Enable"))
+                .variant(Variant::Primary)
+                .size(Size::Md)
+                .on_press(ctx.asking(Intent::ConsentGrant(id.clone())))
+                .test_id(&format!("card-consent-enable-{name}")),
+        )
+        .child(
+            button(t!("Not Now"))
+                .variant(Variant::Secondary)
+                .size(Size::Md)
+                .on_press(ctx.asking(Intent::ConsentDismiss(id.clone())))
+                .test_id(&format!("card-consent-later-{name}")),
+        )
+        .child(
+            button(t!("Don't Ask Again"))
+                .variant(Variant::Ghost)
+                .size(Size::Md)
+                .on_press(ctx.asking(Intent::ConsentDecline(id)))
+                .test_id(&format!("card-consent-decline-{name}")),
+        );
+    view()
+        .w_full()
+        .px(px(PADDING_X))
+        .py(px(12.0))
+        .gap(px(10.0))
+        .bg(move || token("info-soft"))
+        .test_id(&format!("card-consent-{name}"))
+        .child(
+            view()
+                .w_full()
+                .flex_row()
+                .items_start()
+                .gap(px(8.0))
+                .child(icon("bell.badge.fill").size(IconSize::Sm).tone(Tone::Info))
+                .child(
+                    TextToken::Subhead
+                        .apply(text(message))
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .text_color(move || token("foreground")),
+                ),
+        )
+        .child(actions)
+        .into_element()
 }

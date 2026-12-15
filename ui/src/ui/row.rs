@@ -117,6 +117,7 @@ pub struct Row {
     mono_value: bool,
     whole_value: bool,
     value_tone: Tone,
+    value_token: Option<&'static str>,
     leading: Option<AnyElement>,
     reserve_leading: bool,
     accessory: Accessory,
@@ -128,6 +129,7 @@ pub struct Row {
     disabled: Rc<dyn Fn() -> bool>,
     loading: Rc<dyn Fn() -> bool>,
     stacked: Rc<dyn Fn() -> bool>,
+    center_value: bool,
     below: Option<AnyElement>,
     /// A button just before the accessory, over a lane the row keeps for
     /// it ([`Row::side_action`]).
@@ -155,6 +157,7 @@ pub fn row(title: impl Into<SharedString>) -> Row {
         mono_value: false,
         whole_value: false,
         value_tone: Tone::Muted,
+        value_token: None,
         leading: None,
         reserve_leading: false,
         accessory: Accessory::None,
@@ -166,6 +169,7 @@ pub fn row(title: impl Into<SharedString>) -> Row {
         disabled: Rc::new(|| false),
         loading: Rc::new(|| false),
         stacked: Rc::new(|| false),
+        center_value: false,
         below: None,
         side: None,
         test_id: None,
@@ -262,6 +266,12 @@ impl Row {
     /// waiting").
     pub fn value_tone(mut self, tone: Tone) -> Self {
         self.value_tone = tone;
+        self
+    }
+
+    /// Explicit semantic color token for the value text (e.g. `"done-text"`).
+    pub fn value_token(mut self, color_token: &'static str) -> Self {
+        self.value_token = Some(color_token);
         self
     }
 
@@ -400,6 +410,13 @@ impl Row {
         self
     }
 
+    /// Keeps the value vertically centered alongside the trailing accessory even
+    /// when the row carries a multi-line subtitle (used by Appearance › Companion).
+    pub fn center_value(mut self) -> Self {
+        self.center_value = true;
+        self
+    }
+
     /// Something under the title (and the subtitle) in the content lane,
     /// hidden from screen readers (the row says its words): a terminal
     /// theme's eight colors. Its box is `{id}-below` of a row that has an
@@ -507,6 +524,7 @@ impl Row {
             mono_value,
             whole_value,
             value_tone,
+            value_token,
             leading,
             reserve_leading,
             accessory,
@@ -518,6 +536,7 @@ impl Row {
             disabled,
             loading,
             stacked,
+            center_value,
             below,
             side: side_action,
             test_id,
@@ -632,7 +651,7 @@ impl Row {
                     text(move || value()),
                     mono_value,
                 )
-                .text_color(move || token(value_tone.token()))
+                .text_color(move || token(value_token.unwrap_or_else(|| value_tone.token())))
                 .tabular_nums();
                 if under {
                     words = words.number_of_lines(lines_at_text_size).min_w(px(0.0));
@@ -654,9 +673,9 @@ impl Row {
 
         // A row with a subtitle and a value reads as Mail's do (B752): the
         // value on the title's line at its trailing end, the subtitle under
-        // them across the whole lane. At an accessibility text size (or
-        // stacked) the value goes under the title, which wraps.
-        let mail = has_subtitle && value_text.is_some();
+        // them across the whole lane (unless `center_value` aligns it vertically).
+        // At an accessibility text size (or stacked) the value goes under the title.
+        let mail = has_subtitle && value_text.is_some() && !center_value;
         let on_title_line = {
             let stacked = stacked.clone();
             move || !stacked() && !accessibility_size()
@@ -738,6 +757,7 @@ impl Row {
                         let (shown, words, mono) = (shown.clone(), words.clone(), mono.clone());
                         view()
                             .flex_row()
+                            .gap(px(4.0))
                             .min_w(px(0.0))
                             .child(when(
                                 move || !shown().is_empty(),
@@ -745,7 +765,7 @@ impl Row {
                                     let words = words.clone();
                                     line(
                                         TextToken::Subhead,
-                                        text(move || format!("{} · ", words())),
+                                        text(move || format!("{} ·", words())),
                                         false,
                                     )
                                     .flex_shrink(1.0)
@@ -874,7 +894,7 @@ impl Row {
                 view()
                     .opacity(move || if checked() { 1.0_f32 } else { 0.0 })
                     .transition_opacity()
-                    .duration(Duration::Base.ms())
+                    .duration(move || Duration::Base.ms())
                     .ease_in_out()
                     .child(icon("checkmark").size(IconSize::Sm).tone(Tone::Primary))
                     .into_element(),
@@ -889,7 +909,7 @@ impl Row {
                         })
                     })
                     .transition_transform()
-                    .duration(Duration::Base.ms())
+                    .duration(move || Duration::Base.ms())
                     .ease_in_out()
                     .child(icon("chevron.down").size(IconSize::Sm).tone(Tone::Subtle))
                     .into_element(),
@@ -1012,7 +1032,7 @@ impl Row {
                     .opacity(dim)
                     .bg(fill)
                     .transition_colors()
-                    .duration(Duration::Instant.ms())
+                    .duration(move || Duration::Instant.ms())
                     .active(|s| s.bg(move || token("accent")))
                     .focus_visible(|s| s.bg(move || token("accent")));
                 if let Some(long) = on_long_press {
@@ -1043,7 +1063,7 @@ impl Row {
                     .opacity(dim)
                     .bg(fill)
                     .transition_colors()
-                    .duration(Duration::Instant.ms())
+                    .duration(move || Duration::Instant.ms())
                     .active(|s| s.bg(move || token("accent")))
                     .focus_visible(|s| s.bg(move || token("accent")));
                 if let Some(id) = &test_id {

@@ -79,7 +79,21 @@ enum NSHHostComponents {
 /// `moshpit/symbol`.
 @MainActor
 private final class SymbolComponent: NSHComponent {
-    private let imageView = UIImageView()
+    private final class SymbolImageView: UIImageView {
+        var onNeedsRender: (() -> Void)?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil { onNeedsRender?() }
+        }
+
+        override func layoutSubviews() {
+            onNeedsRender?()
+            super.layoutSubviews()
+        }
+    }
+
+    private let imageView = SymbolImageView()
     private let context: NSHComponentContext
     var view: UIView { imageView }
 
@@ -90,48 +104,83 @@ private final class SymbolComponent: NSHComponent {
     private var palette: [UIColor] = []
     /// The size last reported to the screen.
     private var reported: CGSize?
+    /// Dirty flag coalescing multiple `setProp` calls in one mount/update pass
+    /// into a single `UIImage` build and `context.setSize`.
+    private var needsRender = false
+    private var renderScheduled = false
 
     init(context: NSHComponentContext) {
         self.context = context
         imageView.contentMode = .center
         imageView.isUserInteractionEnabled = false
         imageView.isAccessibilityElement = false
+        imageView.onNeedsRender = { [weak self] in self?.renderIfNeeded() }
     }
 
     func setProp(_ name: String, _ value: Any?) {
         switch name {
         case "name":
-            self.name = value as? String ?? ""
+            let next = value as? String ?? ""
+            guard next != self.name else { return }
+            self.name = next
         case "pointSize":
-            pointSize = CGFloat((value as? NSNumber)?.doubleValue ?? 17)
+            let next = CGFloat((value as? NSNumber)?.doubleValue ?? 17)
+            guard next != pointSize else { return }
+            pointSize = next
         case "weight":
-            weight = switch value as? String {
+            let next: UIImage.SymbolWeight = switch value as? String {
             case "light": .light
             case "medium": .medium
             case "semibold": .semibold
             case "bold": .bold
             default: .regular
             }
+            guard next != weight else { return }
+            weight = next
         case "scale":
-            scale = switch value as? String {
+            let next: UIImage.SymbolScale = switch value as? String {
             case "small": .small
             case "medium": .medium
             case "large": .large
             default: .default
             }
+            guard next != scale else { return }
+            scale = next
         case "color":
             imageView.tintColor = NSHHostComponents.color(value)
             return
         case "palette":
-            palette = (value as? [Any] ?? []).compactMap(NSHHostComponents.color)
+            let next = (value as? [Any] ?? []).compactMap(NSHHostComponents.color)
+            guard next != palette else { return }
+            palette = next
         default:
+            return
+        }
+        markNeedsRender()
+    }
+
+    private func markNeedsRender() {
+        needsRender = true
+        guard !renderScheduled else { return }
+        renderScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            self?.renderScheduled = false
+            self?.renderIfNeeded()
+        }
+    }
+
+    private func renderIfNeeded() {
+        guard needsRender else { return }
+        needsRender = false
+        guard !name.isEmpty else {
+            imageView.image = nil
             return
         }
         var configuration = UIImage.SymbolConfiguration(pointSize: pointSize, weight: weight, scale: scale)
         if !palette.isEmpty {
             configuration = configuration.applying(UIImage.SymbolConfiguration(paletteColors: palette))
         }
-        let image = UIImage(systemName: self.name, withConfiguration: configuration)
+        let image = UIImage(systemName: name, withConfiguration: configuration)
         imageView.image = palette.isEmpty ? image?.withRenderingMode(.alwaysTemplate) : image
         if let size = image?.size, size != reported {
             reported = size
@@ -235,6 +284,8 @@ private final class SegmentedComponent: NSHComponent {
 
     init(context: NSHComponentContext) {
         self.context = context
+        control.backgroundColor = InkUI.segTrack
+        control.selectedSegmentTintColor = InkUI.segActive
         control.addAction(UIAction { [weak control, context] _ in
             guard let control, control.selectedSegmentIndex != UISegmentedControl.noSegment else { return }
             context.emit("change", control.selectedSegmentIndex)
@@ -259,6 +310,8 @@ private final class SegmentedComponent: NSHComponent {
         // appearance the SwiftUI pages set).
         case "thumb":
             control.selectedSegmentTintColor = NSHHostComponents.color(value)
+        case "track":
+            control.backgroundColor = NSHHostComponents.color(value)
         case "text":
             if let color = NSHHostComponents.color(value) {
                 control.setTitleTextAttributes([.foregroundColor: color], for: .normal)

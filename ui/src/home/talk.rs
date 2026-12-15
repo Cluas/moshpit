@@ -386,6 +386,7 @@ mod tests {
                 state: Some(state.into()),
                 agent: Some("claude".into()),
                 since,
+                title: None,
             }],
             ..Control::default()
         };

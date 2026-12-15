@@ -21,7 +21,7 @@
 @10 settle
 . open %4
 . view %4 veil
-. view %4 extend 2.000
+. view %4 extend 5.500
 . view %4 release-hold
 . view %5 release-hold
 . view %5 veil

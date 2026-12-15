@@ -82,18 +82,24 @@ struct TerminalNSHPanel: Equatable {
     /// `{"op": "dictation", "panel": …}` of `controller`'s state (its level
     /// goes on its own: ``level(_:)``).
     @MainActor
-    static func dictation(_ controller: VoiceDictationController) -> TerminalNSHPanel {
+    static func dictation(
+        _ controller: VoiceDictationController,
+        engines: [[String: Any]] = []
+    ) -> TerminalNSHPanel {
         let phase: [String: Any]
+        var noModel = false
         switch controller.phase {
         case .idle, .starting: phase = ["phase": "starting"]
         case .downloadingModel(let progress): phase = ["phase": "downloading", "progress": progress]
         case .loadingModel: phase = ["phase": "loading"]
         case .listening: phase = ["phase": "listening"]
+        case .paused: phase = ["phase": "paused"]
         case .finishing: phase = ["phase": "finishing"]
         case .interrupted: phase = ["phase": "interrupted"]
         case .failed(let failure):
             // A permission was denied: Settings is where it is given back.
             let denied = failure == .microphoneDenied || failure == .speechRecognitionDenied
+            noModel = failure == .noWhisperModel
             phase = ["phase": "failed", "message": failure.message, "settings": denied]
         }
         // The engine's chip says nothing over a denied microphone.
@@ -106,6 +112,9 @@ struct TerminalNSHPanel: Equatable {
             "finalized": shown.finalized,
             "volatile": shown.volatile,
             "insertable": !controller.transcript.isEmpty || controller.phase == .listening,
+            "engines": engines,
+            "noModel": noModel,
+            "canFallbackApple": noModel,
         ])
     }
 

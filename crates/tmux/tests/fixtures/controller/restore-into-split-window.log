@@ -31,7 +31,7 @@
 . open %5
 . open %6
 . view %6 veil
-. view %6 extend 2.000
+. view %6 extend 5.500
 . pane %0 \x1b[0m\x1b[H\x1b[K\x1b[2;1H\x1b[J\x1b[3J\x1b[H0 0\x1b[0m\x1b[9999;1H\x0a
 . pane %0 \x1b[0m\x1b[H\x1b[K\x1b[2;1H\x1b[J\x1b[H0 0\x1b[0m
 . pane %0 \x1b[1;1H
@@ -96,6 +96,7 @@
 > display-message -p -t %6 '#{cursor_x} #{cursor_y} #{mouse_any_flag} #{alternate_on}'
 > list-clients -F '#{client_name}'
 > show-options -wqv -t @1 @moshpit_size_owner
+> refresh-client -f pause-after=2
 > set-option -s -a -F @moshpit_cc ' #{client_name}'
 > new-session -t '$0' -s '0~mp-iPhone-0-1hc' -P -F '#{session_id}'
 > set-option -t '=0~mp-iPhone-0-1hc:' @moshpit_group_of '$0'

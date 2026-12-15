@@ -141,7 +141,11 @@ struct HostKeyNSHPage: View {
                 .id(prompt.id)
                 .ignoresSafeArea(.all)
                 .background(Ink.pageBG)
-                .presentationDetents([.medium, .large])
+                .presentationDetents(
+                    prompt.previousFingerprint != nil || prompt.conflicting
+                        ? [.large]
+                        : [.medium, .large]
+                )
                 .presentationDragIndicator(.visible)
         }
     }

@@ -209,6 +209,12 @@ final class RustTmuxController: MultiplexerControlling {
         }
         publish(snapshot: snapshot, notice: model.notice ?? refusal, isRefreshing: model.refreshing,
                 sizeFollow: follow, agentHooks: hooks, agentHooksLoaded: model.agentHooksLoaded)
+        if model.altScreen || model.scrollsItself,
+           let paneId = inputPaneId,
+           let pane = panes[paneId],
+           pane.coordinator.surface?.isReadingScrollback == true {
+            pane.coordinator.releaseScrollHold()
+        }
     }
 
     /// What the chrome reads, set only where it changed (each set is a
@@ -649,9 +655,10 @@ final class RustTmuxController: MultiplexerControlling {
     ///   controller presses the arrow keys once tmux has said the mouse is
     ///   off (B500: less, man, git log), else nothing; a shell its history.
     private func scrollRoute(_ pane: PaneTerminal) -> ScrollRoute {
-        let wantsMouse = model?.wantsMouse ?? false
-        let alternate = model?.altScreen ?? false
-        if model?.scrollsItself == true { return .wheel }
+        let live = pane.terminal.modes
+        let wantsMouse = (model?.wantsMouse ?? false) || live.mouseReporting
+        let alternate = (model?.altScreen ?? false) || live.altScreen
+        if model?.scrollsItself == true || (wantsMouse && alternate) { return .wheel }
         if model?.holdsTicks == true { return .drop }
         if !alternate, pane.coordinator.surface?.isReadingScrollback == true { return .local }
         let streaming = CACurrentMediaTime() - (pane.feeder?.lastFedAt ?? 0) < 0.5
@@ -693,7 +700,7 @@ final class RustTmuxController: MultiplexerControlling {
         // An alternate-screen pane, or Claude drawing full-screen, has
         // nothing worth reading above its live screen: whatever left the
         // view up there, the drag's end puts it back.
-        if model?.altScreen == true || model?.scrollsItself == true || model?.holdsTicks == true {
+        if model?.altScreen == true || pane.terminal.modes.altScreen || model?.scrollsItself == true || model?.holdsTicks == true {
             pane.coordinator.releaseScrollHold()
         }
     }

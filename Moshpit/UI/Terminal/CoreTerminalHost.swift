@@ -263,15 +263,38 @@ enum CoreTerminalHost {
         /// its controller, and the pane's terminal with it.
         private(set) var surface: CoreTerminalView?
 
-        /// Output that arrived before the terminal attached (e.g. mosh's
-        /// first screen diffs land within ~50ms, before the stage hosts it).
-        /// Flushed in order once ``attach(_:)`` wires up the terminal.
-        private var pendingFeed: [Data] = []
+        private enum PendingItem {
+            case data(Data)
+            case moshFrame(MoshHostFrame)
+            case mark(TerminalMark)
+
+            var hasBytes: Bool {
+                switch self {
+                case .data(let data): return !data.isEmpty
+                case .moshFrame(let frame): return !frame.bytes.isEmpty
+                case .mark: return false
+                }
+            }
+        }
+
+        /// Output (and trailing marks) that arrived before the terminal attached
+        /// (e.g. mosh's first screen diffs land within ~50ms, before the stage
+        /// hosts it). Flushed in strict FIFO order once ``attach(_:)`` wires up
+        /// the terminal so a reveal mark never overtakes buffered replay bytes.
+        private var pendingFeed: [PendingItem] = []
 
         /// Everything fed so far while no terminal is attached, in order —
         /// what a terminal would be handed on attach. Unit tests run without
         /// a terminal and read its input here.
-        var unattachedFeed: [Data] { pendingFeed }
+        var unattachedFeed: [Data] {
+            pendingFeed.compactMap { item in
+                switch item {
+                case .data(let data): return data
+                case .moshFrame(let frame): return frame.bytes.isEmpty ? nil : frame.bytes
+                case .mark: return nil
+                }
+            }
+        }
 
         /// Called when the terminal wants to send bytes upstream (typed
         /// keystrokes, paste, control sequences). Hook this up to
@@ -439,7 +462,7 @@ enum CoreTerminalHost {
             noteFed(data)
             guard let surface else {
                 // Buffer until a terminal attaches so no early output is lost.
-                pendingFeed.append(data)
+                pendingFeed.append(.data(data))
                 return
             }
             MainActor.assumeIsolated { surface.feed(data) }
@@ -455,10 +478,19 @@ enum CoreTerminalHost {
 
         /// A mark after the bytes fed so far: ``onMark`` hears it once they
         /// are on screen (a view that parses as it is fed: at once; the
-        /// core's: with the frame that has them). Without a terminal yet, at
-        /// once.
+        /// core's: with the frame that has them). Without a terminal yet,
+        /// leading marks fire at once (so an opening switch veil mounts
+        /// immediately); marks queued behind buffered bytes stay behind those
+        /// bytes in FIFO order until ``attach(_:)``.
         func feed(mark: TerminalMark) {
-            guard let surface else { reached(mark); return }
+            guard let surface else {
+                if pendingFeed.contains(where: \.hasBytes) {
+                    pendingFeed.append(.mark(mark))
+                } else {
+                    reached(mark)
+                }
+                return
+            }
             MainActor.assumeIsolated { surface.feed(mark: mark) }
         }
 
@@ -517,7 +549,9 @@ enum CoreTerminalHost {
         func feed(moshFrame frame: MoshHostFrame) {
             if !frame.bytes.isEmpty { noteFed(frame.bytes) }
             guard let surface else {
-                if !frame.bytes.isEmpty { pendingFeed.append(frame.bytes) }
+                if !frame.bytes.isEmpty || pendingFeed.contains(where: \.hasBytes) {
+                    pendingFeed.append(.moshFrame(frame))
+                }
                 return
             }
             MainActor.assumeIsolated { surface.feed(moshFrame: frame) }
@@ -722,21 +756,28 @@ enum CoreTerminalHost {
         /// When the veil that is up went up (B386: a veil still up long
         /// after its safety cap is a stuck one).
         private var veiledAt: CFTimeInterval = 0
+        /// Queued switch veil requested before ``attach(_:)`` wired a surface.
+        private var pendingSwitchVeil = false
+        private var pendingCoverSeconds: TimeInterval?
+        /// Deadline pushed out by ``extendCoverTimeout(by:)`` so
+        /// ``liftStaleVeil(olderThan:now:)`` respects actively extended covers.
+        private var coverExtendedUntil: CFTimeInterval = 0
 
         /// How long the pane-switch veil has been up; nil when none is
         /// (B445: the terminal stage's check).
         func veilAge(now: CFTimeInterval = CACurrentMediaTime()) -> TimeInterval? {
-            transitionCover == nil ? nil : now - veiledAt
+            guard transitionCover != nil else { return nil }
+            return now > coverExtendedUntil ? now - veiledAt : 0
         }
 
         /// What a pane-switch veil is called in the view tree: a veil left
         /// in a terminal no coordinator lifts any more can still be found.
         static let veilIdentifier = "terminal-switch-veil"
 
-        /// Whether a pane-switch cover is currently up.
+        /// Whether a pane-switch cover is currently up (or queued for mount).
         /// Internal (not private) purely so `@testable import` can assert on
         /// the resize/resync reveal-timing contract without UIKit-snooping.
-        var isCoverPresented: Bool { transitionCover != nil }
+        var isCoverPresented: Bool { transitionCover != nil || pendingSwitchVeil }
 
         // MARK: Keyboard-transition frame lock
 
@@ -983,17 +1024,7 @@ enum CoreTerminalHost {
             }
         }
 
-        /// Cover the terminal with its background colour — used when switching
-        /// TO this pane, whose buffer may hold stale content until the resync
-        /// frame arrives. A deliberate clean veil reads as a transition; a beat
-        /// of garbled stale text reads as a bug.
-        func veilForSwitch() {
-            #if DEBUG
-            // The director's positive control: a switch with nothing covering
-            // it, so its repaint shows (`-MOSHPIT_DEBUG_NO_VEIL 1`).
-            if UserDefaults.standard.bool(forKey: "MOSHPIT_DEBUG_NO_VEIL") { return }
-            #endif
-            guard let tv = withSurface({ $0.view }) else { return }
+        private func mountTransitionCover(on tv: UIView) {
             if transitionCover == nil {
                 let veil = UIView()
                 veil.backgroundColor = tv.backgroundColor ?? .black
@@ -1005,7 +1036,40 @@ enum CoreTerminalHost {
                 transitionCover = veil
                 veiledAt = CACurrentMediaTime()
             }
-            scheduleCoverTimeout()
+        }
+
+        /// Cover the terminal with its background colour — used when switching
+        /// TO this pane, whose buffer may hold stale content until the resync
+        /// frame arrives. A deliberate clean veil reads as a transition; a beat
+        /// of garbled stale text reads as a bug.
+        func veilForSwitch() {
+            #if DEBUG
+            // The director's positive control: a switch with nothing covering
+            // it, so its repaint shows (`-MOSHPIT_DEBUG_NO_VEIL 1`).
+            if UserDefaults.standard.bool(forKey: "MOSHPIT_DEBUG_NO_VEIL") { return }
+            #endif
+            let now = CACurrentMediaTime()
+            let extendedRemaining = max(0, coverExtendedUntil - now)
+            guard let tv = withSurface({ $0.view }) else {
+                if !pendingSwitchVeil {
+                    pendingSwitchVeil = true
+                    veiledAt = now
+                    coverExtendedUntil = max(coverExtendedUntil, veiledAt)
+                    pendingCoverSeconds = max(0.8, extendedRemaining)
+                    scheduleCoverTimeout(after: pendingCoverSeconds ?? 0.8)
+                }
+                return
+            }
+            let wasFresh = transitionCover == nil && !pendingSwitchVeil
+            let base = pendingCoverSeconds ?? 0.8
+            let seconds = wasFresh ? base : max(base, extendedRemaining)
+            pendingSwitchVeil = false
+            pendingCoverSeconds = nil
+            mountTransitionCover(on: tv)
+            if wasFresh {
+                coverExtendedUntil = veiledAt
+            }
+            scheduleCoverTimeout(after: seconds)
         }
 
         /// The app came back (B386): a veil up longer than `age` is stuck
@@ -1016,7 +1080,7 @@ enum CoreTerminalHost {
         @discardableResult
         func liftStaleVeil(olderThan age: TimeInterval, now: CFTimeInterval = CACurrentMediaTime()) -> Bool {
             var lifted = false
-            if transitionCover != nil, now - veiledAt > age {
+            if transitionCover != nil, now - veiledAt > age, now > coverExtendedUntil {
                 NSHDiagnostics.error("terminal: a pane-switch veil was still up \(Int(now - veiledAt)) s after it went up; lifted")
                 reveal()
                 lifted = true
@@ -1032,8 +1096,9 @@ enum CoreTerminalHost {
         }
 
         /// Push the cover's auto-reveal deadline `seconds` further out, IF a
-        /// cover is currently up. No-op otherwise — this must never itself
-        /// start a veil that wasn't already requested by ``veilForSwitch()``.
+        /// cover is currently up (or queued for mount). No-op otherwise — this
+        /// must never itself start a veil that wasn't already requested by
+        /// ``veilForSwitch()``.
         ///
         /// The default 0.8s safety cap assumes a near-instant resync
         /// round-trip; the tmux resize/resync schedule (debounce + a settled
@@ -1044,7 +1109,9 @@ enum CoreTerminalHost {
         /// this as it schedules each resync pass so the cap tracks the
         /// ACTUAL schedule instead of a fixed guess.
         func extendCoverTimeout(by seconds: TimeInterval) {
-            guard transitionCover != nil else { return }
+            guard transitionCover != nil || pendingSwitchVeil else { return }
+            if pendingSwitchVeil { pendingCoverSeconds = seconds }
+            coverExtendedUntil = max(coverExtendedUntil, CACurrentMediaTime() + seconds)
             scheduleCoverTimeout(after: seconds)
         }
 
@@ -1062,6 +1129,9 @@ enum CoreTerminalHost {
         func reveal() {
             coverTimeout?.cancel()
             coverTimeout = nil
+            pendingSwitchVeil = false
+            pendingCoverSeconds = nil
+            coverExtendedUntil = 0
             // Told whether or not a cover was up: a reveal means "the frame
             // on this pane is the one to look at", and the tmux controller
             // reports the first of those per attach to the hub.
@@ -1089,14 +1159,41 @@ enum CoreTerminalHost {
                 surface.pathLinks = pathLinks
                 if isNew, prediction != nil { surface.attachPrediction(prediction) }
                 observeKeyboard(of: surface.view)
+                if pendingSwitchVeil {
+                    pendingSwitchVeil = false
+                    let remaining = max(0, coverExtendedUntil - CACurrentMediaTime())
+                    let seconds = max(pendingCoverSeconds ?? 0.8, remaining)
+                    pendingCoverSeconds = nil
+                    mountTransitionCover(on: surface.view)
+                    coverExtendedUntil = max(coverExtendedUntil, veiledAt)
+                    scheduleCoverTimeout(after: seconds)
+                }
                 if !pendingFeed.isEmpty {
-                    // One feed of everything, in order: the same bytes as
-                    // the chunks one by one, one pass of the fix-ups after.
-                    let held = pendingFeed.reduce(into: Data()) { $0.append($1) }
+                    let queued = pendingFeed
                     pendingFeed.removeAll()
-                    surface.feed(held)
+                    var chunk = Data()
+                    for item in queued {
+                        switch item {
+                        case .data(let data):
+                            chunk.append(data)
+                        case .moshFrame(let frame):
+                            Self.flushPendingChunk(&chunk, to: surface)
+                            surface.feed(moshFrame: frame)
+                        case .mark(let mark):
+                            Self.flushPendingChunk(&chunk, to: surface)
+                            surface.feed(mark: mark)
+                        }
+                    }
+                    Self.flushPendingChunk(&chunk, to: surface)
                 }
             }
+        }
+
+        @MainActor
+        private static func flushPendingChunk(_ chunk: inout Data, to surface: CoreTerminalView) {
+            guard !chunk.isEmpty else { return }
+            surface.feed(chunk)
+            chunk.removeAll(keepingCapacity: true)
         }
 
         /// The input-method switch and the keyboard's moves, for whichever

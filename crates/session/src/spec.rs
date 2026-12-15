@@ -146,6 +146,10 @@ pub struct ConnectionSpec {
     /// `lastConnectedAt`, B783): a new host's card says so instead of
     /// "First connection" — its trusted key gone with a restore.
     pub connected_before: bool,
+    /// Background / non-interactive dial (warm working-set auto-connect):
+    /// unknown/changed host keys and interactive sign-in questions are
+    /// denied silently rather than prompting the user.
+    pub non_interactive: bool,
 }
 
 impl ConnectionSpec {
@@ -167,6 +171,7 @@ impl ConnectionSpec {
             initial_grid: (80, 24),
             pty_command: None,
             connected_before: false,
+            non_interactive: false,
         }
     }
 
@@ -221,6 +226,11 @@ pub struct Timing {
     /// Bytes this recent are proof of life: no probe (11 s, just under the
     /// tick, so a connection that goes quiet is probed on the next one).
     pub inbound_proof: Duration,
+    /// Keepalive tick while the app is foregrounded on another screen or host
+    /// (`visible == false`, 36 s): relaxes radio wakeups for backgrounded control planes.
+    pub background_keepalive_interval: Duration,
+    /// Recent-bytes proof-of-life threshold matching [`Self::background_keepalive_interval`].
+    pub background_inbound_proof: Duration,
     /// A keepalive probe's deadline (8 s: three round trips of a 700 ms path
     /// plus a retransmit).
     pub probe_timeout: Duration,
@@ -279,6 +289,8 @@ impl Default for Timing {
             bootstrap_timeout: Duration::from_secs(15),
             keepalive_interval: Duration::from_secs(12),
             inbound_proof: Duration::from_secs(11),
+            background_keepalive_interval: Duration::from_secs(36),
+            background_inbound_proof: Duration::from_secs(35),
             probe_timeout: Duration::from_secs(8),
             foreground_probe_timeout: Duration::from_secs(4),
             probe_timeouts_to_drop: 2,
@@ -299,8 +311,8 @@ impl Default for Timing {
 
 impl Timing {
     /// How the SSH leg of an attempt is dialled: the dial timeout on the
-    /// TCP leg, no SSH-level keepalives (the session probes with exec
-    /// channels, as the app always has).
+    /// TCP leg, no SSH-level keepalives (the session probes with global
+    /// requests).
     pub fn connect_options(&self, proxy: Option<Socks5Proxy>) -> ConnectOptions {
         ConnectOptions {
             connect_timeout: self.dial_timeout,
@@ -335,7 +347,11 @@ mod tests {
                 proxy: None,
             }))
         };
-        let routes = [JumpMoshRoute::Ssh, JumpMoshRoute::Direct, JumpMoshRoute::ViaJump];
+        let routes = [
+            JumpMoshRoute::Ssh,
+            JumpMoshRoute::Direct,
+            JumpMoshRoute::ViaJump,
+        ];
         for protocol in [Protocol::Ssh, Protocol::Mosh] {
             for route in routes {
                 let mut spec = ConnectionSpec::ssh("c", target.clone());
@@ -345,10 +361,22 @@ mod tests {
                 assert_eq!(spec.dialled_protocol(protocol), protocol, "{route:?}");
                 // Through a jump host: mosh only when asked for and a route says where.
                 spec.hop = via();
-                let want = if route == JumpMoshRoute::Ssh { Protocol::Ssh } else { protocol };
-                assert_eq!(spec.dialled_protocol(protocol), want, "{protocol:?} {route:?}");
+                let want = if route == JumpMoshRoute::Ssh {
+                    Protocol::Ssh
+                } else {
+                    protocol
+                };
+                assert_eq!(
+                    spec.dialled_protocol(protocol),
+                    want,
+                    "{protocol:?} {route:?}"
+                );
                 // A hop that can't serve never dials mosh.
-                for broken in [HopBroken::Deleted, HopBroken::Chained, HopBroken::Unresolved] {
+                for broken in [
+                    HopBroken::Deleted,
+                    HopBroken::Chained,
+                    HopBroken::Unresolved,
+                ] {
                     spec.hop = Hop::Broken(broken);
                     assert_eq!(spec.dialled_protocol(protocol), Protocol::Ssh);
                 }
@@ -358,7 +386,11 @@ mod tests {
 
     #[test]
     fn a_route_reads_back_from_its_spelling_and_unknown_is_ssh() {
-        for route in [JumpMoshRoute::Ssh, JumpMoshRoute::Direct, JumpMoshRoute::ViaJump] {
+        for route in [
+            JumpMoshRoute::Ssh,
+            JumpMoshRoute::Direct,
+            JumpMoshRoute::ViaJump,
+        ] {
             assert_eq!(JumpMoshRoute::from_raw(Some(route.raw_value())), route);
         }
         assert_eq!(JumpMoshRoute::from_raw(None), JumpMoshRoute::Ssh);

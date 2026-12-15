@@ -10,9 +10,14 @@
 //! - CONNECTIONS: a card per host with a session, in the order they were
 //!   saved. Its head (the host's mark, name, transport, `user@host · 3h`,
 //!   a "1 waiting" badge, ⋯) over what it has: its agents by state, the
-//!   idle ones folded into one row, a few other panes, the way to all its
-//!   sessions; or one row saying it connects, is lost, failed, or stalled.
-//! - SAVED: one card, a row per host that is not connected.
+//!   idle ones folded into one row, or other panes when no agents run on
+//!   the host, plus the way to all its sessions (with multiple live hosts,
+//!   cards without active agents fold to `home-card-expand-<connection>`);
+//!   or one row saying it connects, is lost, failed, or stalled.
+//! - SAVED: one card, a row per host that is not connected. When a quiet
+//!   auto-connect fails and retires to SAVED, `quietFailure` adds a compact
+//!   inline subtitle reason (and `home-saved-edit-<connection>` for address/port
+//!   or credential issues).
 //!
 //! No version line, no tagline, no grid on a Home with hosts; the empty
 //! Home keeps the grid and the app's mark (§10, decision 1).
@@ -43,6 +48,16 @@ pub mod words;
 
 use std::{collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum RadarFilter {
+    #[default]
+    Off,
+    Active,
+    Working,
+    Done,
+    Idle,
+}
+
 use nsh_core::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -57,13 +72,14 @@ use crate::{
         empty::empty,
         motion,
         notice::{BannerTone, banner},
-        section::section,
+        section::{SectionVariant, section},
         status::{Badge, BadgeVariant, Status, badge, share_breath, status_dot},
         tokens::{number, token},
         typography::{TextToken, eyebrow},
     },
 };
 pub use model::HomeState;
+use model::{AgentCounts, AgentState, GlobalAgentRow};
 
 /// A message from the host.
 #[derive(Debug, Clone, PartialEq)]
@@ -85,6 +101,20 @@ pub enum Message {
     /// `{"op": "held", "shares": […]}`: the shares the host held back
     /// (B622), oldest first.
     Held(Vec<model::HeldShare>),
+    /// `{"op": "consent", "consent": …}`: first-time agent notification
+    /// consent prompt surfaced inline on the matching host card.
+    Consent(Option<ConsentPrompt>),
+}
+
+/// First-time agent notification consent for one connected host, shown inline
+/// on its Home card so users who connect in-place on Home never miss it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConsentPrompt {
+    pub connection: String,
+    pub label: String,
+    #[serde(default)]
+    pub agents: Vec<String>,
 }
 
 /// What the page says of one host's lists: its idle group open or not;
@@ -121,6 +151,12 @@ struct HeldFields {
     shares: Vec<model::HeldShare>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConsentFields {
+    consent: Option<ConsentPrompt>,
+}
+
 impl Message {
     /// The message of `json`, or why it is not one.
     pub fn parse(json: &str) -> Result<Message, String> {
@@ -141,6 +177,9 @@ impl Message {
             "held" => serde_json::from_value::<HeldFields>(fields)
                 .map(|f| Message::Held(f.shares))
                 .map_err(|e| format!("home: held: {e}")),
+            "consent" => serde_json::from_value::<ConsentFields>(fields)
+                .map(|f| Message::Consent(f.consent))
+                .map_err(|e| format!("home: consent: {e}")),
             other => Err(format!("home: no op {other:?}")),
         }
     }
@@ -167,6 +206,7 @@ impl Message {
             }
             Message::Top => json!({"op": "top"}).to_string(),
             Message::Held(shares) => json!({"op": "held", "shares": shares}).to_string(),
+            Message::Consent(consent) => json!({"op": "consent", "consent": consent}).to_string(),
         }
     }
 }
@@ -261,6 +301,21 @@ pub enum Intent {
         connection: String,
         share: String,
     },
+    /// Open Host Setup for a live host straight from Home.
+    HostSetup(String),
+    /// Escape hatch for a stalled tmux attach: open a plain shell without
+    /// changing the connection's saved multiplexer.
+    OpenPlainShell(String),
+    /// Clear a failed/dead card back to SAVED on explicit user request.
+    DismissDead(String),
+    /// Open iOS Settings (e.g. for Local Network permission on a LAN failure).
+    OpenIosSettings,
+    /// Pull-to-refresh on Home: refresh all live connections' trees.
+    RefreshAll,
+    /// Inline HostCare consent on a Home card: enable, defer, or decline.
+    ConsentGrant(String),
+    ConsentDismiss(String),
+    ConsentDecline(String),
 }
 
 impl Intent {
@@ -314,6 +369,14 @@ impl Intent {
             Intent::DiscardShare { connection, share } => {
                 at("share-discard", connection, "share", share)
             }
+            Intent::HostSetup(c) => on("host-setup", c),
+            Intent::OpenPlainShell(c) => on("open-plain-shell", c),
+            Intent::DismissDead(c) => on("dismiss-dead", c),
+            Intent::OpenIosSettings => json!({"ev": "open-ios-settings"}),
+            Intent::RefreshAll => json!({"ev": "refresh-all"}),
+            Intent::ConsentGrant(c) => on("consent-grant", c),
+            Intent::ConsentDismiss(c) => on("consent-dismiss", c),
+            Intent::ConsentDecline(c) => on("consent-decline", c),
         }
     }
 }
@@ -335,6 +398,10 @@ pub(crate) struct Ctx {
     tell: Tell,
     /// By connection: what the page last said of its lists.
     trees: Signal<HashMap<String, TreeState>>,
+    /// Per-session manual expand/collapse overrides for host cards.
+    cards: Signal<HashMap<String, bool>>,
+    /// Number of currently connected hosts carrying a multiplexer.
+    live_count: Memo<usize>,
     /// Unix seconds, ticking every half minute.
     pub(crate) now: Signal<f64>,
     /// The row whose swipe tray is open (one at a time on the page).
@@ -347,6 +414,8 @@ pub(crate) struct Ctx {
     pub(crate) creatures: Memo<bool>,
     /// Counts the host's `{"op": "top"}`: the list scrolls to its top.
     pub(crate) to_top: Signal<u64>,
+    /// First-time HostCare agent notification consent waiting for a host.
+    pub(crate) consent: Signal<Option<ConsentPrompt>>,
 }
 
 impl Ctx {
@@ -396,6 +465,24 @@ impl Ctx {
         let id = id.to_owned();
         self.trees.update(move |trees| {
             trees.insert(id, next);
+        });
+    }
+
+    /// Whether host card `connection` should show its full body vs a compact single-row summary.
+    pub(crate) fn card_expanded(&self, connection: &model::Connection, fallback: &str) -> bool {
+        let live_hosts = self.live_count.get();
+        if let Some(open) = self.cards.with(|cards| cards.get(&connection.id).copied()) {
+            return open;
+        }
+        model::has_active_agents(connection, fallback) || live_hosts <= 1
+    }
+
+    /// Toggles a host card's in-session manual expansion state with layout animation.
+    pub(crate) fn toggle_card(&self, id: &str, currently_open: bool) {
+        animate_rows();
+        let id = id.to_owned();
+        self.cards.update(move |cards| {
+            cards.insert(id, !currently_open);
         });
     }
 }
@@ -480,10 +567,12 @@ pub fn HomeScreen(props: ScreenProps) -> impl IntoElement {
     let bar = BarMetrics::standard(idiom());
     let state = signal(None::<HomeState>);
     let held = signal(Vec::<model::HeldShare>::new());
+    let consent = signal(None::<ConsentPrompt>);
     let trees = signal(HashMap::<String, TreeState>::new());
     let pet_ctx = pet::PetCtx::new();
     let (pet_view, pet_seq, pet_visible) = (pet_ctx.view, pet_ctx.seq, pet_ctx.visible);
     let to_top = signal(0u64);
+    let filter = signal(RadarFilter::Off);
     channel::hear(
         channel.as_ref(),
         Screen::Home,
@@ -502,6 +591,7 @@ pub fn HomeScreen(props: ScreenProps) -> impl IntoElement {
             Message::Visible(visible) => pet_visible.set(visible),
             Message::Top => to_top.update(|n| *n += 1),
             Message::Held(shares) => held.set(shares),
+            Message::Consent(next) => consent.set(next),
         },
     );
     talk_on(state, &pet_ctx);
@@ -520,15 +610,28 @@ pub fn HomeScreen(props: ScreenProps) -> impl IntoElement {
         })
     };
     let creatures = computed(move || pet_view.with(|v| pet::creatures(v.as_ref())));
+    let live_count = computed(move || {
+        state.with(|s| {
+            s.as_ref().map_or(0, |s| {
+                s.connections
+                    .iter()
+                    .filter(|c| c.link == model::Link::Live && c.control.is_some())
+                    .count()
+            })
+        })
+    });
     let ctx = Ctx {
         tell: tell_host(channel),
         trees,
+        cards: signal(HashMap::new()),
+        live_count,
         now,
         open: signal(None),
         pet: pet_ctx,
         perch,
         creatures,
         to_top,
+        consent,
     };
     let _seen = pet::seen(ctx.tell.clone());
     let offset = animated_value(0.0);
@@ -542,7 +645,7 @@ pub fn HomeScreen(props: ScreenProps) -> impl IntoElement {
     });
     let list = {
         let ctx = ctx.clone();
-        move || list(state, held, bar, ctx.clone(), offset, pull)
+        move || list(state, held, bar, ctx.clone(), filter, offset, pull)
     };
     let trailing = vec![
         bar::BarButton {
@@ -626,6 +729,7 @@ fn list(
     held: Signal<Vec<model::HeldShare>>,
     bar: BarMetrics,
     ctx: Ctx,
+    filter: Signal<RadarFilter>,
     offset: AnimatedValue,
     pull: AnimatedValue,
 ) -> AnyElement {
@@ -637,6 +741,8 @@ fn list(
         })
     });
     let summary = computed(move || connections.with(|c| model::summary(c, &agent_word())));
+    let counts = computed(move || connections.with(|c| model::agent_counts(c, &agent_word())));
+    let global_agents = computed(move || connections.with(|c| model::all_agents(c, &agent_word())));
     let waiting = computed(move || {
         connections.with(|c| {
             model::needs_you(c, &agent_word())
@@ -679,11 +785,20 @@ fn list(
     let gap = |above: bool| px(if above { GROUP_GAP } else { FIRST_GAP });
 
     let scroller = element_ref();
-    // The pet asks about the app icon (B668), once its hatch has played.
+    // The pet asks about the app icon (B668), once its hatch has played,
+    // strictly below NEEDS YOU and only while nothing urgent needs attention.
     let offers_icon = {
         let pet = ctx.pet.clone();
-        computed(move || pet::offers_icon(&pet))
+        computed(move || {
+            pet::offers_icon(&pet) && !matches!(summary.get(), model::Summary::NeedsYou { .. })
+        })
     };
+    let refreshing = computed(move || {
+        connections.with(|c| {
+            c.iter()
+                .any(|c| c.control.as_ref().is_some_and(|ctrl| ctrl.refreshing))
+        })
+    });
     let content = view()
         .w_full()
         .px(move || px(margin()))
@@ -697,15 +812,6 @@ fn list(
                     .child(held_group(held, ctx.clone()))
             }
         }))
-        .child(when(move || offers_icon.get(), {
-            let ctx = ctx.clone();
-            move || {
-                view()
-                    .w_full()
-                    .mt(px(FIRST_GAP))
-                    .child(pet::icon_offer(ctx.clone()))
-            }
-        }))
         .child(when(move || top.get(), {
             let ctx = ctx.clone();
             move || {
@@ -713,7 +819,24 @@ fn list(
                     .w_full()
                     .mt(move || gap(has_held.get()))
                     .z_index(pet::over(&ctx, |p| *p == pet::Perch::NeedsYou))
-                    .child(top_group(summary, waiting, ctx.clone()))
+                    .child(top_group(
+                        summary,
+                        waiting,
+                        counts,
+                        global_agents,
+                        connections,
+                        filter,
+                        ctx.clone(),
+                    ))
+            }
+        }))
+        .child(when(move || offers_icon.get(), {
+            let ctx = ctx.clone();
+            move || {
+                view()
+                    .w_full()
+                    .mt(move || gap(has_held.get() || top.get()))
+                    .child(pet::icon_offer(ctx.clone()))
             }
         }))
         .child(when(move || has_hosts.get(), {
@@ -721,7 +844,7 @@ fn list(
             move || {
                 view()
                     .w_full()
-                    .mt(move || gap(has_held.get() || top.get()))
+                    .mt(move || gap(has_held.get() || top.get() || offers_icon.get()))
                     .z_index(pet::over(&ctx, |p| matches!(p, pet::Perch::Host(_))))
                     .child(connections_group(hosts, ctx.clone()))
             }
@@ -731,7 +854,9 @@ fn list(
             move || {
                 view()
                     .w_full()
-                    .mt(move || gap(has_held.get() || top.get() || has_hosts.get()))
+                    .mt(move || {
+                        gap(has_held.get() || top.get() || offers_icon.get() || has_hosts.get())
+                    })
                     .z_index(pet::over(&ctx, |p| *p == pet::Perch::Saved))
                     .child(saved_group(saved, ctx.clone()))
             }
@@ -742,12 +867,20 @@ fn list(
                 view()
                     .w_full()
                     .mt(move || {
-                        gap(has_held.get() || top.get() || has_hosts.get() || has_saved.get())
+                        gap(has_held.get()
+                            || top.get()
+                            || offers_icon.get()
+                            || has_hosts.get()
+                            || has_saved.get())
                     })
                     .child(rows::jump_hosts_card(jump_count, &ctx))
             }
         }))
         .child(view().h(move || px(BOTTOM + safe_area().bottom.0)));
+    let on_refresh = {
+        let ctx = ctx.clone();
+        move |_: &()| ctx.ask(Intent::RefreshAll)
+    };
     let scroll = scroll()
         .w_full()
         .h_full()
@@ -755,6 +888,8 @@ fn list(
         .test_id("home-list")
         .scroll_value(&offset)
         .pull_value(&pull)
+        .refreshing(move || refreshing.get())
+        .on_refresh(on_refresh)
         .element_ref(&scroller)
         // UI-DESIGN §4.18 (c): let go part way through the large title's
         // collapse, the list settles at the nearer end; at once with
@@ -833,13 +968,19 @@ pub(crate) fn held_words(share: &model::HeldShare) -> String {
     .to_string()
 }
 
-/// The top group: NEEDS YOU while someone waits, else the line of facts.
+/// The top group: NEEDS YOU while someone waits, interactive Agent Radar +
+/// status filter pills whenever agents run, else the connection summary line.
 fn top_group(
     summary: Memo<model::Summary>,
     waiting: Memo<Vec<(model::WaitingRow, String, Vec<swipe::Action>)>>,
+    counts: Memo<AgentCounts>,
+    global_agents: Memo<Vec<GlobalAgentRow>>,
+    connections: Memo<Vec<model::Connection>>,
+    filter: Signal<RadarFilter>,
     ctx: Ctx,
 ) -> AnyElement {
     let needs = computed(move || matches!(summary.get(), model::Summary::NeedsYou { .. }));
+    let has_agents = computed(move || counts.get().total() > 0);
     // NEEDS YOU's first coming fades in with the layout (§6.1 motion).
     effect(move || {
         if needs.get() {
@@ -847,13 +988,220 @@ fn top_group(
         }
     });
     dynamic(move || {
-        if needs.get() {
-            let ctx = ctx.clone();
-            untracked(move || needs_you(waiting, ctx))
+        let ctx = ctx.clone();
+        if has_agents.get() {
+            let show_needs = needs.get();
+            untracked(move || {
+                let mut group = view().w_full().gap(px(14.0));
+                if show_needs {
+                    group = group.child(needs_you(waiting, ctx.clone()));
+                }
+                group
+                    .child(agent_filter_bar(counts, filter))
+                    .child(agent_radar(global_agents, connections, filter, ctx))
+                    .into_element()
+            })
         } else {
             untracked(move || summary_line(summary))
         }
     })
+}
+
+fn filter_pill(
+    label: String,
+    dot: Option<Status>,
+    active: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + 'static,
+    test_id: &str,
+) -> AnyElement {
+    let mut inner = view()
+        .min_h(px(30.0))
+        .py(px(5.0))
+        .px(px(12.0))
+        .rounded_full()
+        .border_curve(BorderCurve::Continuous)
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .bg(move || {
+            token(if active() {
+                "primary-soft"
+            } else {
+                "surface-recessed"
+            })
+        })
+        .border(px(0.5))
+        .border_color(move || token(if active() { "primary-border" } else { "border" }));
+    if let Some(status) = dot {
+        inner = inner.child(status_dot(status));
+    }
+    inner = inner.child(
+        TextToken::Footnote
+            .apply(text(label.clone()))
+            .number_of_lines(1u32)
+            .tabular_nums()
+            .text_color(move || {
+                token(if active() {
+                    "primary-text"
+                } else {
+                    "muted-foreground"
+                })
+            }),
+    );
+    view()
+        .min_h(px(30.0))
+        .min_w(px(44.0))
+        .hit_slop(EdgeInsets {
+            top: Points(7.0),
+            right: Points(2.0),
+            bottom: Points(7.0),
+            left: Points(2.0),
+        })
+        .role(AccessibilityRole::Button)
+        .label(label)
+        .accessibility_state(AccessibilityState {
+            selected: active(),
+            ..AccessibilityState::default()
+        })
+        .active(|s| s.opacity(0.65))
+        .on_press(on_press)
+        .test_id(test_id)
+        .child(inner)
+        .into_element()
+}
+
+/// Interactive cross-host state filter pills above the Global Agent Radar.
+fn agent_filter_bar(counts: Memo<AgentCounts>, filter: Signal<RadarFilter>) -> AnyElement {
+    dynamic(move || {
+        let c = counts.get();
+        let active_filter = filter.get();
+        untracked(move || {
+            let mut pills: Vec<AnyElement> = Vec::new();
+            let toggle = move |target: RadarFilter| {
+                animate_rows();
+                if filter.get_untracked() == target {
+                    filter.set(RadarFilter::Off);
+                } else {
+                    filter.set(target);
+                }
+            };
+            if c.working + c.done > 0 {
+                pills.push(filter_pill(
+                    format!("{} {}", t!("Active"), c.working + c.done),
+                    None,
+                    move || filter.get() == RadarFilter::Active,
+                    move || toggle(RadarFilter::Active),
+                    "home-filter-all",
+                ));
+            }
+            if c.working > 0 {
+                pills.push(filter_pill(
+                    t!("%lld working", arg1 = c.working),
+                    Some(Status::Working),
+                    move || filter.get() == RadarFilter::Working,
+                    move || toggle(RadarFilter::Working),
+                    "home-filter-working",
+                ));
+            }
+            if c.done > 0 {
+                pills.push(filter_pill(
+                    crate::plural!("%lld done", c.done as i64),
+                    Some(Status::Done),
+                    move || filter.get() == RadarFilter::Done,
+                    move || toggle(RadarFilter::Done),
+                    "home-filter-done",
+                ));
+            }
+            if c.idle > 0 {
+                pills.push(filter_pill(
+                    crate::plural!("%lld idle", c.idle as i64),
+                    Some(Status::Idle),
+                    move || filter.get() == RadarFilter::Idle,
+                    move || toggle(RadarFilter::Idle),
+                    "home-filter-idle",
+                ));
+            }
+            if pills.is_empty() || (c.needs_you > 0 && c.working + c.done + c.idle == 0) {
+                return view().into_element();
+            }
+            // Keep selected state referenced so reactive closures capture `filter`.
+            let _ = active_filter;
+            view()
+                .w_full()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.0))
+                .test_id("home-agent-filter")
+                .children(pills)
+                .into_element()
+        })
+    })
+    .into_element()
+}
+
+/// Cross-host Global Agent Radar card matching the current filter pill.
+fn agent_radar(
+    global_agents: Memo<Vec<GlobalAgentRow>>,
+    connections: Memo<Vec<model::Connection>>,
+    filter: Signal<RadarFilter>,
+    ctx: Ctx,
+) -> AnyElement {
+    dynamic(move || {
+        let selected = filter.get();
+        if selected == RadarFilter::Off {
+            return view().into_element();
+        }
+        let all = global_agents.get();
+        let conns = connections.get();
+        let ctx = ctx.clone();
+        untracked(move || {
+            let filter_state = |target: AgentState| -> Vec<GlobalAgentRow> {
+                all.iter()
+                    .filter(|item| item.row.state == target)
+                    .cloned()
+                    .collect()
+            };
+            let shown: Vec<GlobalAgentRow> = match selected {
+                RadarFilter::Off => Vec::new(),
+                RadarFilter::Working => filter_state(AgentState::Working),
+                RadarFilter::Done => filter_state(AgentState::Done),
+                RadarFilter::Idle => filter_state(AgentState::Idle),
+                RadarFilter::Active => {
+                    let mut active = filter_state(AgentState::Working);
+                    active.extend(filter_state(AgentState::Done).into_iter().take(5));
+                    active
+                }
+            };
+            if shown.is_empty() {
+                return view().into_element();
+            }
+            let n = shown.len();
+            let radar_rows = shown.into_iter().map(|item| {
+                let tray = conns
+                    .iter()
+                    .find(|c| c.id == item.row.connection)
+                    .map(|c| rows::pane_tray_of(c, &item.row.pane))
+                    .unwrap_or_default();
+                rows::radar_row(item, tray, &ctx)
+            });
+            view()
+                .w_full()
+                .gap(px(8.0))
+                .test_id("home-agent-radar")
+                .child(group_header(
+                    t!("Agents"),
+                    Some(
+                        badge(n.to_string())
+                            .variant(BadgeVariant::Neutral)
+                            .test_id("home-agent-radar-count"),
+                    ),
+                ))
+                .child(section().rows(radar_rows))
+                .into_element()
+        })
+    })
+    .into_element()
 }
 
 /// A group's title (an eyebrow: a heading to screen readers) with a badge
@@ -921,6 +1269,7 @@ fn needs_you(
             let ctx = ctx.clone();
             untracked(move || {
                 let card = section()
+                    .variant(SectionVariant::Attention)
                     .rows(
                         rows.into_iter()
                             .map(|(w, user, tray)| rows::waiting_row(w, user, tray, &ctx)),
@@ -944,8 +1293,8 @@ fn summary_line(summary: Memo<model::Summary>) -> AnyElement {
         .flex_row()
         .items_center()
         .gap(px(8.0))
-        .px(px(crate::ui::row::PADDING_X))
-        .min_h(px(20.0))
+        .px(px(2.0))
+        .min_h(px(28.0))
         .role(AccessibilityRole::Header)
         .label(move || words.get())
         .test_id("home-summary")
@@ -965,6 +1314,7 @@ fn summary_line(summary: Memo<model::Summary>) -> AnyElement {
                     .apply(text(words))
                     .number_of_lines(1u32)
                     .flex_shrink(1.0)
+                    .tabular_nums()
                     .text_color(move || token("muted-foreground"))
                     .accessibility_elements_hidden(true)
             })
@@ -1019,8 +1369,14 @@ fn animate_words() {
     });
 }
 
+/// Extra top clearance added to a non-first host card while the companion
+/// perches on it: `GROUP_GAP` (24 pt) + 20 pt = 44 pt, clearing the 39 pt
+/// perched figure so it never overlaps the previous card's bottom row.
+const PET_CLEARANCE_EXTRA: f32 = 20.0;
+
 /// CONNECTIONS: its title, then a card per host with a session, in the
-/// order they were saved, 24 pt apart.
+/// order they were saved, 24 pt apart (44 pt above a non-first card holding
+/// the perched companion).
 fn connections_group(hosts: Memo<Vec<model::Connection>>, ctx: Ctx) -> AnyElement {
     view()
         .w_full()
@@ -1030,13 +1386,49 @@ fn connections_group(hosts: Memo<Vec<model::Connection>>, ctx: Ctx) -> AnyElemen
         .child(view().w_full().gap(px(GROUP_GAP)).child(each(
             hosts,
             |c: &model::Connection| c.id.clone(),
-            move |connection, _| {
+            move |connection, index| {
                 let id = connection.with_untracked(|c| c.id.clone());
-                pet::on(
-                    ctx.clone(),
-                    pet::Perch::Host(id),
-                    card::card(connection, ctx.clone()),
-                )
+                let perched_here = {
+                    let id = id.clone();
+                    let perch = ctx.perch;
+                    let pet_view = ctx.pet.view;
+                    computed(move || {
+                        index.get() > 0
+                            && pet_view.with(|v| pet::visible(v.as_ref()))
+                            && perch
+                                .with(|p| matches!(p, Some((pet::Perch::Host(h), _)) if h == &id))
+                    })
+                };
+                let moving_here = {
+                    let id = id.clone();
+                    let perch = ctx.perch;
+                    let moving = ctx.pet.moving;
+                    move || {
+                        if moving.get()
+                            && perch
+                                .with(|p| matches!(p, Some((pet::Perch::Host(h), _)) if h == &id))
+                        {
+                            2
+                        } else {
+                            0
+                        }
+                    }
+                };
+                view()
+                    .w_full()
+                    .z_index(moving_here)
+                    .mt(move || {
+                        px(if perched_here.get() {
+                            PET_CLEARANCE_EXTRA
+                        } else {
+                            0.0
+                        })
+                    })
+                    .child(pet::on(
+                        ctx.clone(),
+                        pet::Perch::Host(id),
+                        card::card(connection, ctx.clone()),
+                    ))
             },
         )))
         .into_element()

@@ -193,6 +193,10 @@ pub struct SessionSpec {
     /// `viaJump`; the connection's `jumpMoshRoute`); none reads as `ssh`.
     #[uniffi(default = None)]
     pub jump_mosh_route: Option<String>,
+    /// Non-interactive background auto-connect: denies unknown/changed host keys
+    /// and interactive sign-in questions without prompting the user.
+    #[uniffi(default = false)]
+    pub non_interactive: bool,
 }
 
 /// How a session reaches its host when not straight there (F1).
@@ -310,6 +314,7 @@ impl SessionSpec {
         }
         spec.initial_grid = (self.cols.max(1), self.rows.max(1));
         spec.connected_before = self.connected_before;
+        spec.non_interactive = self.non_interactive;
         spec.hop = match &self.hop {
             // Fail closed (F1): a connection the store knows to go through
             // another, reaching here without its way (a caller that left it
@@ -445,6 +450,10 @@ pub enum SessionEventKind {
     MoshMetrics {
         srtt_ms: f64,
         roaming: bool,
+    },
+    /// Measured SSH protocol round-trip latency (ms) from a lightweight ping or probe.
+    SshRtt {
+        rtt_ms: f64,
     },
     /// mosh's protocol counters (the transport pill's long-press popover),
     /// at most twice a second while they move.
@@ -744,6 +753,8 @@ pub struct SessionReadModel {
     pub return_path_dead: bool,
     pub attach_stalled: bool,
     pub mosh_srtt_ms: Option<f64>,
+    #[uniffi(default = None)]
+    pub ssh_rtt_ms: Option<f64>,
     pub mosh_roaming: bool,
     pub mosh_server_pid: Option<i64>,
 }
@@ -1097,6 +1108,11 @@ impl CoreSessions {
         self.sessions.reconnect(session);
     }
 
+    /// Promotes a quiet background auto-connect session to interactive mode.
+    pub fn promote_interactive(&self, session: u64) {
+        self.sessions.promote_interactive(session);
+    }
+
     /// The session's connection was saved while it runs (B329): its next
     /// connect goes to `spec`'s address, user and proxy.
     pub fn respec(&self, session: u64, spec: SessionSpec) {
@@ -1125,6 +1141,11 @@ impl CoreSessions {
     /// (B338).
     pub fn repaint(&self, session: u64) {
         self.sessions.repaint(session);
+    }
+
+    /// Triggers a debounced lightweight SSH RTT probe if the session is live on SSH.
+    pub fn probe_rtt(&self, session: u64) {
+        self.sessions.probe_rtt(session);
     }
 
     pub fn answer_host_key(&self, session: u64, prompt: u64, trust: bool) {
@@ -1250,6 +1271,7 @@ impl CoreSessions {
             return_path_dead: view.return_path_dead,
             attach_stalled: view.attach_stalled,
             mosh_srtt_ms: view.mosh_srtt_ms,
+            ssh_rtt_ms: view.ssh_rtt_ms,
             mosh_roaming: view.mosh_roaming,
             mosh_server_pid: view.mosh_server_pid,
         })
@@ -1555,6 +1577,7 @@ fn event_value(event: core::Event) -> Option<SessionEvent> {
         EventKind::MoshMetrics { srtt_ms, roaming } => {
             SessionEventKind::MoshMetrics { srtt_ms, roaming }
         }
+        EventKind::SshRtt { rtt_ms } => SessionEventKind::SshRtt { rtt_ms },
         EventKind::MoshDiagnostics(d) => SessionEventKind::MoshDiagnostics {
             datagrams_received: d.datagrams_received,
             parse_failures: d.parse_failures,
@@ -1906,28 +1929,31 @@ mod tests {
                 proxy_port: None,
             })
         };
-        let spec = |route: Option<&str>| SessionSpec {
-            connection_id: "C0FFEE00-0000-4000-8000-000000000001".into(),
-            user: "me".into(),
-            host: "node01.example.com".into(),
-            port: 22,
-            proxy_host: None,
-            proxy_port: None,
-            mosh: true,
-            multiplexer: SessionMultiplexer::None,
-            tmux_path: None,
-            mosh_server_path: None,
-            mosh_port_low: None,
-            mosh_port_high: None,
-            herdr_path: None,
-            locale: String::new(),
-            cols: 80,
-            rows: 24,
-            connected_before: false,
-            hop: through(),
-            jump_mosh_route: route.map(str::to_owned),
-        }
-        .core();
+        let spec = |route: Option<&str>| {
+            SessionSpec {
+                connection_id: "C0FFEE00-0000-4000-8000-000000000001".into(),
+                user: "me".into(),
+                host: "node01.example.com".into(),
+                port: 22,
+                proxy_host: None,
+                proxy_port: None,
+                mosh: true,
+                multiplexer: SessionMultiplexer::None,
+                tmux_path: None,
+                mosh_server_path: None,
+                mosh_port_low: None,
+                mosh_port_high: None,
+                herdr_path: None,
+                locale: String::new(),
+                cols: 80,
+                rows: 24,
+                connected_before: false,
+                hop: through(),
+                jump_mosh_route: route.map(str::to_owned),
+                non_interactive: false,
+            }
+            .core()
+        };
         for (route, want) in [
             (None, Protocol::Ssh),
             (Some("ssh"), Protocol::Ssh),
@@ -1992,6 +2018,7 @@ mod tests {
             connected_before: false,
             hop: Some(hop),
             jump_mosh_route: None,
+            non_interactive: false,
         }
         .core();
         let Hop::Through(via) = &spec.hop else {
@@ -2121,6 +2148,7 @@ mod tests {
             connected_before: false,
             hop: None,
             jump_mosh_route: None,
+            non_interactive: false,
         };
         let core = spec.core();
         assert_eq!(core.connection_id, spec.connection_id);
@@ -2163,6 +2191,7 @@ mod tests {
             connected_before: false,
             hop: None,
             jump_mosh_route: None,
+            non_interactive: false,
         };
         let core = spec.core();
         assert_eq!(core.target, Target::new("me", "2001:db8::1", 22));

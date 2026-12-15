@@ -43,7 +43,7 @@ use crate::{
         icon::{IconSize, Tone, icon},
         motion::{Duration, ENTER, LEAVE, distance},
         status::{Status, status_dot},
-        tokens::{SHADOW_LG, number, token},
+        tokens::{apply_shadow_lg, number, token},
         typography::TextToken,
     },
 };
@@ -69,6 +69,9 @@ pub(crate) fn pane_area(ctx: Ctx, order: Memo<super::switcher::Order>) -> AnyEle
         computed(move || ctx.chrome.with(|c| c.content))
     };
     let veil = computed(move || cover.with(|c| c.kind == CoverKind::Veil));
+    let veil_interactive = computed(move || {
+        cover.with(|c| c.kind == CoverKind::Veil && (c.state == LinkState::Offline || c.ended))
+    });
     let follow = computed(move || cover.with(|c| c.kind == CoverKind::Follow));
     let pane_follow = computed(move || cover.with(|c| c.kind == CoverKind::PaneFollow));
     let still = {
@@ -98,7 +101,13 @@ pub(crate) fn pane_area(ctx: Ctx, order: Memo<super::switcher::Order>) -> AnyEle
         .child(fading(
             move || veil.get(),
             move || still.get(),
-            || PointerEvents::None,
+            move || {
+                if veil_interactive.get() {
+                    PointerEvents::BoxNone
+                } else {
+                    PointerEvents::None
+                }
+            },
             (Duration::Base, Duration::Base),
             {
                 let ctx = ctx.clone();
@@ -126,7 +135,9 @@ pub(crate) fn pane_area(ctx: Ctx, order: Memo<super::switcher::Order>) -> AnyEle
             },
         ))
         .child(super::switcher::hint(ctx.clone(), order))
-        .child(super::chrome::link_chip(ctx))
+        .child(super::chrome::link_chip(ctx.clone()))
+        .child(super::chrome::scrollback_pill(ctx.clone()))
+        .child(super::chrome::voice_notice(ctx))
         .into_element()
 }
 
@@ -163,7 +174,10 @@ fn slot(generation: u32) -> AnyElement {
     native("moshpit/terminal")
         .key(format!("terminal-{generation}"))
         .absolute()
-        .inset_0()
+        .top(px(8.0))
+        .left_0()
+        .right_0()
+        .bottom_0()
         .prop("generation", json!(generation))
         .into_element()
 }
@@ -359,13 +373,55 @@ fn veil_view(ctx: Ctx) -> AnyElement {
                 .values(MotionChannel::TranslateY, [-distance::SLIDE, 0.0]);
         capsule = capsule.bind_motion(&motion().entering(drop_in));
     }
+    let can_act = computed(move || {
+        let (state, ended) = said.get();
+        state == LinkState::Offline || ended
+    });
+    let can_switch_ssh = {
+        let ctx = ctx.clone();
+        computed(move || ctx.chrome.with(|c| c.mosh && !c.jump))
+    };
+    let actions = {
+        let ctx = ctx.clone();
+        when(
+            move || can_act.get(),
+            move || {
+                let mut row = view()
+                    .mt(px(12.0))
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .pointer_events(PointerEvents::Auto)
+                    .child(
+                        button(t!("Reconnect now"))
+                            .variant(Variant::Primary)
+                            .size(Size::Md)
+                            .icon("arrow.clockwise")
+                            .test_id("terminal-veil-reconnect")
+                            .on_press(ctx.asking(Intent::Reconnect)),
+                    );
+                if can_switch_ssh.get_untracked() {
+                    row = row.child(
+                        button(t!("Use SSH"))
+                            .variant(Variant::Secondary)
+                            .size(Size::Md)
+                            .test_id("terminal-veil-ssh")
+                            .on_press(ctx.asking(Intent::Transport)),
+                    );
+                }
+                row.into_element()
+            },
+        )
+    };
     view()
         .absolute()
         .inset_0()
         .items_center()
         .bg(veil_scrim)
+        .pointer_events(PointerEvents::BoxNone)
         .test_id("terminal-reconnect-veil")
         .child(capsule)
+        .child(actions)
         .into_element()
 }
 
@@ -400,54 +456,48 @@ fn pane_follow_view(ctx: Ctx) -> AnyElement {
         .bg(veil_scrim)
         .test_id("terminal-pane-follow")
         .child(
-            view()
-                .mt(px(VEIL_TOP))
-                .mx(px(number("space-page")))
-                .max_w(px(360.0))
-                .items_center()
-                .gap(px(12.0))
-                .p(px(16.0))
-                .rounded(px(number("radius-lg")))
-                .border_curve(BorderCurve::Continuous)
-                .bg(move || token("popover"))
-                .border(px(0.5))
-                .border_color(move || token("border-strong"))
-                .shadow([BoxShadow {
-                    offset_x: px(0.0),
-                    offset_y: px(SHADOW_LG.y),
-                    blur: px(SHADOW_LG.blur),
-                    spread: px(0.0),
-                    color: color(token("shadow-lg")).into(),
-                    inset: false,
-                }])
-                .test_id("terminal-pane-follow-card")
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(
-                            icon("rectangle.split.2x1")
-                                .size(IconSize::Md)
-                                .tone(Tone::Muted),
+            apply_shadow_lg(
+                view()
+                    .mt(px(VEIL_TOP))
+                    .mx(px(number("space-page")))
+                    .max_w(px(360.0))
+                    .items_center()
+                    .gap(px(12.0))
+                    .p(px(16.0))
+                    .rounded(px(number("radius-lg")))
+                    .border_curve(BorderCurve::Continuous)
+                    .bg(move || token("popover"))
+                    .border(px(0.5))
+                    .border_color(move || token("border-strong")),
+            )
+            .test_id("terminal-pane-follow-card")
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        icon("rectangle.split.2x1")
+                            .size(IconSize::Md)
+                            .tone(Tone::Muted),
+                    )
+                    .child(
+                        chrome_text(
+                            TextToken::Subhead,
+                            t!("Another device switched to a different pane."),
                         )
-                        .child(
-                            chrome_text(
-                                TextToken::Subhead,
-                                t!("Another device switched to a different pane."),
-                            )
-                            .flex_shrink(1.0)
-                            .text_color(move || token("popover-foreground")),
-                        ),
-                )
-                .child(
-                    // `Size::Md`: 44 pt high, the tap target's minimum.
-                    button(t!("Take it back"))
-                        .variant(Variant::Primary)
-                        .size(Size::Md)
-                        .on_press(take)
-                        .test_id("terminal-pane-follow-take"),
-                ),
+                        .flex_shrink(1.0)
+                        .text_color(move || token("popover-foreground")),
+                    ),
+            )
+            .child(
+                // `Size::Md`: 44 pt high, the tap target's minimum.
+                button(t!("Take it back"))
+                    .variant(Variant::Primary)
+                    .size(Size::Md)
+                    .on_press(take)
+                    .test_id("terminal-pane-follow-take"),
+            ),
         )
         .into_element()
 }
@@ -470,46 +520,40 @@ fn follow_view(ctx: Ctx) -> AnyElement {
         .bg(veil_scrim)
         .test_id("terminal-size-follow")
         .child(
-            view()
-                .mt(px(VEIL_TOP))
-                .mx(px(number("space-page")))
-                .max_w(px(360.0))
-                .items_center()
-                .gap(px(12.0))
-                .p(px(16.0))
-                .rounded(px(number("radius-lg")))
-                .border_curve(BorderCurve::Continuous)
-                .bg(move || token("popover"))
-                .border(px(0.5))
-                .border_color(move || token("border-strong"))
-                .shadow([BoxShadow {
-                    offset_x: px(0.0),
-                    offset_y: px(SHADOW_LG.y),
-                    blur: px(SHADOW_LG.blur),
-                    spread: px(0.0),
-                    color: color(token("shadow-lg")).into(),
-                    inset: false,
-                }])
-                .test_id("terminal-size-follow-card")
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(icon(symbol).size(IconSize::Md).tone(Tone::Muted))
-                        .child(
-                            chrome_text(TextToken::Subhead, says)
-                                .flex_shrink(1.0)
-                                .text_color(move || token("popover-foreground")),
-                        ),
-                )
-                .child(
-                    button(take_label)
-                        .variant(Variant::Primary)
-                        .size(Size::Md)
-                        .on_press(take)
-                        .test_id("terminal-size-follow-take"),
-                ),
+            apply_shadow_lg(
+                view()
+                    .mt(px(VEIL_TOP))
+                    .mx(px(number("space-page")))
+                    .max_w(px(360.0))
+                    .items_center()
+                    .gap(px(12.0))
+                    .p(px(16.0))
+                    .rounded(px(number("radius-lg")))
+                    .border_curve(BorderCurve::Continuous)
+                    .bg(move || token("popover"))
+                    .border(px(0.5))
+                    .border_color(move || token("border-strong")),
+            )
+            .test_id("terminal-size-follow-card")
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(icon(symbol).size(IconSize::Md).tone(Tone::Muted))
+                    .child(
+                        chrome_text(TextToken::Subhead, says)
+                            .flex_shrink(1.0)
+                            .text_color(move || token("popover-foreground")),
+                    ),
+            )
+            .child(
+                button(take_label)
+                    .variant(Variant::Primary)
+                    .size(Size::Md)
+                    .on_press(take)
+                    .test_id("terminal-size-follow-take"),
+            ),
         )
         .into_element()
 }

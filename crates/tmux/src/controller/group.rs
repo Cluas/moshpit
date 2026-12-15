@@ -72,6 +72,8 @@ pub const CLIENTS_OPTION: &str = "@moshpit_cc";
 
 /// The first tmux whose grouped sessions can't crash the server (B812).
 pub const GROUPS_FROM: (u32, u32) = (3, 8);
+/// The first tmux supporting control-mode flow control (`pause-after`, `no-output`).
+pub const FLOW_CONTROL_FROM: (u32, u32) = (3, 2);
 
 /// `#{version}` as a (major, minor): `3.8`, `3.8a`, `next-3.9`; `None`
 /// for anything else (`master`, an empty reply).
@@ -89,6 +91,12 @@ pub fn tmux_version(raw: &str) -> Option<(u32, u32)> {
 /// reply, what doesn't parse — is unknown, and gets no group.
 pub fn groups_are_safe_on(raw: &str) -> bool {
     raw.trim() == "master" || tmux_version(raw).is_some_and(|version| version >= GROUPS_FROM)
+}
+
+/// Whether a server of this `#{version}` supports `refresh-client -f`
+/// control-mode flow control (`pause-after`, `no-output`).
+pub fn supports_flow_control(raw: &str) -> bool {
+    raw.trim() == "master" || tmux_version(raw).is_some_and(|version| version >= FLOW_CONTROL_FROM)
 }
 
 /// The read of the server's version (B812), answered `v=<#{version}>`.
@@ -515,6 +523,15 @@ impl Controller {
             );
         }
         self.group.supported = Some(safe);
+        let flow_control = supports_flow_control(&version);
+        self.flow_control_supported = flow_control;
+        if flow_control && self.config.renders_output {
+            self.send("refresh-client -f pause-after=2".to_owned());
+            if self.app_backgrounded && !self.no_output_active {
+                self.send("refresh-client -f no-output".to_owned());
+                self.no_output_active = true;
+            }
+        }
     }
 
     /// This client onto `session` itself, no group. Before the version is

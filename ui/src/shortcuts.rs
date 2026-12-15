@@ -43,7 +43,7 @@ use crate::{
     screen::Screen,
     ui::{
         alert::{alert_dialog, delete_title},
-        button::{IconButtonSize, icon_button},
+        button::{IconButtonSize, Size, Variant, button, icon_button},
         empty::{EmptyVariant, empty},
         feedback::{separator, touch_target},
         icon::{IconSize, Tone, icon},
@@ -607,10 +607,21 @@ fn custom_section(state: State, tell: Tell) -> AnyElement {
                     Inset::Lead,
                 )
             } else {
+                let add = {
+                    let tell = tell.clone();
+                    move || tell(json!({"ev": "add"}))
+                };
                 section.item(
                     empty(t!("No custom shortcuts yet"))
                         .variant(EmptyVariant::Inline)
                         .icon("keyboard")
+                        .action(
+                            button(t!("Add Shortcut"))
+                                .variant(Variant::Secondary)
+                                .size(Size::Sm)
+                                .on_press(add)
+                                .test_id("shortcuts-empty-add"),
+                        )
                         .test_id("shortcuts-no-custom")
                         .into_element(),
                     Inset::Content,

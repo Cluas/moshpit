@@ -38,6 +38,7 @@
 //! - [`gallery`]: every component, in every variant and state, on one
 //!   debug screen (`ui-gallery`).
 
+pub mod agent_glyph;
 pub mod alert;
 pub mod bubble;
 pub mod button;

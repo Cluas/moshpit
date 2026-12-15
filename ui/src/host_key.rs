@@ -39,10 +39,12 @@ use crate::{
     nav_bar::{self, BarMetrics},
     screen::Screen,
     ui::{
+        alert::alert_dialog,
         button::{Variant, button},
         icon::{IconSize, Tone, icon},
+        notice::{Toasts, toasts},
         page,
-        row::PADDING_X,
+        row::{PADDING_X, RowTone, row},
         section::{Inset, section},
         tokens::token,
         typography::TextToken,
@@ -86,14 +88,14 @@ impl HostKey {
         self.changed() || self.conflicting
     }
 
-    /// The command that prints the key's fingerprint on the server: the
-    /// RSA public key's for a key that came by `ssh-rsa`, the ed25519
-    /// one's otherwise. Two lines, as a shell takes them.
+    /// The command that prints the host key fingerprints on the server: the
+    /// RSA public key specifically for `ssh-rsa`, or every installed host
+    /// public key (Ed25519, ECDSA, RSA) otherwise so ECDSA servers match too.
     pub fn verify_command(&self) -> &'static str {
         if self.older_algorithm.is_some() {
             "ssh-keygen -lf \\\n  /etc/ssh/ssh_host_rsa_key.pub"
         } else {
-            "ssh-keygen -lf \\\n  /etc/ssh/ssh_host_ed25519_key.pub"
+            "for f in /etc/ssh/ssh_host_*_key.pub; do\n  ssh-keygen -lf \"$f\"\ndone"
         }
     }
 }
@@ -163,7 +165,7 @@ pub fn message(key: &HostKey) -> String {
         )
     } else if key.connected_before {
         t!(
-            "You've connected to this server before, but its key isn't saved on this iPhone. Compare the fingerprint with the server before trusting it."
+            "You've connected to this server before, but its key isn't saved on this device. Compare the fingerprint with the server before trusting it."
         )
     } else {
         t!(
@@ -208,6 +210,7 @@ pub fn HostKeyScreen(props: ScreenProps) -> impl IntoElement {
     );
     let scrolled = nav_bar::ScrollEdge::new();
     let tell = tell_host(channel);
+    let toasts = toasts();
     let ready = computed(move || state.with(Option::is_some));
     let body = {
         let tell = tell.clone();
@@ -220,7 +223,7 @@ pub fn HostKeyScreen(props: ScreenProps) -> impl IntoElement {
                 [dynamic(move || {
                     let key = state.get();
                     let tell = tell.clone();
-                    untracked(move || key.map(|key| content(&key, tell)))
+                    untracked(move || key.map(|key| content(&key, tell, toasts)))
                 })
                 .into_element()],
             )
@@ -243,6 +246,7 @@ pub fn HostKeyScreen(props: ScreenProps) -> impl IntoElement {
             let tell = tell.clone();
             untracked(move || sheet_bar(bar, scrolled, state, changed, tell))
         }))
+        .child(toasts.host().test_id("host-key-toast"))
 }
 
 /// The sheet's bar: its title, and the way out where every sheet has it
@@ -281,16 +285,19 @@ fn sheet_bar(
 
 /// The message, the fingerprints (and the command, the warning) and the
 /// commitment, 24 pt apart.
-fn content(key: &HostKey, tell: Tell) -> AnyElement {
+fn content(key: &HostKey, tell: Tell, toasts: Toasts) -> AnyElement {
     let mut column = view()
         .gap(px(page::BETWEEN))
         .child(intro(key))
-        .children(blocks(key));
+        .children(blocks(key, toasts));
     if let Some(older) = &key.older_algorithm
         && !key.changed()
     {
         column = column.child(older_line(older));
     }
+    let warns = key.warns();
+    let host = key.host.clone();
+    let port = key.port.to_string();
     let trust = if key.changed() {
         button(t!("Trust New Key")).variant(Variant::Destructive)
     } else if key.conflicting {
@@ -301,7 +308,31 @@ fn content(key: &HostKey, tell: Tell) -> AnyElement {
     column
         .child(
             trust
-                .on_press(move || tell(json!({"ev": "trust"})))
+                .on_press(move || {
+                    if !warns {
+                        tell(json!({"ev": "trust"}));
+                        return;
+                    }
+                    let answer = alert_dialog()
+                        .title(t!("Trust changed host key?"))
+                        .description(t!(
+                            "Only continue if you know %@:%@ was reinstalled or rekeyed. Otherwise your connection could be intercepted.",
+                            arg1 = host.clone(),
+                            arg2 = port.clone()
+                        ))
+                        .destructive("trust", t!("Trust New Key"))
+                        .cancel("cancel", t!("Cancel"))
+                        .show();
+                    let tell = tell.clone();
+                    drop(spawn(async move {
+                        if answer
+                            .await
+                            .is_ok_and(|r| r.action.as_deref() == Some("trust"))
+                        {
+                            tell(json!({"ev": "trust"}));
+                        }
+                    }));
+                })
                 .test_id("host-key-trust"),
         )
         .into_element()
@@ -339,7 +370,7 @@ fn intro(key: &HostKey) -> AnyElement {
 
 /// The two blocks: the fingerprint and the command for a new host, the
 /// stored and the offered fingerprints for a changed one.
-fn blocks(key: &HostKey) -> Vec<AnyElement> {
+fn blocks(key: &HostKey, toasts: Toasts) -> Vec<AnyElement> {
     if let Some(previous) = &key.previous {
         vec![
             block(t!("Stored"), previous.clone(), false, "host-key-stored"),
@@ -351,6 +382,7 @@ fn blocks(key: &HostKey) -> Vec<AnyElement> {
             ),
         ]
     } else {
+        let command = key.verify_command().to_owned();
         vec![
             block(
                 t!("SHA256 fingerprint"),
@@ -358,14 +390,39 @@ fn blocks(key: &HostKey) -> Vec<AnyElement> {
                 true,
                 "host-key-fingerprint",
             ),
-            block(
-                t!("Verify on server"),
-                key.verify_command().to_owned(),
-                false,
-                "host-key-verify",
-            ),
+            verify_block(command, toasts),
         ]
     }
+}
+
+/// The server verification command block with a one-tap Copy command row.
+fn verify_block(command: String, toasts: Toasts) -> AnyElement {
+    let copy_text = command.clone();
+    section()
+        .header(t!("Verify on server"))
+        .item(
+            view().px(px(PADDING_X)).py(px(12.0)).child(
+                TextToken::MonoFootnote
+                    .apply(text(command))
+                    .text_color(move || token("foreground"))
+                    .selectable(true)
+                    .w_full()
+                    .test_id("host-key-verify"),
+            ),
+            Inset::Content,
+        )
+        .row(
+            row(t!("Copy command"))
+                .leading_icon("doc.on.doc")
+                .tone(RowTone::Primary)
+                .on_press(move || {
+                    set_clipboard(copy_text.clone());
+                    haptic(Haptic::Selection);
+                    toasts.show(t!("Command copied"));
+                })
+                .test_id("host-key-copy-command"),
+        )
+        .into_element()
 }
 
 /// A labeled block of machine text: selectable, in mono, in the accent when
@@ -459,7 +516,7 @@ mod tests {
     fn the_command_reads_the_key_the_algorithm_brought() {
         assert_eq!(
             new_host().verify_command(),
-            "ssh-keygen -lf \\\n  /etc/ssh/ssh_host_ed25519_key.pub"
+            "for f in /etc/ssh/ssh_host_*_key.pub; do\n  ssh-keygen -lf \"$f\"\ndone"
         );
         let rsa = HostKey {
             older_algorithm: Some("ssh-rsa".into()),

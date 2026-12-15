@@ -310,9 +310,27 @@ final class SessionHub {
         /// concurrent keepalive / death callback doesn't fight it by reconnecting.
         @ObservationIgnored var isStopping = false
 
+        /// True while this session was started by background auto-connect without
+        /// user interaction (suppresses host-key / passphrase prompts and error cards).
+        @ObservationIgnored var quietAuto = false
+
+        /// Promotes a quiet background auto-connect session to full interactive mode
+        /// when the user opens its terminal.
+        func promoteToInteractive() {
+            quietAuto = false
+        }
+
+        var lastFailureRetryable: Bool { rust?.lastFailureRetryable ?? false }
+        var lastFailureBiometryCancelled: Bool { rust?.lastFailureBiometryCancelled ?? false }
+        var lastFailureClass: SessionFailureClass? { rust?.lastFailureClass }
+
         /// Called on the main actor with (srttMs, roaming) from the mosh
         /// transport so the hub can mirror it into `SessionMetrics`.
         @ObservationIgnored var metricsSink: ((Double, Bool) -> Void)?
+
+        /// Called on the main actor with measured SSH protocol RTT (ms) for
+        /// the terminal's transport popover without touching Mosh prediction state.
+        @ObservationIgnored var sshRttSink: ((Double) -> Void)?
 
         /// Called on the main actor with live protocol counters from the mosh
         /// transport, mirrored into `SessionMetrics.moshDiagnostics` for the
@@ -397,16 +415,36 @@ final class SessionHub {
 
         /// Rough on-screen grid for a font size, used to seed the terminal
         /// before the view lays out — so the first size handed to tmux / the
-        /// PTY is phone-sized, not 80×24. Portrait width drives columns (the
-        /// dimension that controls line wrapping); rows are approximate.
+        /// PTY matches the current window's orientation and width (including
+        /// landscape phones and iPad Split View), not 80×24 or a forced
+        /// portrait width.
         @MainActor
         static func estimateGrid(fontSize: Double) -> (cols: Int, rows: Int) {
-            let b = UIScreen.main.bounds.size
+            let b = activeWindowSize() ?? CGSize(width: 393, height: 852)
             let charW = max(fontSize * 0.6, 1)
             let charH = max(fontSize * 1.2, 1)
-            let cols = max(20, Int((min(b.width, b.height) - 8) / charW))
-            let rows = max(10, Int((max(b.width, b.height) * 0.6) / charH))
+            let cols = max(20, Int((b.width - 8) / charW))
+            let rows = max(10, Int((b.height * 0.6) / charH))
             return (cols, rows)
+        }
+
+        /// The size of the active foreground window, falling back to any
+        /// connected window scene before returning `nil`.
+        @MainActor
+        private static func activeWindowSize() -> CGSize? {
+            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            let preferred = scenes.first { $0.activationState == .foregroundActive }
+                ?? scenes.first { $0.activationState == .foregroundInactive }
+                ?? scenes.first
+            guard let scene = preferred else { return nil }
+            if let keyWindow = scene.windows.first(where: { $0.isKeyWindow && !$0.isHidden }) {
+                return keyWindow.bounds.size
+            }
+            if let visible = scene.windows.first(where: { !$0.isHidden }) {
+                return visible.bounds.size
+            }
+            let bounds = scene.coordinateSpace.bounds.size
+            return bounds.width > 0 && bounds.height > 0 ? bounds : nil
         }
 
         // MARK: herdr's banner (the Rust core's notice, worded)
@@ -549,7 +587,8 @@ final class SessionHub {
         ///   `isAutoReconnectInFlight`.
         func start(theme: TerminalTheme, fontSize: Double, fontName: String = "system",
                    cursorShape: CursorShape = .block, cursorColorId: String = "teal",
-                   cursorBlink: Bool = true, automatic: Bool = false) async {
+                   cursorBlink: Bool = true, automatic: Bool = false, quietAuto: Bool = false) async {
+            self.quietAuto = quietAuto
             if await startOnRustCore(theme: theme, fontSize: fontSize, fontName: fontName,
                                      cursorShape: cursorShape, cursorColorId: cursorColorId,
                                      cursorBlink: cursorBlink, automatic: automatic) { return }
@@ -618,6 +657,21 @@ final class SessionHub {
     private(set) var sessions: [UUID: ActiveSession] = [:]
 
     @ObservationIgnored private let metrics: SessionMetricsRegistry
+    /// Tracks specs already being replaced by `TerminalScreen` (e.g., transport switch
+    /// or jump-host route change) so `HomeView.onChange(of: store.connections)` skips
+    /// spawning a duplicate concurrent `hub.replace(...)`.
+    @ObservationIgnored private var selfManagedSpecFingerprints: [UUID: String] = [:]
+
+    func markSelfManagedSpecChange(for id: UUID, fingerprint: String) {
+        selfManagedSpecFingerprints[id] = fingerprint
+    }
+
+    func consumeSelfManagedSpecChange(for id: UUID, fingerprint: String) -> Bool {
+        guard selfManagedSpecFingerprints[id] == fingerprint else { return false }
+        selfManagedSpecFingerprints.removeValue(forKey: id)
+        return true
+    }
+
     /// Foreground per `setForeground`: no pane is on screen while false
     /// (``PaneOnScreen``, B438).
     @ObservationIgnored private(set) var isForeground = false
@@ -712,6 +766,14 @@ final class SessionHub {
             }
             self.metrics.metrics[id] = m
         }
+        active.sshRttSink = { [weak self] rttMs in
+            guard let self, rttMs.isFinite, rttMs >= 0 else { return }
+            var m = self.metrics.metrics[id] ?? SessionMetrics()
+            m.srttMs = rttMs
+            m.srttHistory.append(rttMs)
+            if m.srttHistory.count > 24 { m.srttHistory.removeFirst(m.srttHistory.count - 24) }
+            self.metrics.metrics[id] = m
+        }
         active.diagnosticsSink = { [weak self] diagnostics in
             guard let self else { return }
             var m = self.metrics.metrics[id] ?? SessionMetrics()
@@ -731,15 +793,19 @@ final class SessionHub {
     /// that is already past `.idle` is left untouched by ActiveSession.start).
     func start(_ active: ActiveSession, theme: TerminalTheme, fontSize: Double, fontName: String = "system",
                cursorShape: CursorShape = .block, cursorColorId: String = "teal",
-               cursorBlink: Bool = true) async {
+               cursorBlink: Bool = true, quietAuto: Bool = false) async {
         await active.start(theme: theme, fontSize: fontSize, fontName: fontName,
-                            cursorShape: cursorShape, cursorColorId: cursorColorId, cursorBlink: cursorBlink)
+                           cursorShape: cursorShape, cursorColorId: cursorColorId,
+                           cursorBlink: cursorBlink, quietAuto: quietAuto)
 
         var m = metrics.metrics[active.connection.id] ?? SessionMetrics()
         if case .connected = active.viewModel.status {
             m.state = .live
             m.connectedAt = Date()
-            signedIn(active.connection)
+            AutoConnectCoordinator.shared.recordSuccess(for: active.connection.id)
+            if !active.quietAuto {
+                signedIn(active.connection)
+            }
         } else {
             m.state = .offline
         }
@@ -772,6 +838,31 @@ final class SessionHub {
         return true
     }
 
+    /// Promotes any active or connecting session for `connectionId` to interactive mode.
+    func promoteToInteractive(_ connectionId: UUID) {
+        guard let active = sessions[connectionId] else { return }
+        let wasQuiet = active.quietAuto
+        active.promoteToInteractive()
+        active.rust?.promoteInteractive()
+        if wasQuiet, case .connected = active.viewModel.status {
+            signedIn(active.connection)
+        }
+    }
+
+    /// Removes a quiet auto-connect failure silently so Home stays clean until the
+    /// next network change, foreground return, or manual tap.
+    func retireQuietFailure(_ connectionId: UUID) async {
+        guard let active = sessions[connectionId],
+              active.quietAuto,
+              visibleSession !== active else { return }
+        switch active.viewModel.status {
+        case .failed, .disconnected, .ended:
+            await disconnect(connectionId)
+        default:
+            break
+        }
+    }
+
     func disconnect(_ connectionId: UUID) async {
         guard let active = sessions[connectionId] else { return }
         active.isStopping = true   // suppress keepalive/auto-reconnect during teardown
@@ -781,6 +872,8 @@ final class SessionHub {
         var m = metrics.metrics[connectionId] ?? SessionMetrics()
         m.state = .saved
         m.connectedAt = nil
+        m.srttMs = nil
+        m.srttHistory = []
         m.isRoaming = false
         metrics.metrics[connectionId] = m
     }
@@ -916,6 +1009,12 @@ extension SessionHub.ActiveSession {
     /// The mosh diagnostics' Repaint: mosh-server redraws the screen from
     /// blank (B338).
     func requestRepaint() {
+        coordinator.veilForSwitch()
         rust?.repaint()
+    }
+
+    /// Refreshes measured SSH protocol RTT when opening the transport popover.
+    func probeRtt() {
+        rust?.probeRtt()
     }
 }

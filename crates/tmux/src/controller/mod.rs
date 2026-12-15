@@ -36,6 +36,7 @@
 
 mod group;
 mod input;
+mod mode_watch;
 mod open_sequence;
 mod repair;
 mod sidecar;
@@ -57,7 +58,7 @@ use crate::model::{PaneInfo, Selection, SessionInfo, Snapshot, WindowInfo, id_cm
 
 pub use group::{
     GROUP_MARK, GROUP_OF_OPTION, GROUPS_FROM, VERSION_READ, groups_are_safe_on, is_group_name,
-    tmux_version,
+    supports_flow_control, tmux_version,
 };
 use group::{GroupState, PhoneGroup};
 pub use input::{InputFlags, PixelScroll, ScrollRoute, click_bytes, wheel_bytes, wheel_cell};
@@ -82,6 +83,9 @@ const LIST_WINDOWS: &str = "list-windows -a -F '#{session_id} #{window_id} #{win
 
 /// How many lines of history a pane's backfill replays (`backfillHistoryLines`).
 pub const BACKFILL_HISTORY_LINES: i64 = 400;
+
+/// Off-screen foreground interval before draining tmux `%pause` panes so agent state keeps updating.
+pub(crate) const PAUSED_DRAIN_MS: u64 = 5_000;
 
 /// The controller's knobs; [`Default`] gives the app's values. The timing
 /// ones are the Swift controller's injectable properties.
@@ -523,6 +527,11 @@ enum Reply {
         request: u64,
     },
     AgentHooks,
+    /// `refresh-client -A %pane:continue`, which tmux 3.6a answers with
+    /// `%continue %pane` inside its own reply block.
+    ContinuePane {
+        pane: String,
+    },
 }
 
 /// What follows a pane discovery's reply.
@@ -649,6 +658,9 @@ pub struct Controller {
 
     /// What tmux said about each pane's program (B363).
     pane_flags: BTreeMap<String, input::PaneFlags>,
+    /// Live DECSET/DECRST watcher per pane so alt-screen/mouse transitions
+    /// update `pane_flags` immediately from `%output` without extra tmux queries.
+    pane_mode_watchers: BTreeMap<String, mode_watch::PaneModeWatcher>,
     wheel_carry: input::RowCarry,
     /// The cell (0-based, the input pane's) the scroll under way is aimed
     /// at: where its drag began (B578).
@@ -675,6 +687,10 @@ pub struct Controller {
     size: size::SizeState,
     sidecar: sidecar::SidecarState,
     group: GroupState,
+    flow_control_supported: bool,
+    app_backgrounded: bool,
+    no_output_active: bool,
+    paused_panes: BTreeSet<String>,
 }
 
 impl Controller {
@@ -736,6 +752,7 @@ impl Controller {
             waiting_requests: BTreeSet::new(),
             refresh_holds: 0,
             pane_flags: BTreeMap::new(),
+            pane_mode_watchers: BTreeMap::new(),
             wheel_carry: input::RowCarry::default(),
             wheel_aim: None,
             pane_grids: BTreeMap::new(),
@@ -749,6 +766,10 @@ impl Controller {
             size: size::SizeState::default(),
             sidecar: sidecar::SidecarState::default(),
             group: GroupState::default(),
+            flow_control_supported: false,
+            app_backgrounded: false,
+            no_output_active: false,
+            paused_panes: BTreeSet::new(),
         }
     }
 
@@ -1010,7 +1031,40 @@ impl Controller {
             Action::Watchdog => self.watchdog_beat(),
             Action::PanePathTimeout(request) => self.pane_path_timed_out(request),
             Action::FlushTimeout(request) => self.flush_done(request),
+            Action::PausedDrain => self.drain_paused_panes(),
             Action::PasteSettled => self.paste_settled(),
+        }
+    }
+
+    fn drain_paused_panes(&mut self) {
+        if self.app_backgrounded
+            || !self.size.pins_released
+            || !self.snapshot.is_attached
+            || !self.config.renders_output
+            || self.paused_panes.is_empty()
+        {
+            return;
+        }
+        let paused: Vec<String> = self.paused_panes.iter().cloned().collect();
+        self.paused_panes.clear();
+        for pane in paused {
+            self.continue_pane(pane);
+        }
+    }
+
+    pub(super) fn continue_pane(&mut self, pane: String) {
+        self.send_command(
+            format!("refresh-client -A {pane}:continue"),
+            Reply::ContinuePane { pane },
+        );
+    }
+
+    fn pane_continued(&mut self, pane_id: &str) {
+        self.paused_panes.remove(pane_id);
+        // Only capture full pane content when visible; off-screen drain only
+        // resumes `%output` for `bell_detectors`.
+        if !self.size.pins_released || self.timers.is_armed(&Slot::ForegroundProbe) {
+            self.resync_pane(pane_id, true);
         }
     }
 
@@ -1081,7 +1135,12 @@ impl Controller {
         // The next connection makes a group of its own (this one tmux
         // destroys with the client).
         self.group = GroupState::default();
+        self.flow_control_supported = false;
+        self.no_output_active = false;
+        self.paused_panes.clear();
+        self.timers.cancel(&Slot::PausedDrain);
         self.backfills_in_flight.clear();
+        self.pane_mode_watchers.clear();
         self.forget_snapshots();
         self.deferred_resyncs.clear();
         let panes: Vec<String> = self.pane_resize_awaiting_capture.iter().cloned().collect();
@@ -1227,16 +1286,24 @@ impl Controller {
             }
             Event::Pause { pane_id } => {
                 if is_valid_id(&pane_id) {
-                    // `on/off/continue/pause` is the vocabulary: the `:+`
-                    // this once sent earned an %error and the pane stayed
-                    // paused for good.
-                    self.send(format!("refresh-client -A {pane_id}:continue"));
+                    if self.size.pins_released && !self.timers.is_armed(&Slot::ForegroundProbe) {
+                        // Background / non-visible pane flooding output: hold it paused
+                        // and drain periodically while foregrounded so agent status stays live.
+                        self.paused_panes.insert(pane_id);
+                        if !self.app_backgrounded && !self.timers.is_armed(&Slot::PausedDrain) {
+                            self.arm(Slot::PausedDrain, PAUSED_DRAIN_MS, Action::PausedDrain);
+                        }
+                    } else {
+                        // `on/off/continue/pause` is the vocabulary: the `:+`
+                        // this once sent earned an %error and the pane stayed
+                        // paused for good.
+                        self.continue_pane(pane_id);
+                    }
                 }
             }
             Event::Continue { pane_id } => {
                 if is_valid_id(&pane_id) {
-                    // tmux dropped this pane's output while it was paused.
-                    self.resync_pane(&pane_id, true);
+                    self.pane_continued(&pane_id);
                 }
             }
             Event::PaneModeChanged { pane_id } => {
@@ -1247,6 +1314,10 @@ impl Controller {
             Event::ClientDetached { payload } => self.client_detached(&payload),
             Event::Exit { reason } => {
                 self.snap().is_attached = false;
+                self.flow_control_supported = false;
+                self.no_output_active = false;
+                self.paused_panes.clear();
+                self.timers.cancel(&Slot::PausedDrain);
                 self.close_pending_commands();
                 self.notify(Notification::ControlExited { reason });
             }
@@ -1328,9 +1399,8 @@ impl Controller {
         };
         self.pop_counter = self.pop_counter.wrapping_add(1);
         if let Some(fence) = &entry.fence {
-            let is_fence = !response.is_error
-                && response.lines.len() == 1
-                && response.lines[0] == *fence;
+            let is_fence =
+                !response.is_error && response.lines.len() == 1 && response.lines[0] == *fence;
             if !is_fence {
                 if !entry.answered {
                     entry.answered = true;
@@ -1529,6 +1599,12 @@ impl Controller {
             Reply::PrefixKey { request } => self.prefix_key_answered(request, response),
             Reply::StaleCopyMode { pane } => self.stale_copy_mode_answered(&pane, response),
             Reply::PaneMode { pane } => self.pane_mode_answered(&pane, response),
+            Reply::ContinuePane { pane } => {
+                let marker = format!("%continue {pane}");
+                if !response.is_error && response.lines.iter().any(|l| l.trim() == marker) {
+                    self.pane_continued(&pane);
+                }
+            }
             Reply::PanePath { request } => self.pane_path_answered(request, response),
             Reply::Snapshot { pane, generation } => {
                 self.snapshot_answered(&pane, generation, response)
@@ -2159,12 +2235,21 @@ impl Controller {
         } else {
             on_screen
         };
+        let fresh_active = if fresh_attach {
+            self.snapshot.active_pane_id.clone()
+        } else {
+            None
+        };
+        if let Some(active) = fresh_active.as_deref() {
+            self.view(active, ViewAction::Veil);
+            // Match the 5 s BackfillTimeout (+ resync headroom) so a slow
+            // initial backfill never unveils mid-replay.
+            self.view(active, ViewAction::ExtendCover { seconds: 5.5 });
+        }
         for pane in &fill {
             self.backfill(pane);
         }
-        if fresh_attach && let Some(active) = self.snapshot.active_pane_id.clone() {
-            self.view(&active, ViewAction::Veil);
-            self.view(&active, ViewAction::ExtendCover { seconds: 2.0 });
+        if let Some(active) = fresh_active {
             // Unclaimed, `window-size latest` leaves the window at whatever
             // an attached desktop made it: claim it for our grid here.
             if !self.size.pins_released
@@ -2296,9 +2381,16 @@ impl Controller {
     fn restore_clients_answered(&mut self, session: &str, response: &CommandResponse) {
         self.restore_check_in_flight = false;
         self.restore_checked = true;
-        let me = self.restore_self.take().or_else(|| self.size.our_client_name.clone());
+        let me = self
+            .restore_self
+            .take()
+            .or_else(|| self.size.our_client_name.clone());
         let renderer_pid = self.sidecar.renderer_pid;
-        let renderer_name = self.sidecar.renderer_client.as_ref().map(|r| r.name.clone());
+        let renderer_name = self
+            .sidecar
+            .renderer_client
+            .as_ref()
+            .map(|r| r.name.clone());
         let others = !response.is_error
             && response
                 .lines
@@ -2358,6 +2450,7 @@ impl Controller {
         if !self.config.renders_output {
             return;
         }
+        self.observe_pane_modes(pane, &data);
         if self.output_gated(pane) {
             let detector = self.bell_detectors.entry(pane.to_owned()).or_default();
             if detector.contains_bell(&data) {
@@ -2532,12 +2625,40 @@ impl Controller {
         self.refresh_windows_and_panes(false, Some(Then::RelistWindows));
     }
 
+    fn observe_pane_modes(&mut self, pane: &str, data: &[u8]) {
+        let seed_mouse = self.pane_flags.get(pane).is_some_and(|f| f.wants_mouse);
+        let seed_alt = self.pane_flags.get(pane).map_or_else(
+            || {
+                self.pane_screen_state
+                    .get(pane)
+                    .is_some_and(|s| s.alternate)
+            },
+            |f| f.alt_screen,
+        );
+        let watcher = self
+            .pane_mode_watchers
+            .entry(pane.to_owned())
+            .or_insert_with(|| {
+                let mut w = mode_watch::PaneModeWatcher::default();
+                w.sync_from_authoritative(seed_mouse, seed_alt);
+                w
+            });
+        if watcher.feed(data) {
+            let flags = input::PaneFlags {
+                wants_mouse: watcher.wants_mouse(),
+                alt_screen: watcher.alt_screen(),
+            };
+            self.pane_flags.insert(pane.to_owned(), flags);
+        }
+    }
+
     // MARK: - Terminals
 
     fn close_stream(&mut self, pane: &str) {
         self.pane_grids.remove(pane);
         self.held_grids.remove(pane);
         self.open_sequences.remove(pane);
+        self.pane_mode_watchers.remove(pane);
         if let Some(stream) = self.streams.remove(pane) {
             self.outputs.push_back(Output::StreamClosed {
                 pane: pane.to_owned(),
@@ -2572,6 +2693,7 @@ impl Controller {
         self.next_stream += 1;
         self.streams.insert(pane.to_owned(), stream);
         self.open_sequences.remove(pane);
+        self.pane_mode_watchers.remove(pane);
         // Born at the client's grid, so a feed before the first layout lands
         // in the shape tmux drew it for.
         self.pane_grids
@@ -3146,6 +3268,13 @@ impl Controller {
         if self.snapshot.is_attached {
             self.is_refreshing = true;
             self.dirty = true;
+            if self.config.renders_output
+                && let Some(active) = self.snapshot.input_pane()
+            {
+                self.view(&active, ViewAction::VeilUnlessCovered);
+                let grace = self.cover_grace();
+                self.view(&active, ViewAction::ExtendCover { seconds: grace });
+            }
             self.send_command(
                 LIST_SESSIONS.to_owned(),
                 Reply::Sessions {

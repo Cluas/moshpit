@@ -52,6 +52,7 @@ pub fn state(app: &App) -> HomeState {
                     .map(moshpit_app::home::creature),
                 emoji: saved.emoji.clone(),
                 via_gone: false,
+                quiet_failure: None,
                 name,
                 user: saved.username.clone(),
                 host: saved.host.clone(),
@@ -171,6 +172,7 @@ fn herdr_control(conn: &Conn) -> Option<Control> {
                 state: hook.state.map(|s| s.as_str().to_owned()),
                 agent: hook.agent.clone(),
                 since: None,
+                title: None,
             })
             .collect(),
         mismatch,
@@ -239,6 +241,7 @@ fn control(conn: &Conn) -> Option<Control> {
                 state: hook.state.clone(),
                 agent: hook.agent.clone(),
                 since: hook.since,
+                title: hook.title.clone(),
             })
             .collect(),
         mismatch: None,

@@ -675,6 +675,42 @@ pub fn MuxPickerScreen(props: ScreenProps) -> impl IntoElement {
             .into_element()
         }
     };
+    let can_overview = computed(move || {
+        picker.with(|p| p.send.is_none() && matches!(p.kind, Kind::Windows | Kind::Panes))
+    });
+    let navigation = {
+        let tell = tell.clone();
+        dynamic(move || {
+            let show_overview = can_overview.get();
+            let tell = tell.clone();
+            untracked(move || {
+                let trailing = if show_overview {
+                    let tell = tell.clone();
+                    vec![nav_bar::BarButton {
+                        label: t!("Pane overview"),
+                        content: nav_bar::BarContent::Symbol("square.grid.2x2"),
+                        enabled: computed(|| true),
+                        emphasized: false,
+                        test_id: "mux-picker-overview",
+                        on_press: Box::new(move || tell(json!({"ev": "overview"}))),
+                        menu: None,
+                    }]
+                } else {
+                    Vec::new()
+                };
+                nav_bar::root_bar(nav_bar::NavBar {
+                    metrics: bar,
+                    back_title: String::new(),
+                    title: Box::new(move || title(kind.get(), &Vocab::of(mux.get()))),
+                    leading: None,
+                    trailing,
+                    on_back: Box::new(|| {}),
+                    scrolled,
+                })
+                .into_element()
+            })
+        })
+    };
     view()
         .flex_1()
         .relative()
@@ -686,15 +722,7 @@ pub fn MuxPickerScreen(props: ScreenProps) -> impl IntoElement {
             body,
             tell.clone(),
         ))
-        .child(nav_bar::root_bar(nav_bar::NavBar {
-            metrics: bar,
-            back_title: String::new(),
-            title: Box::new(move || title(kind.get(), &Vocab::of(mux.get()))),
-            leading: None,
-            trailing: Vec::new(),
-            on_back: Box::new(|| {}),
-            scrolled,
-        }))
+        .child(navigation)
 }
 
 /// A row's menu picked `action` on row `id`: ask, then tell the host.

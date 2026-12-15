@@ -79,6 +79,7 @@ fn control() -> Control {
             state: Some("attention".into()),
             agent: Some("claude".into()),
             since: None,
+            title: None,
         }],
         ..Control::default()
     }
@@ -583,6 +584,125 @@ fn herdr_offers_a_new_tab() {
     assert_eq!(
         next(&told),
         json!({"ev": "new-window", "connection": HOST, "session": "w4"})
+    );
+    app.press("id:sessions-new-agent-task").unwrap();
+    assert_eq!(
+        next(&told),
+        json!({"ev": "new-agent-task", "connection": HOST})
+    );
+    channel.close();
+}
+
+#[test]
+fn past_eight_sessions_active_agent_groups_auto_expand() {
+    let (mut app, channel) = start(Screen::Sessions, Params::default(), "sessions");
+    let mut many = ten_sessions();
+    many.hooks.push(Hook {
+        pane: "%7".into(),
+        state: Some("working".into()),
+        agent: Some("claude".into()),
+        since: None,
+        title: None,
+    });
+    show(&mut app, &channel, host(Link::Live, Some(many)));
+    assert!(
+        app.screen()
+            .matches(&format!("id:home-window-{HOST}-@3"))
+            .unwrap(),
+        "active session starts open"
+    );
+    assert!(
+        app.screen()
+            .matches(&format!("id:home-window-{HOST}-@7"))
+            .unwrap(),
+        "session with working agent starts open"
+    );
+    assert!(
+        !app.screen()
+            .matches(&format!("id:home-window-{HOST}-@0"))
+            .unwrap(),
+        "idle non-active session stays collapsed"
+    );
+    channel.close();
+}
+
+#[test]
+fn connecting_banner_says_connecting_instead_of_disconnected() {
+    let (mut app, channel) = start(Screen::Sessions, Params::default(), "sessions");
+    show(&mut app, &channel, host(Link::Connecting, Some(control())));
+    assert!(app.screen().shows("Connecting…"));
+    assert!(!app.screen().shows("Disconnected"));
+    show(
+        &mut app,
+        &channel,
+        host(Link::Reconnecting, Some(control())),
+    );
+    assert!(app.screen().shows("Reconnecting…"));
+    assert!(!app.screen().shows("Disconnected"));
+    channel.close();
+}
+
+#[test]
+fn sessions_rows_render_agent_brand_glyphs_for_windows_and_panes() {
+    let (mut app, channel) = start(Screen::Sessions, Params::default(), "sessions");
+    let told = hear(&channel);
+    let ctrl = Control {
+        mux: Mux::Tmux,
+        attached: true,
+        sessions: vec![SessionInfo {
+            id: "$0".into(),
+            name: "work".into(),
+        }],
+        windows: vec![
+            window("@1", "$0", 1, "claude", 1),
+            window("@2", "$0", 2, "pair", 2),
+        ],
+        panes: vec![
+            pane("%1", "@1", 0, "claude", "/Users/dev/src/api"),
+            pane("%2", "@2", 0, "agy", "/Users/dev/src/ui"),
+            pane("%3", "@2", 1, "zsh", "/Users/dev/src/ui"),
+        ],
+        active_session: Some("$0".into()),
+        active_window: Some("@1".into()),
+        active_pane: Some("%1".into()),
+        hooks: vec![
+            Hook {
+                pane: "%1".into(),
+                state: Some("working".into()),
+                agent: Some("claude".into()),
+                since: None,
+                title: None,
+            },
+            Hook {
+                pane: "%2".into(),
+                state: Some("attention".into()),
+                agent: Some("agy".into()),
+                since: None,
+                title: None,
+            },
+        ],
+        ..Control::default()
+    };
+    show(&mut app, &channel, host(Link::Live, Some(ctrl)));
+
+    // Expand multi-pane window @2 so its pane %2 becomes visible too.
+    app.press(&format!("id:home-window-{HOST}-@2")).unwrap();
+    assert_eq!(next(&told)["expanded"], json!(["@2"]));
+
+    assert!(
+        app.screen().matches("id:agent-glyph-claude").unwrap(),
+        "single-pane agent window should show claude brand glyph"
+    );
+    assert!(
+        app.screen().matches("id:agent-glyph-agy").unwrap(),
+        "expanded agent pane should show agy brand glyph"
+    );
+
+    // Row tap action remains intact with vector glyph in leading lane.
+    app.press(&format!("id:home-window-{HOST}-@1")).unwrap();
+    assert_eq!(
+        next(&told),
+        json!({"ev": "window", "connection": HOST, "window": "@1"})
     );
     channel.close();
 }

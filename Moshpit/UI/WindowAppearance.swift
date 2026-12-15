@@ -25,14 +25,19 @@ struct WindowAppearance: UIViewRepresentable {
     func makeUIView(context: Context) -> Probe { Probe() }
 
     func updateUIView(_ view: Probe, context: Context) {
-        view.style = style
+        view.sync(style: style)
     }
 
     /// An empty view that sets its window's style when it reaches a window
     /// and whenever the style changes.
     final class Probe: UIView {
         var style: UIUserInterfaceStyle = .unspecified {
-            didSet { if style != oldValue { apply() } }
+            didSet { apply() }
+        }
+
+        func sync(style: UIUserInterfaceStyle) {
+            self.style = style
+            apply()
         }
 
         override init(frame: CGRect) {
@@ -50,8 +55,19 @@ struct WindowAppearance: UIViewRepresentable {
         }
 
         private func apply() {
-            guard let window, window.overrideUserInterfaceStyle != style else { return }
-            window.overrideUserInterfaceStyle = style
+            guard let window else { return }
+            if window.overrideUserInterfaceStyle != style {
+                window.overrideUserInterfaceStyle = style
+            }
+            // Clear any explicit override left on view controllers so
+            // presented sheets inherit the window's live appearance.
+            var controller = window.rootViewController
+            while let vc = controller {
+                if !(vc is UIAlertController), vc.overrideUserInterfaceStyle != .unspecified {
+                    vc.overrideUserInterfaceStyle = .unspecified
+                }
+                controller = vc.presentedViewController
+            }
         }
     }
 }

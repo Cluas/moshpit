@@ -42,6 +42,7 @@ pub fn hook(pane: &str, state: &str, agent: Option<&str>, since: Option<f64>) ->
         state: Some(state.into()),
         agent: agent.map(str::to_owned),
         since,
+        title: None,
     }
 }
 

@@ -68,6 +68,13 @@ fn input(id: &str) -> String {
     format!("id:{id}-input")
 }
 
+/// Expands the collapsed "More options" drawer when a test needs to interact
+/// with Jump host, Mosh, Proxy, Multiplexer, or Emoji on a fresh draft.
+fn open_more(app: &mut App) {
+    find(app, "id:connection-form-more-toggle");
+    app.press("id:connection-form-more-toggle").unwrap();
+}
+
 #[test]
 fn a_new_connection_shows_every_section() {
     let (mut app, channel, natives) = start_tall(Params::default());
@@ -76,7 +83,7 @@ fn a_new_connection_shows_every_section() {
     for text in [
         "Add connection",
         "Cancel",
-        "Save",
+        "Save & Connect",
         "CONNECTION",
         "Name",
         "Host",
@@ -84,6 +91,24 @@ fn a_new_connection_shows_every_section() {
         "User",
         "SIGN IN",
         "Password",
+        "More options",
+    ] {
+        assert!(
+            app.screen().shows(text),
+            "{text}: {:?}",
+            app.screen().texts()
+        );
+    }
+    assert!(
+        !app.screen().matches("id:save-connection").unwrap(),
+        "new non-nested form uses Save & Connect rather than top-right Save"
+    );
+    // Lower-frequency sections start collapsed for a fresh connection.
+    assert!(!app.screen().shows("PROXY"));
+    assert!(!app.screen().shows("ADVANCED"));
+    open_more(&mut app);
+    find(&mut app, "id:connection-form-tmux-path");
+    for text in [
         "MOSH",
         "Use mosh",
         "Survives network changes; needs UDP.",
@@ -104,7 +129,7 @@ fn a_new_connection_shows_every_section() {
     }
     // Placeholders are examples.
     for (id, example) in [
-        ("connection-form-name", "my-server"),
+        ("connection-form-name", "Optional (defaults to host)"),
         ("connection-form-host", "example.com"),
         ("connection-form-port", "22"),
         ("connection-form-username", "root"),
@@ -148,7 +173,7 @@ fn edits_reach_the_host_and_save_needs_a_name_a_host_and_a_user() {
     find(&mut app, "id:connection-form-name");
 
     // Save does nothing yet.
-    app.press("id:save-connection").unwrap_or(());
+    app.press("id:save-and-connect").unwrap_or(());
     quiet(&heard);
 
     app.type_text(&input("connection-form-name"), "studio")
@@ -172,10 +197,12 @@ fn edits_reach_the_host_and_save_needs_a_name_a_host_and_a_user() {
         .find("moshpit/connection-password", "connection-form-password")
         .unwrap();
     emit(&mut app, password, "filled", json!(true));
-    app.press("id:save-connection").unwrap();
-    assert_eq!(next(&heard), json!({"ev": "save"}));
+    app.press("id:save-and-connect").unwrap();
+    assert_eq!(next(&heard), json!({"ev": "save-and-connect"}));
 
     // UIKit's switch turns mosh on: its tuning rows come.
+    open_more(&mut app);
+    find(&mut app, "text:Use mosh");
     let mosh = natives.find("moshpit/switch", "toggle-use-mosh").unwrap();
     emit(&mut app, mosh, "change", json!(true));
     assert_eq!(
@@ -294,7 +321,7 @@ fn in_the_apps_language() {
     for text in [
         "添加连接",
         "取消",
-        "保存",
+        "保存并连接",
         "连接",
         "名称",
         "主机",
@@ -402,6 +429,7 @@ fn typing_in_a_row_that_follows_the_draft_loses_nothing() {
     let (mut app, channel, natives) = start_tall(Params::default());
     let heard = hear(&channel);
     show(&mut app, &channel, draft());
+    open_more(&mut app);
     find(&mut app, "id:connection-form-tmux-path");
     let password = natives
         .find("moshpit/connection-password", "connection-form-password")
@@ -535,10 +563,13 @@ fn the_password_and_the_key_never_cross_the_channel() {
     app.type_text("id:connection-form-host-input", "h").unwrap();
     app.type_text("id:connection-form-username-input", "me")
         .unwrap();
-    app.press("id:save-connection").unwrap();
+    app.press("id:save-and-connect").unwrap();
 
     let told = drain(&heard);
-    assert!(told.iter().any(|m| m == &json!({"ev": "save"})), "{told:?}");
+    assert!(
+        told.iter().any(|m| m == &json!({"ev": "save-and-connect"})),
+        "{told:?}"
+    );
     for message in &told {
         let key = message["key"].as_str().unwrap_or_default();
         assert!(
@@ -586,11 +617,18 @@ fn the_port_survives_the_row_restacking() {
     channel.close();
 }
 
-/// Whether Save tells the host now: pressed, it says `save` or nothing.
+/// Whether submitting tells the host now: pressed, it says `save` / `save-and-connect` or nothing.
 fn saves(app: &mut App, heard: &std::sync::mpsc::Receiver<String>) -> bool {
     drain(heard);
-    app.press("id:save-connection").unwrap_or(());
-    drain(heard).iter().any(|m| m == &json!({"ev": "save"}))
+    if app.screen().matches("id:save-connection").unwrap() {
+        app.press("id:save-connection").unwrap_or(());
+        drain(heard).iter().any(|m| m == &json!({"ev": "save"}))
+    } else {
+        app.press("id:save-and-connect").unwrap_or(());
+        drain(heard)
+            .iter()
+            .any(|m| m == &json!({"ev": "save-and-connect"}))
+    }
 }
 
 /// Clears field `id`, types `text` into it (nothing: left empty) and
@@ -659,6 +697,8 @@ fn a_port_that_is_not_one_says_so_once_left_and_save_waits() {
     }
 
     // The proxy's port, once the proxy is on.
+    open_more(&mut app);
+    find(&mut app, "text:SOCKS5");
     let socks = natives
         .find("moshpit/switch", "connection-form-socks")
         .unwrap();
@@ -700,20 +740,20 @@ fn a_saved_connection_missing_what_save_needs_says_so_at_once() {
     state.emoji = "ab".into();
     show(&mut app, &channel, state);
     find(&mut app, "id:connection-form-name");
-    for id in [
-        "connection-form-name",
-        "connection-form-username",
-        "connection-form-emoji",
-    ] {
+    for id in ["connection-form-username", "connection-form-emoji"] {
         assert!(says_wrong(&app, id), "{id}");
     }
+    assert!(
+        !says_wrong(&app, "connection-form-name"),
+        "Name is optional and defaults to host"
+    );
     assert!(!saves(&mut app, &heard));
     channel.close();
 
     let (mut app, channel, _) = start_tall(Params::default());
     show(&mut app, &channel, draft());
     find(&mut app, "id:connection-form-name");
-    for id in ["connection-form-name", "connection-form-username"] {
+    for id in ["connection-form-host", "connection-form-username"] {
         assert!(!says_wrong(&app, id), "a new connection's {id}");
     }
     channel.close();
@@ -737,19 +777,22 @@ fn a_saved_port_that_is_not_one_says_so_at_once_in_the_apps_language() {
     channel.close();
 }
 
-/// A name or a host left empty says it is needed, once left.
+/// A required field (Host) left empty says it is needed, once left.
 #[test]
 fn a_needed_field_left_empty_says_so() {
     let (mut app, channel) = start(Screen::ConnectionForm, Params::default(), "connection-form");
     show(&mut app, &channel, draft());
-    find(&mut app, "id:connection-form-name");
-    assert!(!says_wrong(&app, "connection-form-name"));
-    app.type_text(&input("connection-form-name"), "\n").unwrap();
-    find(&mut app, "id:connection-form-name-error");
+    find(&mut app, "id:connection-form-host");
+    assert!(!says_wrong(&app, "connection-form-host"));
+    app.type_text(&input("connection-form-host"), "\n").unwrap();
+    find(&mut app, "id:connection-form-host-error");
     assert!(app.screen().shows("Required"));
-    assert!(!says_wrong(&app, "connection-form-host"), "not left yet");
-    retype(&mut app, "connection-form-name", "box");
-    assert!(!says_wrong(&app, "connection-form-name"));
+    assert!(
+        !says_wrong(&app, "connection-form-username"),
+        "not left yet"
+    );
+    retype(&mut app, "connection-form-host", "box.example.com");
+    assert!(!says_wrong(&app, "connection-form-host"));
     channel.close();
 }
 
@@ -1035,20 +1078,21 @@ fn ringed(app: &App, id: &str) -> bool {
     app.screen().matches(&format!("id:{id}-ring")).unwrap()
 }
 
-/// R9: Return moves from Name to Host, Port and User; User's puts the
+/// Return moves from Host to Port, User and Name; Name's puts the
 /// keyboard away. The proxy's host moves on to its port.
 #[test]
 fn return_moves_through_the_fields() {
     let (mut app, channel, natives) = start_tall(Params::default());
     show(&mut app, &channel, draft());
-    find(&mut app, "id:connection-form-name");
+    find(&mut app, "id:connection-form-host");
     let chain = [
-        "connection-form-name",
         "connection-form-host",
         "connection-form-port",
         "connection-form-username",
+        "connection-form-name",
     ];
-    app.type_text(&input(chain[0]), "box\n").unwrap();
+    app.type_text(&input(chain[0]), "box.example.com\n")
+        .unwrap();
     for pair in chain.windows(2) {
         assert!(
             !ringed(&app, pair[0]) && ringed(&app, pair[1]),
@@ -1063,9 +1107,11 @@ fn return_moves_through_the_fields() {
     app.type_text(&input(chain[3]), "\n").unwrap();
     assert!(
         chain.iter().all(|id| !ringed(&app, id)),
-        "User's Return puts the keyboard away"
+        "Name's Return puts the keyboard away"
     );
 
+    open_more(&mut app);
+    find(&mut app, "text:SOCKS5");
     let socks = natives
         .find("moshpit/switch", "connection-form-socks")
         .unwrap();
@@ -1086,7 +1132,7 @@ fn port_70000_says_so_under_the_field_and_save_is_disabled() {
     find(&mut app, "id:connection-form-port");
     let save = |app: &App| {
         app.screen()
-            .accessibility_state("id:save-connection")
+            .accessibility_state("id:save-and-connect")
             .unwrap()
             .disabled
     };
@@ -1129,8 +1175,8 @@ fn it_draws_light_and_dark() {
     }
 }
 
-/// r42: a name or host of white space alone saved (a connection named
-/// "  " to a host "  "). Save waits until each holds more than that.
+/// A host of white space alone still refuses to save; an empty/blank Name
+/// defaults to the trimmed host right before emitting save.
 #[test]
 fn a_name_or_host_of_white_space_alone_is_none() {
     let (mut app, channel) = start(Screen::ConnectionForm, Params::default(), "connection-form");
@@ -1139,7 +1185,17 @@ fn a_name_or_host_of_white_space_alone_is_none() {
     state.name = "   ".into();
     show(&mut app, &channel, state);
     find(&mut app, "id:connection-form-name");
-    assert!(!saves(&mut app, &heard), "saved a name of spaces");
+    drain(&heard);
+    app.press("id:save-and-connect").unwrap();
+    let events = drain(&heard);
+    assert!(
+        events.contains(&json!({"ev": "set", "key": "name", "value": "box.example.com"})),
+        "empty name defaults to host: {events:?}"
+    );
+    assert!(
+        events.contains(&json!({"ev": "save-and-connect"})),
+        "saves with default host name: {events:?}"
+    );
     let mut state = savable();
     state.host = " \t".into();
     show(&mut app, &channel, state);
@@ -1178,7 +1234,7 @@ fn a_failed_save_says_why_under_the_bar_and_can_be_tried_again() {
     find(&mut app, "id:connection-form-failed");
     assert!(app.screen().shows("Couldn't save the password."));
     let (bar, notice) = (
-        bounds(&mut app, "save-connection"),
+        bounds(&mut app, "connection-form-cancel"),
         bounds(&mut app, "connection-form-failed"),
     );
     assert!(
@@ -1272,6 +1328,7 @@ fn an_emoji_that_isnt_one_says_so_and_save_waits() {
     let (mut app, channel, _) = start_tall(Params::default());
     let heard = hear(&channel);
     show(&mut app, &channel, savable());
+    open_more(&mut app);
     find(&mut app, "id:connection-form-emoji");
     assert!(app.screen().shows("Emoji"));
     assert!(
@@ -1316,6 +1373,8 @@ fn a_proxy_without_a_host_doesnt_save() {
     let heard = hear(&channel);
     show(&mut app, &channel, savable());
     find(&mut app, "id:connection-form-port");
+    open_more(&mut app);
+    find(&mut app, "text:SOCKS5");
     let socks = natives
         .find("moshpit/switch", "connection-form-socks")
         .unwrap();
@@ -1340,10 +1399,9 @@ fn a_proxy_without_a_host_doesnt_save() {
     channel.close();
 }
 
-/// B517: the host field takes a host's name or address (IPv6 written
-/// bare), not ssh's own syntax pasted whole — saved, `dev@box`, `box:2222`
-/// or `ssh://box` never resolved, with nothing to say why. And a
-/// connection signs in as someone: an empty user used to save.
+/// Pasting compound SSH syntax (`user@host:port`, `ssh -p 2222 user@host`)
+/// smart-splits into Host, User and Port; unrecognized non-host text (like
+/// `"my box"`) still refuses to save with guidance.
 #[test]
 fn a_host_is_just_a_host_and_a_user_is_needed() {
     let (mut app, channel, _) = start_tall(Params::default());
@@ -1351,23 +1409,38 @@ fn a_host_is_just_a_host_and_a_user_is_needed() {
     show(&mut app, &channel, savable());
     find(&mut app, "id:connection-form-host");
     assert!(saves(&mut app, &heard));
-    for pasted in [
-        "dev@box",
-        "ssh://box",
-        "box:2222",
-        "[2001:db8::7]",
-        "my box",
-    ] {
-        retype(&mut app, "connection-form-host", pasted);
+
+    // Unsplittable non-host strings still flag NotJustAHost and block save.
+    for invalid in ["my box", "dev@", "box:99999"] {
+        retype(&mut app, "connection-form-host", invalid);
         find(&mut app, "id:connection-form-host-error");
         assert!(
             app.screen()
                 .shows("Just the host — the user and port have their own fields."),
-            "{pasted}: {:?}",
+            "{invalid}: {:?}",
             app.screen().texts()
         );
-        assert!(!saves(&mut app, &heard), "{pasted} saved");
+        assert!(!saves(&mut app, &heard), "{invalid} saved");
     }
+
+    // Compound SSH syntax splits automatically into host, user and port on blur.
+    drain(&heard);
+    retype(&mut app, "connection-form-host", "admin@gpu.lan:2222");
+    let events = drain(&heard);
+    assert!(
+        events.contains(&json!({"ev": "set", "key": "host", "value": "gpu.lan"})),
+        "{events:?}"
+    );
+    assert!(
+        events.contains(&json!({"ev": "set", "key": "username", "value": "admin"})),
+        "{events:?}"
+    );
+    assert!(
+        events.contains(&json!({"ev": "set", "key": "port", "value": "2222"})),
+        "{events:?}"
+    );
+    assert!(saves(&mut app, &heard));
+
     for host in [
         "box.example.com",
         " box ",
@@ -1602,7 +1675,7 @@ fn a_secret_not_on_this_iphone_says_so_in_the_apps_language() {
     find(&mut app, "id:connection-form-password-field-description");
     assert!(
         app.screen()
-            .shows("这台 iPhone 上没有 nas 的密码，请重新输入。"),
+            .shows("这台设备上没有 nas 的密码，请重新输入。"),
         "{:?}",
         app.screen().texts()
     );
@@ -1610,7 +1683,7 @@ fn a_secret_not_on_this_iphone_says_so_in_the_apps_language() {
     find(&mut app, "id:connection-form-pem-missing");
     assert!(
         app.screen()
-            .shows("这台 iPhone 上没有 nas 的私钥，请重新粘贴。"),
+            .shows("这台设备上没有 nas 的私钥，请重新粘贴。"),
         "{:?}",
         app.screen().texts()
     );
@@ -1805,6 +1878,7 @@ fn the_forwarding_rule_names_the_target_and_the_range() {
 fn f1_without_another_connection_the_picker_offers_a_new_one() {
     let (mut app, channel, natives) = start_tall(Params::default());
     show(&mut app, &channel, draft());
+    open_more(&mut app);
     find(&mut app, "text:JUMP HOST");
     let menu = natives.find("moshpit/menu", "connection-form-via").unwrap();
     assert_eq!(
@@ -1827,6 +1901,7 @@ fn choosing_new_connection_opens_the_nested_form_and_keeps_the_draft() {
     state.name = "hpc".into();
     state.via_choices = vec![bastion()];
     show(&mut app, &channel, state);
+    open_more(&mut app);
     find(&mut app, "text:Connect via");
     let menu = natives.find("moshpit/menu", "connection-form-via").unwrap();
     let items = natives.prop(menu, "items").unwrap();
@@ -1856,6 +1931,7 @@ fn a_saved_jump_host_comes_back_selected_with_edit_under_it() {
     let mut state = draft();
     state.name = "hpc".into();
     show(&mut app, &channel, state.clone());
+    open_more(&mut app);
     find(&mut app, "text:Connect via");
     state.via_choices = vec![bastion()];
     state.via = "B1".into();
@@ -1912,6 +1988,7 @@ fn jump_host_only_is_off_by_default_and_tells_the_host() {
     let (mut app, channel, natives) = start_tall(Params::default());
     let heard = hear(&channel);
     show(&mut app, &channel, draft());
+    open_more(&mut app);
     find(&mut app, "text:Jump host only");
     assert!(
         app.screen()
@@ -1984,12 +2061,12 @@ fn f1_the_jump_host_in_chinese() {
     show(&mut app, &channel, state);
     find(&mut app, "text:经由");
     for text in [
-        "跳板主机",
+        "跳板机",
         "经由",
         "直接连接",
         "先用那条连接自己的密钥或密码登录，再从那里连到这台主机。",
-        "仅作跳板主机",
-        "不在首页显示，在“经由”里选它。",
+        "仅作跳板机",
+        "不在首页显示，在「经由」里选它。",
     ] {
         assert!(
             app.screen().shows(text),
@@ -2000,5 +2077,30 @@ fn f1_the_jump_host_in_chinese() {
     let menu = natives.find("moshpit/menu", "connection-form-via").unwrap();
     emit(&mut app, menu, "select", json!("B1"));
     find(&mut app, "text:经跳板机时");
+    channel.close();
+}
+
+/// Primary 10-second flow: leave Name empty, fill Host + User, and tap
+/// "Save & Connect" to default Name to Host and emit `save-and-connect`.
+#[test]
+fn save_and_connect_defaults_empty_name_to_host_and_emits_intent() {
+    let (mut app, channel, _) = start_tall(Params::default());
+    let heard = hear(&channel);
+    let mut state = draft();
+    state.host = "prod.example.com".into();
+    state.username = "deploy".into();
+    show(&mut app, &channel, state);
+    find(&mut app, "id:save-and-connect");
+    drain(&heard);
+    app.press("id:save-and-connect").unwrap();
+    let events = drain(&heard);
+    assert!(
+        events.contains(&json!({"ev": "set", "key": "name", "value": "prod.example.com"})),
+        "{events:?}"
+    );
+    assert!(
+        events.contains(&json!({"ev": "save-and-connect"})),
+        "{events:?}"
+    );
     channel.close();
 }

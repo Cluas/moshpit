@@ -241,20 +241,21 @@ struct SettingsRootNSHTests {
     @Test("on a real surface: Connections' switches carry the settings, and a flip reaches the host")
     func connectionsSurface() async throws {
         let (settings, _, _, _) = Self.scratch()
-        settings.raiseKeyboardOnOpen = true
+        settings.moshByDefault = true
         let (surface, heard, done) = try SettingsNSHTests.surface(running: .settings, page: "connections")
         defer { done() }
         #expect(surface.post(.settings(state: Self.snapshot(settings))))
-        let keyboard = try #require(await SettingsNSHTests.view(identified: "settings-keyboard-on-open", in: surface)
+        let moshDefault = try #require(await SettingsNSHTests.view(identified: "settings-mosh-default", in: surface)
             as? UISwitch)
         await NSHTouchAudit.pressablesTakeTouches(in: surface)
-        #expect(keyboard.isOn)
-        keyboard.setOn(false, animated: false)
-        keyboard.sendActions(for: .valueChanged)
+        #expect(moshDefault.isOn)
+        moshDefault.setOn(false, animated: false)
+        moshDefault.sendActions(for: .valueChanged)
         let set = try #require(await heard.next())
         #expect(set["ev"] as? String == "set")
-        #expect(set["key"] as? String == "keyboardOnOpen")
-        #expect(set["value"] as? Bool == false)
+        #expect(set["key"] as? String == "moshByDefault")
+        let setVal = set["value"] as? Bool
+        #expect(setVal == false)
     }
 }
 
@@ -289,6 +290,40 @@ struct AppAppearanceWindowTests {
         #expect(window.overrideUserInterfaceStyle == .dark)
     }
 
+    @Test("the probe clears a stale override left on its view controllers, and screens follow the window")
+    func probeClearsPresentedOverridesAndScreensFollowSystem() {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: NavBarNSHTests.phone)
+        let root = UIViewController()
+        root.overrideUserInterfaceStyle = .light
+        window.rootViewController = root
+        window.isHidden = false
+        window.layoutIfNeeded()
+        let probe = WindowAppearance.Probe()
+        probe.style = .light
+        root.view.addSubview(probe)
+        defer {
+            probe.removeFromSuperview()
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        let expectedUnspecified = UIUserInterfaceStyle.unspecified
+        #expect(root.overrideUserInterfaceStyle == expectedUnspecified)
+
+        let settings = AppSettings.shared
+        let saved = settings.appearance
+        defer { settings.appearance = saved }
+        settings.appearance = .light
+        let lightAppearance = NSHScreenParams.current()["appearance"] as? String
+        let lightKey = NSHScreenParams.themeKey
+        settings.appearance = .dark
+        let darkAppearance = NSHScreenParams.current()["appearance"] as? String
+        let darkKey = NSHScreenParams.themeKey
+        #expect(lightAppearance == "system")
+        #expect(darkAppearance == "system")
+        #expect(lightKey == darkKey)
+    }
+
     @Test("a page following the system turns light as its window does, without running again")
     func pageFollowsTheWindow() async throws {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
@@ -321,10 +356,11 @@ struct AppAppearanceWindowTests {
         // Already readable: kept.
         let deep = UIColor(red: 0x1F / 255, green: 0x3A / 255, blue: 0x93 / 255, alpha: 1)
         #expect(Self.bytes(InkContrast.readable(deep)) == Self.bytes(deep))
-        // Its dark side is the accent itself, as before.
+        // Its dark side follows InkContrast.readableDark so accent text keeps 4.5:1 on dark cards.
         let dark = UITraitCollection(userInterfaceStyle: .dark)
-        #expect(Self.bytes(UIColor(Ink.accentText).resolvedColor(with: dark))
-                == Self.bytes(UIColor(Ink.accent).resolvedColor(with: dark)))
+        let resolvedAccentText = Self.bytes(UIColor(Ink.accentText).resolvedColor(with: dark))
+        let expectedReadableDark = Self.bytes(InkContrast.readableDark(UIColor(AppThemeCatalog.current.accent)))
+        #expect(resolvedAccentText == expectedReadableDark)
     }
 
     @Test("the alert's tint reads at 4.5:1 on its platter, light and dark, for every accent")
@@ -367,12 +403,18 @@ struct AppAppearanceWindowTests {
         let light = UITraitCollection(userInterfaceStyle: .light)
         let dark = UITraitCollection(userInterfaceStyle: .dark)
         let side = { (color: Color, traits: UITraitCollection) in Self.bytes(UIColor(color).resolvedColor(with: traits)) }
-        #expect(side(Ink.group, light) == [0xFF, 0xFF, 0xFF, 255])
-        #expect(side(Ink.group, dark) == Self.bytes(UIColor(Color(hex: "11141A").opacity(0.94))))
-        #expect(side(Ink.pageBG, light) == [0xF3, 0xF2, 0xEE, 255])
-        #expect(side(Ink.sectionTitle, light) == [0x5E, 0x5C, 0x56, 255])
-        #expect(side(Ink.warnText, light) == [0x93, 0x52, 0x00, 255])
-        #expect(side(Ink.warnText, dark) == side(Ink.warn, dark))
+        let lightGroup = side(Ink.group, light)
+        let darkGroup = side(Ink.group, dark)
+        let lightPageBG = side(Ink.pageBG, light)
+        let lightSection = side(Ink.sectionTitle, light)
+        let lightWarnText = side(Ink.warnText, light)
+        let darkWarnText = side(Ink.warnText, dark)
+        #expect(lightGroup == [0xFF, 0xFF, 0xFF, 255])
+        #expect(darkGroup == [0x13, 0x16, 0x1C, 255])
+        #expect(lightPageBG == [0xF3, 0xF2, 0xEE, 255])
+        #expect(lightSection == [0x5E, 0x5C, 0x56, 255])
+        #expect(lightWarnText == [0x93, 0x52, 0x00, 255])
+        #expect(darkWarnText == [0xFF, 0xC2, 0x7A, 255])
         // Words on the light page read (4.5:1).
         let page = (Double(0xF3) / 255, Double(0xF2) / 255, Double(0xEE) / 255)
         for (name, ink) in [("warn", Ink.warnText), ("section", Ink.sectionTitle)] {
@@ -394,10 +436,10 @@ struct AppAppearanceWindowTests {
         let dark = UITraitCollection(userInterfaceStyle: .dark)
         let side = { (color: UIColor, traits: UITraitCollection) in Self.bytes(color.resolvedColor(with: traits)) }
         // The segmented control's track and pill (Chrome.installAppearance).
-        #expect(side(InkUI.segTrack, light) == [0xEC, 0xEB, 0xE6, 255])
-        #expect(side(InkUI.segTrack, dark) == Self.bytes(UIColor(Color(hex: "090B10").opacity(0.70))))
+        #expect(side(InkUI.segTrack, light) == [0xEA, 0xE7, 0xE0, 255])
+        #expect(side(InkUI.segTrack, dark) == Self.bytes(UIColor(Color(hex: "080A0E").opacity(0.92))))
         #expect(side(InkUI.segActive, light) == [0xFF, 0xFF, 0xFF, 255])
-        #expect(side(InkUI.segActive, dark) == Self.bytes(UIColor(Color(hex: "2A303A").opacity(0.98))))
+        #expect(side(InkUI.segActive, dark) == Self.bytes(UIColor(Color(hex: "2D3342"))))
         // The words on them read in both.
         #expect(side(InkUI.primary, light) != side(InkUI.primary, dark))
         #expect(side(InkUI.secondary, light) != side(InkUI.secondary, dark))

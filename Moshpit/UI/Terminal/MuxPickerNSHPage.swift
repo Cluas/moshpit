@@ -22,6 +22,9 @@ enum MuxPickerKind: String {
 struct MuxPickerNSHPage<C: MultiplexerControlling>: View {
     let controller: C
     let kind: MuxPickerKind
+    /// Opens the visual pane overview (`overview.rs`) when the user taps the
+    /// grid button in the picker's navigation bar (P0-2).
+    var onOpenOverview: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @State private var model = MuxPickerModel()
@@ -39,6 +42,13 @@ struct MuxPickerNSHPage<C: MultiplexerControlling>: View {
                     attach: { surface in
                         model.attach(surface, current: state)
                         menus.install(on: surface)
+                    },
+                    onMessage: { message in
+                        if message["ev"] as? String == "overview" {
+                            Haptics.select()
+                            dismiss()
+                            onOpenOverview?()
+                        }
                     },
                     onEvent: { if case .muxPicker(let event) = $0 { handle(event) } },
                     onFailure: { failed = true })

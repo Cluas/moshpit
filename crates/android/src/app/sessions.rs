@@ -452,7 +452,7 @@ impl App {
                 conn.attach_stalled = view.attach_stalled;
                 conn.roaming = view.mosh_roaming;
                 conn.mosh_server_pid = view.mosh_server_pid.or(conn.mosh_server_pid);
-                conn.srtt_ms = view.mosh_srtt_ms.or(conn.srtt_ms);
+                conn.srtt_ms = view.mosh_srtt_ms.or(view.ssh_rtt_ms).or(conn.srtt_ms);
             }
             conn.tmux = tmux;
             conn.herdr = herdr;

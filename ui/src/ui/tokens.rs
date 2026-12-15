@@ -19,15 +19,16 @@
 //!   as `ink-*` ([`crate::theme::tokens`]); screens not yet rebuilt read
 //!   only `primary` and `background` of these, whose dark values are the
 //!   ones they always had (`theme`'s tests hold both).
-//! - Every page is dark today (the host pins it); the light values are
-//!   designed and tested here, and show once the host lets a page follow
-//!   the system (R18).
+//! - Pages follow the app's appearance (Light, Dark, or System via
+//!   `WindowAppearance`, R18), so both sides are live and tested here.
 //!
 //! Owner picks that set a value here are named constants ([`SURFACE`]).
 
 use nsh_core::{
+    BoxShadow,
     color::{Hsla, Rgba},
     element::AdaptiveColor,
+    prelude::{Styled, color, px},
 };
 
 use crate::theme::AppTheme;
@@ -75,15 +76,19 @@ const INK: u32 = 0x16171B;
 /// Signal Room's screen color, and the dark surfaces above it: the steps
 /// every theme's dark surfaces keep ([`follow`]).
 const SIGNAL_ROOM_SCREEN: Rgba = rgb(0x06070A);
-const DARK_CARD: Rgba = rgb(0x13161C);
+const DARK_CARD: Rgba = rgb(0x12141A);
+const DARK_ELEVATED: Rgba = rgb(0x171A22);
+const DARK_RECESSED: Rgba = rgb(0x0B0D11);
 const DARK_POPOVER: Rgba = rgb(0x1B1E25);
 const DARK_MUTED: Rgba = rgb(0x1E222A);
 const DARK_SECONDARY: Rgba = rgb(0x262A33);
-const DARK_THUMB: Rgba = rgb(0x3A3F4A);
+const DARK_THUMB: Rgba = rgb(0x2F3544);
 
 /// The light page: warm paper, the same for every theme.
 const LIGHT_BACKGROUND: Rgba = rgb(0xF3F2EE);
 const LIGHT_SURFACE: Rgba = rgb(WHITE);
+const LIGHT_ELEVATED: Rgba = rgb(0xFAF9F5);
+const LIGHT_RECESSED: Rgba = rgb(0xEAE7E0);
 const LIGHT_MUTED: Rgba = rgb(0xECEBE6);
 const LIGHT_SECONDARY: Rgba = rgb(0xE7E6E1);
 /// The terminal's background in light chrome (a light terminal theme's
@@ -96,6 +101,7 @@ fn fixed() -> Vec<(&'static str, Rgba, Rgba)> {
         // Surfaces (those that follow the theme are in [`colors`]).
         ("accent", alpha(INK, 0.05), alpha(WHITE, 0.07)),
         ("chrome", alpha(0xF9F8F5, 0.80), alpha(0x101218, 0.74)),
+        ("chrome-pill-border", alpha(INK, 0.12), alpha(WHITE, 0.12)),
         ("scrim", alpha(BLACK, 0.32), alpha(BLACK, 0.50)),
         // Foregrounds.
         ("foreground", rgb(INK), rgb(0xF2EFE8)),
@@ -116,6 +122,64 @@ fn fixed() -> Vec<(&'static str, Rgba, Rgba)> {
         ("info", rgb(0x2F6FEB), rgb(0x7AA7FF)),
         ("info-text", rgb(0x2558C9), rgb(0x9DBDFF)),
         ("info-soft", alpha(0x2F6FEB, 0.12), alpha(0x7AA7FF, 0.16)),
+        ("done", rgb(0x2F6FEB), rgb(0x7AA7FF)),
+        ("done-text", rgb(0x2558C9), rgb(0x9DBDFF)),
+        ("done-soft", alpha(0x2F6FEB, 0.12), alpha(0x7AA7FF, 0.16)),
+        // Agent identity badges.
+        ("agent-agy", rgb(0x4E4CD8), rgb(0x9896FF)),
+        (
+            "agent-agy-soft",
+            alpha(0x4E4CD8, 0.12),
+            alpha(0x6E6CF8, 0.18),
+        ),
+        ("agent-claude", rgb(0xB8561A), rgb(0xF59D67)),
+        (
+            "agent-claude-soft",
+            alpha(0xB8561A, 0.12),
+            alpha(0xF59D67, 0.16),
+        ),
+        ("agent-codex", rgb(0x14804A), rgb(0x4ADE9B)),
+        (
+            "agent-codex-soft",
+            alpha(0x14804A, 0.12),
+            alpha(0x4ADE9B, 0.16),
+        ),
+        ("agent-gemini", rgb(0x0E7490), rgb(0x4FD1E8)),
+        (
+            "agent-gemini-soft",
+            alpha(0x0E7490, 0.12),
+            alpha(0x4FD1E8, 0.16),
+        ),
+        ("agent-neutral", rgb(0x2F3138), rgb(0xE2E5EC)),
+        (
+            "agent-neutral-soft",
+            alpha(0x2F3138, 0.10),
+            alpha(0xE2E5EC, 0.14),
+        ),
+        ("agent-blue", rgb(0x1D4ED8), rgb(0x6CA8FF)),
+        (
+            "agent-blue-soft",
+            alpha(0x1D4ED8, 0.12),
+            alpha(0x6CA8FF, 0.16),
+        ),
+        ("agent-violet", rgb(0x6D28D9), rgb(0xB794FF)),
+        (
+            "agent-violet-soft",
+            alpha(0x6D28D9, 0.12),
+            alpha(0xB794FF, 0.16),
+        ),
+        ("agent-teal", rgb(0x0F766E), rgb(0x5EEAD4)),
+        (
+            "agent-teal-soft",
+            alpha(0x0F766E, 0.12),
+            alpha(0x5EEAD4, 0.16),
+        ),
+        ("agent-amber", rgb(0xB45309), rgb(0xFBBF24)),
+        (
+            "agent-amber-soft",
+            alpha(0xB45309, 0.12),
+            alpha(0xFBBF24, 0.16),
+        ),
         ("destructive", rgb(0xD93A3F), rgb(0xE5484D)),
         ("destructive-text", rgb(0xBC262C), rgb(0xFF7B7B)),
         (
@@ -124,9 +188,13 @@ fn fixed() -> Vec<(&'static str, Rgba, Rgba)> {
             alpha(0xE5484D, 0.16),
         ),
         // Terminal chrome (its appearance follows the terminal theme's, R12).
-        ("key", rgb(WHITE), rgb(0x22262E)),
+        ("key", rgb(WHITE), rgb(0x242934)),
         ("key-foreground", rgb(INK), rgb(0xECE8DF)),
+        ("key-recessed", LIGHT_RECESSED, rgb(0x181C24)),
+        ("key-highlight", alpha(WHITE, 0.70), alpha(WHITE, 0.16)),
         ("key-pressed", rgb(0xE4E3DE), rgb(0x353A45)),
+        ("key-border", alpha(INK, 0.14), alpha(WHITE, 0.10)),
+        ("key-shadow", alpha(INK, 0.12), alpha(BLACK, 0.55)),
         ("grid-line", alpha(INK, 0.06), alpha(0x26303C, 0.24)),
         // A host key's face (the host mark, §4.13): eight hues, each a
         // colour for its pattern and a wash for its disc, the pattern
@@ -180,9 +248,12 @@ fn fixed() -> Vec<(&'static str, Rgba, Rgba)> {
             alpha(0xBE2F78, 0.14),
             alpha(0xF283B8, 0.18),
         ),
-        // Shadows (their geometry: [`SHADOW_LG`], [`SHADOW_SM`]).
-        ("shadow-lg", alpha(BLACK, 0.12), alpha(BLACK, 0.50)),
-        ("shadow-sm", alpha(BLACK, 0.16), alpha(BLACK, 0.35)),
+        // Shadows (their geometry: [`SHADOW_LG`], [`CARD_SHADOW`], [`SHADOW_FOCUS`], [`SHADOW_SM`], [`SHADOW_KEY`]).
+        ("shadow-lg", alpha(BLACK, 0.14), alpha(BLACK, 0.56)),
+        ("shadow-sm", alpha(BLACK, 0.14), alpha(BLACK, 0.35)),
+        ("card-shadow", alpha(0x18140E, 0.045), alpha(BLACK, 0.0)),
+        ("card-highlight", alpha(WHITE, 0.0), alpha(WHITE, 0.13)),
+        ("pet-shadow", alpha(0x18140E, 0.14), alpha(BLACK, 0.45)),
     ];
     tokens.extend(creatures());
     tokens
@@ -353,8 +424,46 @@ pub const SHADOW_LG: Shadow = Shadow {
     y: 12.0,
     blur: 32.0,
 };
+/// Directional top-lit soft ambient shadow shared by light-mode cards.
+pub const CARD_SHADOW: Shadow = Shadow { y: 2.0, blur: 10.0 };
+/// Subtle focused glow under selected cards (e.g. active pane in overview).
+pub const SHADOW_FOCUS: Shadow = Shadow { y: 2.0, blur: 6.0 };
 /// A control's thumb: a switch's, a segmented control's selected segment.
 pub const SHADOW_SM: Shadow = Shadow { y: 1.0, blur: 3.0 };
+/// Tactile bottom edge depth for mechanical shortcut keycaps.
+pub const SHADOW_KEY: Shadow = Shadow { y: 1.0, blur: 1.5 };
+
+/// Builds a [`BoxShadow`] from a [`Shadow`] geometry and a semantic shadow
+/// color token (`"shadow-lg"`, `"shadow-sm"`), reading the current appearance's
+/// color when evaluated inside [`Styled::style_with`].
+pub fn shadow_box(shadow: Shadow, color_token: &'static str) -> BoxShadow {
+    BoxShadow {
+        offset_x: px(0.0),
+        offset_y: px(shadow.y),
+        blur: px(shadow.blur),
+        spread: px(0.0),
+        color: color(token(color_token)).into(),
+        inset: false,
+    }
+}
+
+/// Applies `shadow` with `color_token` reactively so the shadow color follows
+/// Light ↔ Dark appearance and theme changes.
+pub fn apply_shadow<E: Styled>(element: E, shadow: Shadow, color_token: &'static str) -> E {
+    element.style_with(move |s| s.shadow([shadow_box(shadow, color_token)]))
+}
+
+/// Applies the large elevation shadow (`SHADOW_LG` / `shadow-lg`) reactively
+/// so the shadow alpha follows Light ↔ Dark appearance changes.
+pub fn apply_shadow_lg<E: Styled>(element: E) -> E {
+    apply_shadow(element, SHADOW_LG, "shadow-lg")
+}
+
+/// Applies the small elevation shadow (`SHADOW_SM` / `shadow-sm`) reactively
+/// so the shadow alpha follows Light ↔ Dark appearance changes.
+pub fn apply_shadow_sm<E: Styled>(element: E) -> E {
+    apply_shadow(element, SHADOW_SM, "shadow-sm")
+}
 
 /// The number tokens (§3): radii, the page's inset, widths, targets.
 pub const NUMBERS: &[(&str, f32)] = &[
@@ -530,6 +639,16 @@ pub fn colors(app: &AppTheme) -> Vec<(&'static str, Rgba, Rgba)> {
         // Surfaces.
         ("background", LIGHT_BACKGROUND, screen),
         ("card", LIGHT_SURFACE, dark_card),
+        (
+            "surface-elevated",
+            LIGHT_ELEVATED,
+            follow(screen, DARK_ELEVATED),
+        ),
+        (
+            "surface-recessed",
+            LIGHT_RECESSED,
+            follow(screen, DARK_RECESSED),
+        ),
         ("card-foreground", foreground.0, foreground.1),
         ("popover", LIGHT_SURFACE, dark_popover),
         ("popover-foreground", foreground.0, foreground.1),
@@ -548,17 +667,39 @@ pub fn colors(app: &AppTheme) -> Vec<(&'static str, Rgba, Rgba)> {
         ),
         ("card-fill", fill.0, fill.1),
         ("card-border", border.0, border.1),
+        (
+            "chrome-pill",
+            alpha(WHITE, 0.90),
+            Rgba {
+                a: 0.88,
+                ..dark_popover
+            },
+        ),
+        (
+            "attention-border",
+            alpha(0xD97706, 0.34),
+            alpha(0xFFB35C, 0.30),
+        ),
         // Actions and selection, from the accent.
         ("primary", accent, accent),
         (
             "primary-hover",
             mix(accent, rgb(BLACK), 0.08),
-            mix(accent, rgb(WHITE), 0.08),
+            mix(accent, rgb(WHITE), 0.05),
         ),
         ("primary-active", app.accent_pressed, app.accent_pressed),
         ("primary-foreground", on_accent(accent), on_accent(accent)),
+        (
+            "primary-disabled",
+            LIGHT_SECONDARY,
+            follow(screen, DARK_MUTED),
+        ),
+        ("primary-disabled-foreground", rgb(0x5E5C56), rgb(0x9A968C)),
         ("primary-text", light_text, dark_text),
         ("primary-soft", light_soft, dark_soft),
+        ("primary-border", soft(0.32), soft(0.42)),
+        ("primary-glow", soft(0.14), soft(0.18)),
+        ("pet-glow", alpha(BLACK, 0.0), soft(0.18)),
         ("selection", soft(0.22), soft(0.32)),
         ("ring", light_text, dark_text),
         // The terminal's own color: the theme's, dark.
@@ -572,7 +713,7 @@ pub fn colors(app: &AppTheme) -> Vec<(&'static str, Rgba, Rgba)> {
 /// border's width and the blur behind it, each as (light, dark) where it
 /// is a color.
 fn card_edge(dark_card: Rgba) -> ((Rgba, Rgba), (Rgba, Rgba), f32, f32) {
-    let none = alpha(BLACK, 0.0);
+    let _none = alpha(BLACK, 0.0);
     let strong = (alpha(INK, 0.18), alpha(WHITE, 0.16));
     let glass = (
         alpha(WHITE, 0.60),
@@ -582,7 +723,12 @@ fn card_edge(dark_card: Rgba) -> ((Rgba, Rgba), (Rgba, Rgba), f32, f32) {
         },
     );
     match SURFACE {
-        Surface::Plain => ((LIGHT_SURFACE, dark_card), (none, none), 0.0, 0.0),
+        Surface::Plain => (
+            (LIGHT_SURFACE, dark_card),
+            (alpha(INK, 0.08), alpha(WHITE, 0.09)),
+            0.5,
+            0.0,
+        ),
         Surface::Outline => ((LIGHT_SURFACE, dark_card), strong, 1.0, 0.0),
         Surface::Glass => (glass, strong, 0.5, 24.0),
     }
@@ -755,6 +901,8 @@ mod tests {
         let mut expected = vec![
             "background",
             "card",
+            "surface-elevated",
+            "surface-recessed",
             "card-foreground",
             "popover",
             "popover-foreground",
@@ -765,6 +913,8 @@ mod tests {
             "accent",
             "accent-foreground",
             "chrome",
+            "chrome-pill",
+            "chrome-pill-border",
             "scrim",
             "foreground",
             "muted-foreground",
@@ -779,6 +929,9 @@ mod tests {
             "primary-foreground",
             "primary-text",
             "primary-soft",
+            "primary-border",
+            "primary-glow",
+            "pet-glow",
             "selection",
             "success",
             "success-text",
@@ -790,19 +943,50 @@ mod tests {
             "info",
             "info-text",
             "info-soft",
+            "done",
+            "done-text",
+            "done-soft",
+            "agent-agy",
+            "agent-agy-soft",
+            "agent-claude",
+            "agent-claude-soft",
+            "agent-codex",
+            "agent-codex-soft",
+            "agent-gemini",
+            "agent-gemini-soft",
+            "agent-neutral",
+            "agent-neutral-soft",
+            "agent-blue",
+            "agent-blue-soft",
+            "agent-violet",
+            "agent-violet-soft",
+            "agent-teal",
+            "agent-teal-soft",
+            "agent-amber",
+            "agent-amber-soft",
             "destructive",
             "destructive-text",
             "destructive-soft",
             "terminal-bg",
             "key",
             "key-foreground",
+            "key-recessed",
+            "key-highlight",
             "key-pressed",
+            "key-border",
+            "key-shadow",
             "grid-line",
             "glass",
             "card-fill",
             "card-border",
+            "card-highlight",
+            "card-shadow",
+            "attention-border",
             "shadow-lg",
             "shadow-sm",
+            "pet-shadow",
+            "primary-disabled",
+            "primary-disabled-foreground",
         ];
         // A host key's face's hues (§4.13), each a pattern and a wash.
         expected.extend(FACES.iter().flat_map(|(strong, soft)| [*strong, *soft]));
@@ -836,20 +1020,22 @@ mod tests {
         };
         for (name, light, dark) in [
             ("background", "F3F2EE", "06070A"),
-            ("card", "FFFFFF", "13161C"),
+            ("card", "FFFFFF", "12141A"),
+            ("surface-elevated", "FAF9F5", "171A22"),
+            ("surface-recessed", "EAE7E0", "0B0D11"),
             ("popover", "FFFFFF", "1B1E25"),
             ("muted", "ECEBE6", "1E222A"),
             ("secondary", "E7E6E1", "262A33"),
-            ("thumb", "FFFFFF", "3A3F4A"),
+            ("thumb", "FFFFFF", "2F3544"),
             ("foreground", "16171B", "F2EFE8"),
             ("muted-foreground", "5E5C56", "A7A398"),
-            ("primary", "6C6BEF", "6C6BEF"),
-            ("primary-active", "5652D6", "5652D6"),
-            // Mid-tone: white reads at 4.2:1, black at 5:1 (4.5:1 for labels).
-            ("primary-foreground", "000000", "000000"),
+            ("primary", "5E5CE6", "5E5CE6"),
+            ("primary-active", "4A48C8", "4A48C8"),
+            // Deep enough for pure white at 5.06:1 at rest and 6.88:1 pressed.
+            ("primary-foreground", "FFFFFF", "FFFFFF"),
             // Derived (UI-DESIGN §2.3), as the spec's table has them.
-            ("primary-text", "4E4DEC", "8A89F2"),
-            ("primary-hover", "6362DC", "7877F0"),
+            ("primary-text", "4F4DE4", "8786EC"),
+            ("primary-hover", "5655D4", "6664E7"),
             ("success-text", "177346", "7FDB95"),
             ("destructive-text", "BC262C", "FF7B7B"),
         ] {
@@ -963,7 +1149,7 @@ mod tests {
                 for text in ["foreground", "muted-foreground", "primary-text"] {
                     check(text, on, *under, READABLE);
                 }
-                for status in ["success", "warning", "info", "destructive"] {
+                for status in ["success", "warning", "info", "done", "destructive"] {
                     let text = format!("{status}-text");
                     check(&text, on, *under, READABLE);
                     // A status's text on its own wash, laid on this surface.
@@ -996,12 +1182,48 @@ mod tests {
                 token(&colors, "warning"),
                 READABLE,
             );
-            // A filled button's label (large text).
+            // A filled button's label: 4.5:1 at rest, and at least WCAG AA
+            // large text (3:1) when hovered or pressed across every theme.
             check(
                 "primary-foreground",
                 "primary",
                 token(&colors, "primary"),
                 READABLE,
+            );
+            check(
+                "primary-foreground",
+                "primary-active",
+                token(&colors, "primary-active"),
+                3.0,
+            );
+            check(
+                "primary-foreground",
+                "primary-hover",
+                token(&colors, "primary-hover"),
+                3.0,
+            );
+            check(
+                "primary-disabled-foreground",
+                "primary-disabled",
+                token(&colors, "primary-disabled"),
+                READABLE,
+            );
+        }
+        // The flagship default theme (Signal Room) meets full WCAG AA (4.5:1)
+        // in every primary button state: rest, pressed, and light/dark hover.
+        let signal = colors(&AppTheme::SIGNAL_ROOM);
+        let fg = token(&signal, "primary-foreground");
+        for state in ["primary", "primary-active", "primary-hover"] {
+            let bg = token(&signal, state);
+            assert!(
+                contrast(fg.0, bg.0) >= READABLE,
+                "signalRoom {state} light: {:.2}:1",
+                contrast(fg.0, bg.0)
+            );
+            assert!(
+                contrast(fg.1, bg.1) >= READABLE,
+                "signalRoom {state} dark: {:.2}:1",
+                contrast(fg.1, bg.1)
             );
         }
     }
@@ -1017,11 +1239,16 @@ mod tests {
             (ink, ink),
             "Moshpit Classic's teal is pale"
         );
-        // Signal Room's periwinkle is mid-tone: white reads at 4.2:1 and
-        // ink at 4.3:1 on it, black at 5:1.
+        // Signal Room (#5E5CE6) keeps crisp pure white (5.06:1 at rest, 6.88:1 pressed).
         let signal = colors(&AppTheme::SIGNAL_ROOM);
         assert_eq!(
             token(&signal, "primary-foreground"),
+            (rgb(WHITE), rgb(WHITE))
+        );
+        // A mid-tone periwinkle (#6C6BEF: white 4.21:1, ink 4.3:1) falls back to black (4.99:1).
+        let mid_tone = colors(&custom("6C6BEF"));
+        assert_eq!(
+            token(&mid_tone, "primary-foreground"),
             (rgb(BLACK), rgb(BLACK))
         );
         // A deep accent keeps white.
@@ -1093,11 +1320,18 @@ mod tests {
         // Amber Console's screen is warm: its cards are warm too, as far
         // above it as Signal Room's are above Signal Room's screen.
         let amber = &built_ins()[3].1;
-        let card = token(&colors(amber), "card").1;
+        let amber_colors = colors(amber);
+        let card = token(&amber_colors, "card").1;
         assert!(
             card.r > card.b,
             "a warm theme's card is warm: {}",
             hex_string(card)
+        );
+        let pill = token(&amber_colors, "chrome-pill").1;
+        assert!(
+            pill.r > pill.b,
+            "a warm theme's chrome pill follows its hue: {}",
+            hex_string(pill)
         );
         let step = luminance(card) - luminance(amber.screen_bg);
         let signal_step = luminance(DARK_CARD) - luminance(SIGNAL_ROOM_SCREEN);
@@ -1114,7 +1348,16 @@ mod tests {
         match SURFACE {
             Surface::Plain => {
                 assert_eq!(fill, token(&colors, "card"));
-                assert_eq!((border.0.a, border.1.a), (0.0, 0.0));
+                assert_eq!(
+                    border.0,
+                    alpha(INK, 0.08),
+                    "light plain card keeps a subtle warm outline against paper"
+                );
+                assert_eq!(
+                    border.1,
+                    token(&colors, "border").1,
+                    "dark plain card has a subtle specular hairline"
+                );
             }
             Surface::Outline => assert_eq!(border, token(&colors, "border-strong")),
             Surface::Glass => assert_eq!(fill, token(&colors, "glass")),
@@ -1138,5 +1381,14 @@ mod tests {
         }
         assert!(tokens.number("card-border-width").is_some());
         assert!(tokens.number("card-blur").is_some());
+    }
+
+    #[test]
+    fn done_uses_electric_blue_distinct_from_working_green() {
+        let colors = colors(&AppTheme::SIGNAL_ROOM);
+        assert_eq!(token(&colors, "done"), token(&colors, "info"));
+        assert_eq!(token(&colors, "done-text"), token(&colors, "info-text"));
+        assert_ne!(token(&colors, "done"), token(&colors, "success"));
+        assert_ne!(token(&colors, "done-text"), token(&colors, "success-text"));
     }
 }

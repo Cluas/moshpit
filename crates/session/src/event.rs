@@ -698,6 +698,10 @@ pub enum EventKind {
         srtt_ms: f64,
         roaming: bool,
     },
+    /// Measured SSH protocol round-trip latency (ms) from a lightweight ping or probe.
+    SshRtt {
+        rtt_ms: f64,
+    },
     /// mosh's protocol counters (the pill's long-press popover), at most
     /// every [`crate::mosh_udp::DIAGNOSTICS_INTERVAL`] while they move.
     MoshDiagnostics(moshpit_mosh::Diagnostics),

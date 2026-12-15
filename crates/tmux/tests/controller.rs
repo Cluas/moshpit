@@ -515,7 +515,9 @@ fn a_relist_reads_the_windows_places_quietly() {
     assert_eq!(index_of_window(&rig, "@1"), 0);
     let sent = rig.since(from);
     assert!(
-        !sent.iter().any(|c| c.starts_with("capture-pane") || c == "display-message -p done"),
+        !sent
+            .iter()
+            .any(|c| c.starts_with("capture-pane") || c == "display-message -p done"),
         "{sent:?}"
     );
     assert!(!rig.controller.is_refreshing());
@@ -2111,4 +2113,39 @@ fn a_ping_the_channel_never_answers_is_not_alive() {
     let request = idle.with(|c, now| c.ping(now));
     assert_eq!(pongs(&idle), vec![(request, false)]);
     assert!(idle.commands.is_empty(), "nothing sent before an attach");
+}
+
+#[test]
+fn fresh_attach_and_manual_refresh_veil_the_active_pane() {
+    let mut rig = attached();
+    one_window(&mut rig, false, false);
+    let before = rig.view_actions("%0");
+    let initial_extend = before.iter().find_map(|action| match action {
+        ViewAction::ExtendCover { seconds } => Some(*seconds),
+        _ => None,
+    });
+    assert!(
+        initial_extend.is_some_and(|s| s >= 5.0),
+        "expected fresh attach ExtendCover >= 5.0s for backfill coverage, got {:?}",
+        before
+    );
+    rig.settle();
+    let seen_before = rig.view_actions("%0").len();
+    rig.with(|c, now| c.refresh(now));
+    let after = rig.view_actions("%0");
+    let refresh_views = &after[seen_before..];
+    assert!(
+        refresh_views
+            .iter()
+            .any(|action| matches!(action, ViewAction::VeilUnlessCovered)),
+        "expected refresh() to veil active pane before resync: {:?}",
+        refresh_views
+    );
+    assert!(
+        refresh_views
+            .iter()
+            .any(|action| matches!(action, ViewAction::ExtendCover { .. })),
+        "expected refresh() to extend cover on active pane: {:?}",
+        refresh_views
+    );
 }

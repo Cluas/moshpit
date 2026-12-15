@@ -59,6 +59,7 @@ pub mod agent_task;
 pub mod app_icon;
 pub mod boundary;
 pub mod channel;
+pub mod companion;
 pub mod connection_form;
 pub mod face;
 pub mod feedback;

@@ -85,7 +85,7 @@ fn the_keys_show_with_their_badges_fingerprints_and_hosts() {
         "old box",
         "RSA-3072",
         "unused since Mar 2026",
-        "Hardware-backed keys cannot be exported; every signature triggers Face ID.",
+        "Hardware-backed keys cannot be exported; Face ID protects signing when enabled.",
     ] {
         assert!(
             app.screen().shows(text),
@@ -206,10 +206,10 @@ fn keys_not_on_this_iphone_say_so_and_offer_import_again() {
         &page(vec![gone.clone(), enclave.clone()]),
     );
     app.wait_for("id:ssh-keys-missing").unwrap();
-    assert!(app.screen().shows("NOT ON THIS IPHONE"));
+    assert!(app.screen().shows("NOT ON THIS DEVICE"));
     assert!(
         app.screen()
-            .matches("label:work, ED25519, This key isn't on this iPhone, Used for nas")
+            .matches("label:work, ED25519, This key isn't on this device, Used for nas")
             .unwrap(),
         "{:?}",
         app.screen().texts()
@@ -251,7 +251,7 @@ fn keys_not_on_this_iphone_say_so_and_offer_import_again() {
     post(&mut app, &channel, &page(vec![gone]));
     app.wait_for("id:ssh-keys-missing").unwrap();
     assert!(
-        app.screen().shows("这台 iPhone 上没有这把密钥"),
+        app.screen().shows("这台设备上没有这把密钥"),
         "{:?}",
         app.screen().texts()
     );
@@ -509,7 +509,7 @@ mod picker {
             &picker(vec![saved("a", "laptop", None), gone.clone()], None),
         );
         app.wait_for("id:key-picker-key-g").unwrap();
-        assert!(app.screen().shows("This key isn't on this iPhone"));
+        assert!(app.screen().shows("This key isn't on this device"));
         let _ = app.press("id:key-picker-key-g");
         quiet(&told);
         post(&mut app, &channel, &picker(vec![gone], Some("g")));
@@ -594,7 +594,7 @@ mod picker {
         let (mut app, channel) = start(Screen::KeyPicker, zh_hans(), "key-picker");
         post(&mut app, &channel, &picker(vec![], None));
         app.wait_for("id:key-picker-empty-generate").unwrap();
-        for text in ["选择密钥", "取消", "直接粘贴 PEM…"] {
+        for text in ["选择密钥", "取消", "手动粘贴私钥…"] {
             assert!(
                 app.screen().shows(text),
                 "{text}: {:?}",
@@ -658,8 +658,6 @@ mod add {
             "PROTECTION",
             "Require Face ID",
             "Store in Secure Enclave",
-            "Fingerprint",
-            "—:—:—:—:—:—:—:—:—:—  (shown after generation)",
             "Generate",
         ] {
             assert!(
@@ -668,6 +666,8 @@ mod add {
                 app.screen().texts()
             );
         }
+        // No phantom placeholder fingerprint row before a key exists.
+        assert!(!app.screen().matches("id:add-key-fingerprint").unwrap());
         let method = natives.find("moshpit/segmented", "add-key-method").unwrap();
         assert_eq!(natives.prop(method, "selected"), Some(json!(0)));
         let face_id = natives.find("moshpit/switch", "add-key-face-id").unwrap();

@@ -88,8 +88,8 @@ pub mod catalog {
         AppTheme::built_in(
             "signal-room",
             "Signal Room",
-            "6C6BEF",
-            "5652D6",
+            "5E5CE6",
+            "4A48C8",
             "06070A",
             "030405",
         )

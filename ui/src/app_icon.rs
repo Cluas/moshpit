@@ -30,8 +30,10 @@ use crate::{
     screen::Screen,
     ui::{
         icon::{IconSize, Tone, icon},
+        motion::{Duration, SETTLE_CURVE, scale},
         notice::{BannerTone, banner},
-        page::page,
+        page::{content_width, page},
+        row::PADDING_X,
         tokens::{number, token},
         typography::TextToken,
     },
@@ -127,7 +129,9 @@ pub fn columns(width: f32) -> (usize, f32) {
 #[component]
 pub fn AppIconScreen(props: ScreenProps) -> impl IntoElement {
     let channel = Channel::find(props.surface.get_untracked());
-    let bar = BarMetrics::or_standard(channel.as_ref().and_then(|c| c.params().bar));
+    let params = channel.as_ref().map(|c| c.params()).unwrap_or_default();
+    let bar = BarMetrics::or_standard(params.bar);
+    let back_title = params.back.unwrap_or_else(|| t!("Settings"));
     let icons = signal(Vec::<Icon>::new());
     // None until the host's first post: then a later change of the pick
     // is felt.
@@ -167,12 +171,17 @@ pub fn AppIconScreen(props: ScreenProps) -> impl IntoElement {
         },
     )
     .into_element();
-    let note = TextToken::Footnote
-        .apply(text(t!(
-            "The icon is separate from the accent color, because iOS only allows switching between icons bundled with the app — a custom accent can't have matching artwork generated for it."
-        )))
-        .text_color(move || token("muted-foreground"))
-        .test_id("app-icon-note")
+    let note = view()
+        .w_full()
+        .px(px(PADDING_X))
+        .child(
+            TextToken::Footnote
+                .apply(text(t!(
+                    "The icon is separate from the accent color, because iOS only allows switching between icons bundled with the app — a custom accent can't have matching artwork generated for it."
+                )))
+                .text_color(move || token("muted-foreground"))
+                .test_id("app-icon-note"),
+        )
         .into_element();
     view()
         .flex_1()
@@ -187,7 +196,7 @@ pub fn AppIconScreen(props: ScreenProps) -> impl IntoElement {
         ))
         .child(nav_bar::nav_bar(nav_bar::NavBar {
             metrics: bar,
-            back_title: t!("Settings"),
+            back_title,
             title: nav_bar::fixed(t!("App Icon")),
             leading: None,
             trailing: Vec::new(),
@@ -211,9 +220,10 @@ fn grid(
     selected: Signal<Option<String>>,
     pick: impl Fn(String) + Clone + 'static,
 ) -> impl IntoElement {
-    // A hair under the exact width, so the last column never wraps on a
+    // A hair under the exact width inside the centered page column (capped at
+    // `content-max-width` on iPad), so the last column never wraps on a
     // rounding error.
-    let column = move || px(columns(window().width.0 - 2.0 * number("space-page")).1 - 0.01);
+    let column = move || px(columns(content_width()).1 - 0.01);
     view()
         .w_full()
         .flex_row()
@@ -243,10 +253,13 @@ fn cell(
         let id = id.clone();
         computed(move || selected.with(|s| s.as_deref() == Some(id.as_str())))
     };
+    let reduced = reduce_motion();
     view()
         .w(width)
         .items_center()
         .gap(px(NAME_GAP))
+        .rounded(px(number("radius")))
+        .border_curve(BorderCurve::Continuous)
         .role(AccessibilityRole::Button)
         .label(icon.name.clone())
         .accessibility_state(move || AccessibilityState {
@@ -254,7 +267,19 @@ fn cell(
             ..AccessibilityState::default()
         })
         .test_id(&format!("app-icon-{id}"))
-        .active(|s| s.opacity(0.6))
+        .transition()
+        .duration(move || Duration::Fast.ms())
+        .ease_bezier(
+            SETTLE_CURVE[0],
+            SETTLE_CURVE[1],
+            SETTLE_CURVE[2],
+            SETTLE_CURVE[3],
+        )
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || token("ring")))
+        .active(move |s| {
+            let s = if reduced { s } else { s.scale(scale::PRESS) };
+            s.opacity(0.75)
+        })
         .on_press(move || pick(id.clone()))
         .child(
             view()
@@ -322,20 +347,17 @@ pub fn thumbnail(icon: &Icon, side: f32) -> impl IntoElement {
     rounded(view())
         .w(px(side))
         .h(px(side))
-        .shadow([nsh_core::BoxShadow {
-            offset_x: px(0.0),
-            offset_y: px(side * 0.03),
-            // SwiftUI's shadow radius is Core Animation's, half CSS's blur.
-            blur: px(2.0 * side * 0.08),
-            spread: px(0.0),
-            color: nsh_core::Color::from(nsh_core::color::Rgba {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: 0.3,
-            }),
-            inset: false,
-        }])
+        .style_with(move |s| {
+            s.shadow([nsh_core::BoxShadow {
+                offset_x: px(0.0),
+                offset_y: px(side * 0.03),
+                // SwiftUI's shadow radius is Core Animation's, half CSS's blur.
+                blur: px(2.0 * side * 0.08),
+                spread: px(0.0),
+                color: color(token("shadow-sm")).into(),
+                inset: false,
+            }])
+        })
         .child(
             rounded(view())
                 .absolute()

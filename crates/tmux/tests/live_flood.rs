@@ -25,7 +25,17 @@ impl Server {
     fn start() -> Server {
         let socket = format!("moshpit-b739-{}", std::process::id());
         let server = Server { socket };
-        server.tmux(&["new-session", "-d", "-s", "main", "-x", "120", "-y", "40", "sh"]);
+        server.tmux(&[
+            "new-session",
+            "-d",
+            "-s",
+            "main",
+            "-x",
+            "120",
+            "-y",
+            "40",
+            "sh",
+        ]);
         server
     }
 
@@ -40,7 +50,16 @@ impl Server {
 
     fn client(&self) -> (Child, ChildStdin, Receiver<(Instant, Vec<u8>)>) {
         let mut child = Command::new("tmux")
-            .args(["-L", &self.socket, "-f", "/dev/null", "-C", "attach", "-t", "main"])
+            .args([
+                "-L",
+                &self.socket,
+                "-f",
+                "/dev/null",
+                "-C",
+                "attach",
+                "-t",
+                "main",
+            ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -88,7 +107,9 @@ impl Phone {
     /// One turn of the app's loop: what tmux sent, then the commands.
     fn turn(&mut self) {
         while let Ok((at, bytes)) = self.rx.try_recv() {
-            if bytes.windows(8).any(|w| w == b"%output ") {
+            if bytes.windows(8).any(|w| w == b"%output ")
+                || bytes.windows(17).any(|w| w == b"%extended-output ")
+            {
                 self.output_bytes += bytes.len();
                 self.last_output = Some(at);
             }
@@ -107,7 +128,9 @@ impl Phone {
                     self.last_keys = Some(Instant::now());
                 }
                 let line = format!("{command}\n");
-                self.stdin.write_all(line.as_bytes()).expect("tmux's client takes it");
+                self.stdin
+                    .write_all(line.as_bytes())
+                    .expect("tmux's client takes it");
             }
         }
     }
@@ -139,7 +162,9 @@ fn a_ctrl_c_stops_a_flood() {
     let now = phone.now();
     phone.controller.begin_control_mode(now);
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !(phone.controller.snapshot().is_attached && phone.controller.snapshot().active_pane_id.is_some()) {
+    while !(phone.controller.snapshot().is_attached
+        && phone.controller.snapshot().active_pane_id.is_some())
+    {
         assert!(Instant::now() < deadline, "the phone attached");
         phone.pump_for(20);
     }
@@ -156,16 +181,28 @@ fn a_ctrl_c_stops_a_flood() {
     let now = phone.now();
     phone.controller.view_input(&pane, b"\x03", now);
     phone.write_commands();
-    let left = phone.last_keys.expect("the key went").duration_since(pressed);
+    let left = phone
+        .last_keys
+        .expect("the key went")
+        .duration_since(pressed);
     // Until a quiet 500 ms.
     loop {
         phone.pump_for(50);
-        if phone.last_output.is_some_and(|at| at.elapsed() > Duration::from_millis(500)) {
+        if phone
+            .last_output
+            .is_some_and(|at| at.elapsed() > Duration::from_millis(500))
+        {
             break;
         }
-        assert!(pressed.elapsed() < Duration::from_secs(20), "the flood never stopped");
+        assert!(
+            pressed.elapsed() < Duration::from_secs(20),
+            "the flood never stopped"
+        );
     }
-    let stopped = phone.last_output.unwrap().saturating_duration_since(pressed);
+    let stopped = phone
+        .last_output
+        .unwrap()
+        .saturating_duration_since(pressed);
     let after = phone.output_bytes - before;
     eprintln!(
         "flood {:.1} MB/s; the ^C left in {:?}; output stopped {:?} after it, {} KB of %output after it",
@@ -175,5 +212,8 @@ fn a_ctrl_c_stops_a_flood() {
         after / 1024
     );
     assert!(left < Duration::from_millis(5), "the key waited {left:?}");
-    assert!(stopped < Duration::from_secs(1), "the flood went on {stopped:?}");
+    assert!(
+        stopped < Duration::from_secs(1),
+        "the flood went on {stopped:?}"
+    );
 }

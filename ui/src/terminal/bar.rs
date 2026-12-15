@@ -47,6 +47,104 @@ pub(crate) fn height(compact: bool) -> f32 {
 /// the bar's row.
 const PIECE: f32 = 36.0;
 
+/// What sits on the right side of the top bar: optional background agent
+/// radar pulse badge + the transport pill (without leaving any trailing gap
+/// when no background agents are active).
+fn trailing_actions(ctx: Ctx) -> AnyElement {
+    view()
+        .flex_row()
+        .items_center()
+        .flex_shrink_0()
+        .child(radar_badge(ctx.clone()))
+        .child(pill(ctx))
+        .into_element()
+}
+
+/// Pulsing radar pill in the terminal bar whenever other panes or other
+/// hosts have an agent needing attention or working.
+fn radar_badge(ctx: Ctx) -> AnyElement {
+    let counts = {
+        let ctx = ctx.clone();
+        computed(move || {
+            ctx.chrome
+                .with(|c| (c.other_attention_count, c.other_working))
+        })
+    };
+    dynamic(move || {
+        let (attention, working) = counts.get();
+        if attention == 0 && working == 0 {
+            return view().into_element();
+        }
+        let ctx = ctx.clone();
+        untracked(move || {
+            let is_attention = attention > 0;
+            let count = if is_attention { attention } else { working };
+            let status = if is_attention {
+                Status::Attention
+            } else {
+                Status::Working
+            };
+            let bg_tok = if is_attention {
+                "warning-soft"
+            } else {
+                "primary-soft"
+            };
+            let border_tok = if is_attention {
+                "warning-text"
+            } else {
+                "primary-border"
+            };
+            let text_tok = if is_attention {
+                "warning-text"
+            } else {
+                "primary-text"
+            };
+            let spoken = if is_attention {
+                crate::plural!("%lld agent waiting", count as i64)
+            } else {
+                crate::plural!("%lld agent working", count as i64)
+            };
+            capsule(view())
+                .mr(px(6.0))
+                .min_w(px(44.0))
+                .px(px(10.0))
+                .justify_center()
+                .gap(px(5.0))
+                .bg(move || token(bg_tok))
+                .border_color(move || token(border_tok))
+                .flex_shrink_0()
+                .hit_slop(EdgeInsets {
+                    top: Points((TARGET - PIECE) / 2.0),
+                    right: Points(0.0),
+                    bottom: Points((TARGET - PIECE) / 2.0),
+                    left: Points(0.0),
+                })
+                .role(AccessibilityRole::Button)
+                .label(spoken)
+                .hint(t!("Show all active agents"))
+                .test_id("terminal-radar-badge")
+                .active(|s| s.opacity(CAPSULE_PRESSED))
+                .on_press(move || {
+                    ctx.overview_scope.set(super::overview::Scope::Agents);
+                    ctx.overview.set(true);
+                })
+                .child(status_dot(status))
+                .child(
+                    line(
+                        count.to_string(),
+                        Design::Monospaced,
+                        12.0,
+                        FontWeight::SEMIBOLD,
+                    )
+                    .tabular_nums()
+                    .text_color(move || token(text_tok)),
+                )
+                .into_element()
+        })
+    })
+    .into_element()
+}
+
 /// The bar's capsule: [`PIECE`] tall, its words 12 pt in from its ends,
 /// `chrome` under a `border-strong` hairline (back's circle, an
 /// [`IconVariant::Capsule`] button, is drawn the same).
@@ -57,9 +155,9 @@ fn capsule(view: View) -> View {
         .px(px(12.0))
         .rounded_full()
         .border_curve(BorderCurve::Continuous)
-        .bg(move || token("chrome"))
+        .bg(move || token("chrome-pill"))
         .border(px(0.5))
-        .border_color(move || token("border-strong"))
+        .border_color(move || token("chrome-pill-border"))
 }
 
 /// The bar.
@@ -85,8 +183,8 @@ pub(crate) fn top_bar(ctx: Ctx) -> AnyElement {
                     .gap(px(8.0))
                     .px(px(16.0))
                     .child(leading_button(ctx.clone()))
-                    .child(pill(ctx.clone()))
-                    .child(breadcrumb(ctx.clone())),
+                    .child(breadcrumb(ctx.clone()))
+                    .child(trailing_actions(ctx.clone())),
             ),
         )
         // The hairline at the bar's bottom, over it.
@@ -156,11 +254,17 @@ fn anchored(view: View, ctx: Ctx, name: &'static str, target: ElementRef) -> Vie
 
 /// Back, or the iPad's sidebar toggle: a circle of the capsules' height
 /// ([`PIECE`]) on their surface, its symbol their words' size, its target
-/// the system's 44 pt (the button's own slop).
+/// the system's 44 pt (the button's own slop). When another host has an
+/// agent waiting (`other_attention`), an amber badge lights on the back
+/// button and a long press opens the cross-host quick switcher.
 fn leading_button(ctx: Ctx) -> AnyElement {
     let sidebar = {
         let ctx = ctx.clone();
         computed(move || ctx.chrome.with(|c| c.sidebar))
+    };
+    let attention = {
+        let ctx = ctx.clone();
+        computed(move || ctx.chrome.with(|c| !c.sidebar && c.other_attention))
     };
     dynamic(move || {
         let sidebar = sidebar.get();
@@ -176,12 +280,36 @@ fn leading_button(ctx: Ctx) -> AnyElement {
             } else {
                 ("chevron.left", t!("Back"), "terminal-back", Intent::Back)
             };
-            icon_button(symbol, label)
+            let btn = icon_button(symbol, label)
                 .variant(IconVariant::Capsule)
                 .size(IconButtonSize::Chrome)
                 .test_id(id)
-                .on_press(ctx.asking(intent))
-                .into_element()
+                .on_press(ctx.asking(intent));
+            let mut slot = view().relative().flex_shrink_0().child(btn);
+            if !sidebar {
+                slot = slot
+                    .on_long_press(ctx.asking(Intent::SwitchHost))
+                    .child(when(
+                        move || attention.get(),
+                        move || {
+                            view()
+                                .absolute()
+                                .top(px(1.0))
+                                .right(px(1.0))
+                                .w(px(8.0))
+                                .h(px(8.0))
+                                .rounded_full()
+                                .bg(move || token("warning"))
+                                .border(px(1.5))
+                                .border_color(move || token("chrome"))
+                                .pointer_events(PointerEvents::None)
+                                .accessibility_elements_hidden(true)
+                                .test_id("terminal-back-attention")
+                                .into_element()
+                        },
+                    ));
+            }
+            slot.into_element()
         })
     })
     .into_element()
@@ -208,13 +336,15 @@ fn pill_status(kind: PillKind, state: LinkState) -> Status {
 }
 
 /// How long a dropped state must stand before the capsule's word says so:
-/// a reconnect that lasts under a second never shoves the bar.
-const LABEL_DEBOUNCE: Duration = Duration::from_millis(800);
+/// 500 ms lets transient handshakes stay calm while giving 0.5 s status
+/// clarity on real stalls or drops.
+const LABEL_DEBOUNCE: Duration = Duration::from_millis(500);
 
 /// The transport capsule (`TransportPill`, StatusCapsule): the dot follows
-/// the link at once; the word changes only for `offline`, and only once it
-/// has stood for a beat. A press asks to switch SSH ⇄ mosh; held, mosh's
-/// live counters.
+/// the link at once; the word and surface tint distinguish live, roaming /
+/// reconnecting, and offline within 500 ms. A press opens the unified
+/// connection health card when enabled (or asks to switch SSH ⇄ mosh);
+/// held, opens diagnostics.
 fn pill(ctx: Ctx) -> AnyElement {
     let kind = {
         let ctx = ctx.clone();
@@ -239,16 +369,37 @@ fn pill(ctx: Ctx) -> AnyElement {
             }
         }
     });
-    let word = computed(move || match shown.get() {
-        LinkState::Offline => t!("offline"),
-        _ => pill_word(kind.get()).to_owned(),
+    let switching_to = {
+        let ctx = ctx.clone();
+        computed(move || ctx.chrome.with(|c| c.switching_to))
+    };
+    let word = computed(move || {
+        if let Some(target) = switching_to.get() {
+            return format!("{}…", pill_word(target));
+        }
+        match shown.get() {
+            LinkState::Offline => t!("offline"),
+            LinkState::Reconnecting => t!("reconnecting"),
+            _ => pill_word(kind.get()).to_owned(),
+        }
+    });
+    let visual_state = computed(move || {
+        if switching_to.get().is_some() {
+            LinkState::Connecting
+        } else {
+            state.get()
+        }
     });
     let mosh = {
         let ctx = ctx.clone();
         computed(move || ctx.chrome.with(|c| c.mosh))
     };
+    let health_card = {
+        let ctx = ctx.clone();
+        computed(move || ctx.chrome.with(|c| c.health_card))
+    };
     let dot = dynamic(move || {
-        let status = pill_status(kind.get(), state.get());
+        let status = pill_status(kind.get(), visual_state.get());
         untracked(move || {
             // The spinner takes 16 pt; a dot 8: one slot for both.
             view()
@@ -261,6 +412,19 @@ fn pill(ctx: Ctx) -> AnyElement {
         })
     });
     capsule(view())
+        .px(px(10.0))
+        .bg(move || match (visual_state.get(), kind.get()) {
+            (LinkState::Offline, _) => token("destructive-soft"),
+            (LinkState::Reconnecting | LinkState::Connecting, _)
+            | (LinkState::Live, PillKind::MoshRoaming) => token("warning-soft"),
+            (LinkState::Live, _) => token("chrome-pill"),
+        })
+        .border_color(move || match (visual_state.get(), kind.get()) {
+            (LinkState::Offline, _) => token("destructive-text"),
+            (LinkState::Reconnecting | LinkState::Connecting, _)
+            | (LinkState::Live, PillKind::MoshRoaming) => token("warning-text"),
+            (LinkState::Live, _) => token("chrome-pill-border"),
+        })
         .flex_shrink_0()
         .hit_slop(EdgeInsets {
             top: Points((TARGET - PIECE) / 2.0),
@@ -268,21 +432,33 @@ fn pill(ctx: Ctx) -> AnyElement {
             bottom: Points((TARGET - PIECE) / 2.0),
             left: Points(0.0),
         })
-        .gap(px(8.0))
+        .gap(px(6.0))
         .role(AccessibilityRole::Button)
         .label(move || word.get())
-        .hint(t!("Double tap to switch between SSH and Mosh"))
+        .hint(move || {
+            if health_card.get() {
+                t!("Shows connection health and transport options")
+            } else {
+                t!("Double tap to switch between SSH and Mosh")
+            }
+        })
         .test_id("terminal-transport-switch")
         .anchored(ctx.clone(), "pill", ctx.pill)
         .active(|s| s.opacity(CAPSULE_PRESSED))
         .on_press({
             let ctx = ctx.clone();
-            move || confirm_switch(&ctx)
+            move || {
+                if health_card.get_untracked() {
+                    ctx.ask(Intent::Diagnostics);
+                } else {
+                    confirm_switch(&ctx);
+                }
+            }
         })
         .on_long_press({
             let ctx = ctx.clone();
             move || {
-                if mosh.get_untracked() {
+                if mosh.get_untracked() || health_card.get_untracked() {
                     ctx.ask(Intent::Diagnostics)
                 }
             }
@@ -295,7 +471,12 @@ fn pill(ctx: Ctx) -> AnyElement {
                 13.0,
                 FontWeight::NORMAL,
             )
-            .text_color(move || token("foreground"))
+            .text_color(move || match (visual_state.get(), kind.get()) {
+                (LinkState::Offline, _) => token("destructive-text"),
+                (LinkState::Reconnecting | LinkState::Connecting, _)
+                | (LinkState::Live, PillKind::MoshRoaming) => token("warning-text"),
+                (LinkState::Live, _) => token("foreground"),
+            })
             .flex_shrink_0(),
         )
         .into_element()
@@ -428,6 +609,7 @@ fn breadcrumb(ctx: Ctx) -> AnyElement {
             Some(plan) => {
                 let names = plan.names(&t!("agent"));
                 capsule(view())
+                    .px(px(0.0))
                     .absolute()
                     .left(px(0.0))
                     .top(px(0.0))
@@ -470,6 +652,7 @@ fn breadcrumb(ctx: Ctx) -> AnyElement {
         })
     };
     let shown = capsule(view())
+        .px(px(0.0))
         .flex_shrink(1.0)
         .min_w(px(0.0))
         .relative()
@@ -491,13 +674,14 @@ fn breadcrumb(ctx: Ctx) -> AnyElement {
                 .disabled(move || retained.get())
                 .child(content),
         );
-    // The room left in the bar, the capsule at its start.
+    // The room left in the bar, the capsule centered between back and pill.
     view()
         .flex_1()
         .min_w(px(0.0))
         .relative()
         .flex_row()
         .items_center()
+        .justify_center()
         .on_layout(move |b: &Bounds<Points>| {
             if (room.get_untracked() - b.size.width.0).abs() > 0.25 {
                 room.set(b.size.width.0);
@@ -513,29 +697,62 @@ const TARGET: f32 = 44.0;
 /// The room between a segment and a `›`.
 const GAP: f32 = 6.0;
 
-/// A segment's box: its target. It reaches past `content` on each side by
-/// the row's gap and half a `›` (`separator`: a `›`'s width, as laid out),
-/// to the separator's middle, so a tap between two segments goes to the
-/// nearer one (at the row's ends, that far into the capsule's padding);
-/// and 4 pt above and below the capsule. Negative margins give the room
-/// back, so the words and the separators stay where they were; a segment
-/// shorter than the target (a window called `1`) widens just enough for
-/// its box to be [`TARGET`] wide. When the capsule is short of room it
-/// shrinks by `shrink` (NSH's items don't by default), down to its target,
-/// its words truncating.
-fn segment_box(content: AnyElement, separator: Signal<f32>, shrink: f32) -> View {
-    let reach = move || GAP + separator.get() / 2.0;
-    view()
+/// A segment's box: its target. Horizontal padding inside each segment supplies
+/// `GAP + separator/2` toward each adjacent `›` and the capsule's `12 pt` outer
+/// padding on the ends, while `.min_w(TARGET)` ensures even narrow segments meet
+/// the 44 pt hit target without negative horizontal margins (which would make Taffy
+/// reserve trailing slack inside the capsule). When `has_left_sep` is true, the
+/// leading `›` is positioned across the left seam at `-separator / 2` so it
+/// occupies zero flex width without needing a zero-width view wrapper.
+fn segment_box(
+    content: AnyElement,
+    separator_width: Signal<f32>,
+    shrink: f32,
+    has_left_sep: bool,
+    has_right_sep: bool,
+) -> View {
+    const CAPSULE_PAD: f32 = 12.0;
+    let reach_l = move || {
+        if has_left_sep {
+            GAP + separator_width.get() / 2.0
+        } else {
+            CAPSULE_PAD
+        }
+    };
+    let reach_r = move || {
+        if has_right_sep {
+            GAP + separator_width.get() / 2.0
+        } else {
+            CAPSULE_PAD
+        }
+    };
+    let mut box_view = view()
+        .relative()
         .flex_shrink(shrink)
+        .min_w(px(TARGET))
         .flex_row()
         .items_center()
         .justify_center()
-        .min_w(px(TARGET))
         .h(px(TARGET))
-        .px(move || px(reach()))
-        .mx(move || px(-reach()))
+        .pl(move || px(reach_l()))
+        .pr(move || px(reach_r()))
         .my(px(-(TARGET - PIECE) / 2.0))
-        .child(content)
+        .child(view().min_w(px(0.0)).flex_shrink(1.0).child(content));
+    if has_left_sep {
+        box_view = box_view.child(
+            view()
+                .absolute()
+                .left(move || px(-separator_width.get() / 2.0))
+                .top(px(0.0))
+                .bottom(px(0.0))
+                .flex_row()
+                .items_center()
+                .pointer_events(PointerEvents::None)
+                .accessibility_elements_hidden(true)
+                .child(separator(Some(separator_width))),
+        );
+    }
+    box_view
 }
 
 /// The segments in a row; `named`: the session segment spells its name
@@ -546,15 +763,22 @@ fn row(plan: &Crumbs, names: &super::model::Names, named: bool, ctx: Option<Ctx>
     // The remembered plan's segments are inert: the controller they would
     // navigate is being rebuilt.
     let live = plan.live;
-    // A `›`'s width, as laid out: how far the targets reach.
-    let separator_width = signal(0.0_f32);
+    // A `›`'s width, seeded from metrics and refined on layout so pass 1 never
+    // over-expands `min_w(TARGET)` before `separator` measures.
+    let separator_width = signal(measure_text("400 15px system-ui", "›").0.max(5.0));
+    let has_pane = names.pane.is_some();
     // The session and the window give up room first; the pane, the name
     // that matters most, last. Its factor is 1, not a fraction: a lone
     // item still shrinking with a factor under 1 takes only that fraction
     // of what is short (CSS's rule), and the pane ran past the capsule.
     let button = |crumb: Crumb, label: String, content: AnyElement| -> AnyElement {
         let shrink = if crumb == Crumb::Pane { 1.0 } else { 1000.0 };
-        let target = segment_box(content, separator_width, shrink);
+        let (left_sep, right_sep) = match crumb {
+            Crumb::Session => (false, true),
+            Crumb::Window => (true, has_pane),
+            Crumb::Pane => (true, false),
+        };
+        let target = segment_box(content, separator_width, shrink, left_sep, right_sep);
         match &ctx {
             Some(ctx) => {
                 let target = target
@@ -636,19 +860,14 @@ fn row(plan: &Crumbs, names: &super::model::Names, named: bool, ctx: Option<Ctx>
     let mut row = view()
         .flex_row()
         .items_center()
-        .gap(px(GAP))
+        .gap(px(0.0))
         .min_w(px(0.0))
         .flex_shrink(1.0)
         .child(session)
-        .child(separator(Some(separator_width)))
         .child(window);
     if let Some(pane) = &names.pane {
         let label = names.pane_label.clone().unwrap_or_else(|| pane.clone());
-        row = row.child(separator(Some(separator_width))).child(button(
-            Crumb::Pane,
-            label,
-            agent_segment(pane, plan.signal),
-        ));
+        row = row.child(button(Crumb::Pane, label, agent_segment(pane, plan.signal)));
     }
     row.into_element()
 }
@@ -707,14 +926,17 @@ fn agent_segment(name: &str, signal: Option<AgentSignal>) -> AnyElement {
         })
         .transition_colors()
         .duration(Motion::Base.ms())
-        .child(segment_text(
-            name.to_owned(),
-            if waiting {
-                "warning-text"
-            } else {
-                "foreground"
-            },
-        ));
+        .child(
+            segment_text(
+                name.to_owned(),
+                if waiting {
+                    "warning-text"
+                } else {
+                    "foreground"
+                },
+            )
+            .font_weight(FontWeight::MEDIUM),
+        );
     if let Some(signal) = signal {
         segment = segment.child(status_dot(match signal {
             AgentSignal::Attention => Status::Attention,
@@ -754,6 +976,7 @@ fn identity(ctx: &Ctx) -> AnyElement {
         .chrome
         .with_untracked(|c| (c.user.clone(), c.host.clone(), c.mux));
     let mut row = view()
+        .px(px(12.0))
         .flex_shrink(1.0)
         .min_w(px(0.0))
         .flex_row()

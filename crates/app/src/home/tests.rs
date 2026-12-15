@@ -11,7 +11,7 @@ use moshpit_session::{
 };
 use moshpit_tmux::model as tmux;
 use moshpit_ui::home::Message;
-use moshpit_ui::home::model::{FailureReason, Link, Mux, Transport};
+use moshpit_ui::home::model::{FailureReason, Link, Mux, QuietFailureReason, Transport};
 
 use super::*;
 use moshpit_ui::ui::mark::Face;
@@ -31,6 +31,7 @@ fn saved(id: &str, name: &str) -> SavedConnection {
         tmux: true,
         disconnecting: false,
         via_gone: false,
+        quiet_failure: None,
         session: None,
     }
 }
@@ -387,7 +388,9 @@ fn a_stamp_whose_agent_is_gone_or_only_idle_is_done_on_home() {
     // %2: stamped working, its foreground the shell again (the fixture's).
     // %3: stamped attention while claude runs: still waiting.
     // %4: stamped attention by the idle reminder.
-    tmux.snapshot.panes.insert("%4".into(), tmux::PaneInfo::placeholder("%4", "@2"));
+    tmux.snapshot
+        .panes
+        .insert("%4".into(), tmux::PaneInfo::placeholder("%4", "@2"));
     tmux.agent_hooks.insert(
         "%4".to_owned(),
         moshpit_tmux::hooks::AgentHook {
@@ -409,9 +412,21 @@ fn a_stamp_whose_agent_is_gone_or_only_idle_is_done_on_home() {
             .find(|h| h.pane == pane)
             .and_then(|h| h.state.clone())
     };
-    assert_eq!(state("%2").as_deref(), Some("done"), "an agent back at its shell is done");
-    assert_eq!(state("%3").as_deref(), Some("attention"), "an agent asking is still waiting");
-    assert_eq!(state("%4").as_deref(), Some("done"), "an idle reminder is not a question");
+    assert_eq!(
+        state("%2").as_deref(),
+        Some("done"),
+        "an agent back at its shell is done"
+    );
+    assert_eq!(
+        state("%3").as_deref(),
+        Some("attention"),
+        "an agent asking is still waiting"
+    );
+    assert_eq!(
+        state("%4").as_deref(),
+        Some("done"),
+        "an idle reminder is not a question"
+    );
 }
 
 /// Android sent herdr's stamps with no time; Swift took the monitor's.
@@ -816,6 +831,20 @@ fn the_card_flags_come_from_the_view_and_the_host() {
     );
     assert_eq!(card.transport, Transport::Live);
     assert!(!card.degraded && card.connected_at.is_none());
+}
+
+#[test]
+fn saved_quiet_failure_shows_without_session_and_clears_with_session() {
+    let mut c = saved(STUDIO, "studio");
+    c.quiet_failure = Some(QuietFailureReason::Dns);
+    let card = &build(&[c.clone()], &no_monitor).connections[0];
+    assert_eq!(card.link, Link::Saved);
+    assert_eq!(card.quiet_failure, Some(QuietFailureReason::Dns));
+
+    c.session = Some(view(SessionState::Connecting));
+    let active_card = &build(&[c], &no_monitor).connections[0];
+    assert_eq!(active_card.link, Link::Connecting);
+    assert_eq!(active_card.quiet_failure, None);
 }
 
 // MARK: - A host's face (§4.13)

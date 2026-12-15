@@ -273,7 +273,7 @@ fn saved_row(key: PickerKey, selected: Signal<Option<String>>, tell: Tell, toast
         move || selected.with(|s| s.as_deref() == Some(id.as_str()))
     };
     let meta = match &key.refused {
-        _ if key.missing => t!("This key isn't on this iPhone"),
+        _ if key.missing => t!("This key isn't on this device"),
         Some(kind) => t!("Can't sign in with %@ keys yet", arg1 = kind),
         None => key.badge.clone(),
     };

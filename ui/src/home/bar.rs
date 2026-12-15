@@ -343,7 +343,11 @@ pub fn large_bar(
                 .test_id("nav-bar")
                 .child(nav_bar::edge_look(metrics, glass, || true, &edge))
                 .child(large_title(metrics, title, &offset, &pull, motion))
-                .child(view().pt_safe_area().child(inline_row))
+                .child(
+                    view()
+                        .pt(move || px(safe_area().top.0 + nav_bar::sheet_top_inset(metrics)))
+                        .child(inline_row),
+                )
         })
     })
 }

@@ -473,6 +473,13 @@ fn look(view: &PetView) -> Option<Look> {
     view.pet.as_ref().and_then(|p| p.look())
 }
 
+/// Whether the companion draws a figure on its perched card.
+pub(crate) fn visible(view: Option<&PetView>) -> bool {
+    view.is_some_and(|v| {
+        v.shown && v.style != Style::Minimal && (v.egg.is_some() || look(v).is_some())
+    })
+}
+
 /// What the perch shows for `view` in `pose`; none while the companion is
 /// off or minimal.
 fn figure(view: &PetView, pose: Pose) -> Option<Figure> {
@@ -509,6 +516,7 @@ pub(crate) fn on(ctx: Ctx, at: Perch, child: AnyElement) -> AnyElement {
         pet.cards.borrow_mut().push((id, at.clone(), card));
         cleanup(move || pet.cards.borrow_mut().retain(|(i, ..)| *i != id));
     }
+    let pet = ctx.pet.clone();
     view()
         .w_full()
         .relative()
@@ -517,6 +525,38 @@ pub(crate) fn on(ctx: Ctx, at: Perch, child: AnyElement) -> AnyElement {
         .z_index(move || if here.get() && moving.get() { 2 } else { 0 })
         .on_layout(move |b: &Bounds<Points>| width.set(b.size.width.0))
         .child(child)
+        .child(when(
+            move || here.get() && !moving.get(),
+            move || {
+                let pet = pet.clone();
+                view()
+                    .absolute()
+                    .top(px(0.0))
+                    .right(move || {
+                        px(FROM_END - x_of(pet.spot(), width.get()) + (TARGET - 28.0) / 2.0)
+                    })
+                    .w(px(28.0))
+                    .h(px(6.0))
+                    .items_center()
+                    .pointer_events(PointerEvents::None)
+                    .child(
+                        view()
+                            .w(px(28.0))
+                            .h(px(3.0))
+                            .rounded_full()
+                            .bg(move || token("pet-glow")),
+                    )
+                    .child(
+                        view()
+                            .mt(px(-2.0))
+                            .w(px(20.0))
+                            .h(px(3.0))
+                            .rounded_full()
+                            .bg(move || token("pet-shadow")),
+                    )
+                    .into_element()
+            },
+        ))
         .child(when(
             move || here.get(),
             move || perched(ctx.clone(), width),

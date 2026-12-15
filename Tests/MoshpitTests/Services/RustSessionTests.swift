@@ -44,6 +44,9 @@ final class FakeCoreSessions: CoreSessionsProtocol, @unchecked Sendable {
     func switchToSsh(session: UInt64) {}
     var repainted: [UInt64] = []
     func repaint(session: UInt64) { repainted.append(session) }
+    func probeRtt(session: UInt64) {}
+    var promoted: [UInt64] = []
+    func promoteInteractive(session: UInt64) { promoted.append(session) }
     /// What the core refuses of tmux, as the core would (crates/session
     /// `TmuxAction::refusal`): nothing is recorded as sent then.
     var refuseTmux: ((TmuxIntent) -> TmuxRefused?)?

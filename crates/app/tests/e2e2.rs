@@ -141,7 +141,10 @@ impl Driver {
     }
 
     fn step(&mut self, name: &str) {
-        eprintln!("[+{:>6.2}s] step: {name}", self.started.elapsed().as_secs_f32());
+        eprintln!(
+            "[+{:>6.2}s] step: {name}",
+            self.started.elapsed().as_secs_f32()
+        );
         self.step = name.to_owned();
     }
 
@@ -163,6 +166,7 @@ impl Driver {
             tmux: true,
             disconnecting: false,
             via_gone: false,
+            quiet_failure: None,
             session: Some(view.clone()),
         }];
         let input = HomeInput {
@@ -250,7 +254,10 @@ impl Driver {
                 _ => !self.net_cut && !self.end_ok,
             };
             if bad {
-                self.violate("NEVER-VEIL", format!("Home draws the card as {:?}", card.link));
+                self.violate(
+                    "NEVER-VEIL",
+                    format!("Home draws the card as {:?}", card.link),
+                );
             }
         }
         self.check_blank(&view, card.link);
@@ -261,7 +268,10 @@ impl Driver {
             } else if tap.at.elapsed() > TAP {
                 let name = tap.name.clone();
                 self.tap = None;
-                self.violate("EVERY-TAP", format!("{name} changed nothing within {TAP:?}"));
+                self.violate(
+                    "EVERY-TAP",
+                    format!("{name} changed nothing within {TAP:?}"),
+                );
             }
         }
     }
@@ -387,14 +397,15 @@ impl Driver {
     /// Types `line` in the shown pane; its echo (`marker`) must come back.
     async fn type_and_see(&mut self, line: &str, marker: &str) {
         self.step(&format!("type {line:?}"));
-        self.until("a pane to type in", 10, |d| d.term.is_some()).await;
+        self.until("a pane to type in", 10, |d| d.term.is_some())
+            .await;
         let start = self.term.as_ref().map_or(0, |t| t.screen.len());
         self.term.as_ref().expect("a pane").write(line.as_bytes());
         let marker = marker.to_owned();
         self.until("the output back", 10, move |d| {
-            d.term.as_ref().is_some_and(|t| {
-                visible(&t.screen[start.min(t.screen.len())..]).contains(&marker)
-            })
+            d.term
+                .as_ref()
+                .is_some_and(|t| visible(&t.screen[start.min(t.screen.len())..]).contains(&marker))
         })
         .await;
     }
@@ -517,7 +528,8 @@ async fn server_dies(label: &str, how: &[&str]) {
         assert!(status.success());
     }
     d.gone_at = Some(Instant::now());
-    d.until("the server forgotten", 10, |d| d.gone_at.is_none()).await;
+    d.until("the server forgotten", 10, |d| d.gone_at.is_none())
+        .await;
     d.watch(2.0).await;
     d.finish().await;
 }
@@ -590,7 +602,9 @@ async fn b788_new_session_on_a_host_with_a_bare_path() {
             .stdout,
     )
     .unwrap();
-    let dir = std::path::Path::new(found.trim()).parent().map(|p| p.to_path_buf());
+    let dir = std::path::Path::new(found.trim())
+        .parent()
+        .map(|p| p.to_path_buf());
     if !dir.as_deref().is_some_and(|d| {
         [
             std::path::Path::new("/opt/homebrew/bin"),
@@ -614,7 +628,10 @@ async fn b788_new_session_on_a_host_with_a_bare_path() {
     std::fs::create_dir_all(&sockets_path).unwrap();
     let sockets = ShortDir(sockets_path);
     let home = Scratch::new("e2e2-b788-home");
-    let (home_text, sockets_text) = (home.0.display().to_string(), sockets.0.display().to_string());
+    let (home_text, sockets_text) = (
+        home.0.display().to_string(),
+        sockets.0.display().to_string(),
+    );
     let sshd = Sshd::start_configured(
         &[
             ("HOME", &home_text),
@@ -628,7 +645,10 @@ async fn b788_new_session_on_a_host_with_a_bare_path() {
     .await;
     let mut d = Driver::start(&sshd, spec(sshd.port), Multiplexer::Tmux).await;
     d.step("connect to a host with no server");
-    d.until("the empty state", 30, |d| d.tree().is_some_and(|t| t.no_session)).await;
+    d.until("the empty state", 30, |d| {
+        d.tree().is_some_and(|t| t.no_session)
+    })
+    .await;
     d.new_session("x").await;
     d.type_and_see("echo e2e-$((20+22))\r", "e2e-42").await;
     let made = std::process::Command::new("tmux")

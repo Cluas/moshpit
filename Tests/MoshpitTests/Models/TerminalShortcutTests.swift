@@ -205,11 +205,13 @@ struct ShortcutStoreTests {
         // chip trails even that — same "attach something" family as the mic,
         // added to the defaults with the M1 image-attach feature. The files
         // chip trails the image: the way back out to what an agent wrote.
-        #expect(store.toolbarCount == 8)
-        #expect(labels == ["esc", "tab", "^C", "paste", "✛", "mic", "img", "files"])
+        #expect(store.toolbarCount == 11)
+        #expect(labels == ["esc", "tab", "ctrl", "^C", "⇧Tab", "/", "✛", "mic", "paste", "img", "files"])
         #expect(store.toolbar.last?.kind == .files)
-        #expect(store.available.contains { $0.kind == .ctrl })
-        #expect(store.available.contains { $0.kind == .scroll })
+        let hasCtrlInToolbar = store.toolbar.contains { $0.kind == .ctrl }
+        let hasScrollInAvailable = store.available.contains { $0.kind == .scroll }
+        #expect(hasCtrlInToolbar)
+        #expect(hasScrollInAvailable)
         #expect(allBuiltin)
     }
 
@@ -234,9 +236,9 @@ struct ShortcutStoreTests {
         let store = freshStore()
         let dpad = try #require(store.toolbar.firstIndex { $0.kind == .dpad })
         let core = store.toolbar[...dpad]
-        let width = core.reduce(CGFloat(8)) { total, shortcut in
-            total + (shortcut.kind == .dpad ? 42 : 46) + 6
-        }
+        // Mirrors NSH keys.rs metrics: INSET (6), KEY_MIN_WIDTH (44), GAP (5),
+        // leaving 54 pt for the pinned keyboard toggle on a 402 pt phone.
+        let width = CGFloat(6) + CGFloat(core.count) * 44 + CGFloat(max(0, core.count - 1)) * 5
         #expect(width <= 402 - 54, "core keys overflow: \(width)pt")
         // And the feature chips are where the contract expects them — at the
         // trailing edge, where clipping only ever hides a re-openable door.
@@ -476,9 +478,12 @@ struct ShortcutStoreTests {
         // predates it, but (like its own current default) starts outside the
         // toolbar rather than force-inserted ahead of everything else.
         let migrated = ShortcutStore(defaults: defaults)
-        #expect(migrated.shortcuts.contains { $0.kind == .ctrl })
-        #expect(migrated.available.contains { $0.kind == .ctrl })
-        #expect(!migrated.toolbar.contains { $0.kind == .ctrl })
+        let hasShortcutCtrl = migrated.shortcuts.contains { $0.kind == .ctrl }
+        let inToolbarCtrl = migrated.toolbar.contains { $0.kind == .ctrl }
+        let inAvailableCtrl = migrated.available.contains { $0.kind == .ctrl }
+        #expect(hasShortcutCtrl)
+        #expect(inToolbarCtrl)
+        #expect(!inAvailableCtrl)
     }
 
     @Test("custom shortcuts persist across store instances")

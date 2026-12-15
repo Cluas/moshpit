@@ -36,11 +36,10 @@ use crate::{
     ui::{
         alert::{AlertDialogOptions, alert_dialog, delete_title},
         empty::{EmptyVariant, empty},
-        page::page,
-        row::PADDING_X,
-        section::{Inset, Section, section},
+        page::{content_width, page},
+        section::{Inset, Section, SectionVariant, section},
         swatch::swatch,
-        tokens::{number, token},
+        tokens::token,
     },
 };
 
@@ -119,13 +118,13 @@ pub struct ScreenProps {
     pub surface: Prop<u64>,
 }
 
-/// A swatch's circle on this page (§6.10).
-pub const SWATCH: f32 = 44.0;
+/// A swatch's circle on this page: proportioned cleanly inside the 50 pt mini terminal stage.
+pub const SWATCH: f32 = 26.0;
 /// The grid: columns at least this wide, this far apart; rows `ROW_GAP`
 /// apart, inside the card's padding.
-pub const COLUMN_MIN: f32 = 72.0;
-pub const COLUMN_GAP: f32 = 8.0;
-const ROW_GAP: f32 = 16.0;
+pub const COLUMN_MIN: f32 = 152.0;
+pub const COLUMN_GAP: f32 = 10.0;
+const ROW_GAP: f32 = 10.0;
 
 /// The grid's columns in `width` (the card's content): how many fit at
 /// least [`COLUMN_MIN`] wide, and how wide each is then.
@@ -141,7 +140,9 @@ pub fn columns(width: f32) -> (usize, f32) {
 #[component]
 pub fn AccentScreen(props: ScreenProps) -> impl IntoElement {
     let channel = Channel::find(props.surface.get_untracked());
-    let bar = BarMetrics::or_standard(channel.as_ref().and_then(|c| c.params().bar));
+    let params = channel.as_ref().map(|c| c.params()).unwrap_or_default();
+    let bar = BarMetrics::or_standard(params.bar);
+    let back_title = params.back.unwrap_or_else(|| t!("Settings"));
     let built_in = signal(Vec::<Accent>::new());
     let custom = signal(Vec::<Accent>::new());
     // None until the host's first post: then a later change of the pick is
@@ -182,9 +183,8 @@ pub fn AccentScreen(props: ScreenProps) -> impl IntoElement {
         let tell = tell.clone();
         move || tell(json!({"ev": "add"}))
     };
-    // The card's content width: the page's, less the page's and the card's
-    // insets on both sides.
-    let width = move || window().width.0 - 2.0 * (number("space-page") + PADDING_X);
+    // The grid sits directly on the canvas so showcase cards get full width.
+    let width = move || content_width().max(0.0);
     let built_in_section = {
         let select = select.clone();
         dynamic(move || {
@@ -227,7 +227,7 @@ pub fn AccentScreen(props: ScreenProps) -> impl IntoElement {
     });
     let nav = nav_bar::nav_bar(nav_bar::NavBar {
         metrics: bar,
-        back_title: t!("Settings"),
+        back_title,
         title: nav_bar::fixed(t!("Accent")),
         leading: None,
         trailing: vec![nav_bar::BarButton {
@@ -334,13 +334,16 @@ fn grid_section(
         };
         let select = select.clone();
         let tint = accent.accent;
-        let mut cell = view().w(column).items_center();
+        let bg = accent.screen_bg;
+        let mut cell = view().w(column);
         if custom {
             cell = cell.test_id(&format!("accent-cell-{id}"));
         }
         cell.child(
             swatch(accent.name.clone(), move || AdaptiveColor::from(tint))
                 .size(SWATCH)
+                .preview_bg(AdaptiveColor::from(bg))
+                .subtitle(format!("#{}", hex(tint)))
                 .selected(picked)
                 .on_press({
                     let id = id.clone();
@@ -356,9 +359,10 @@ fn grid_section(
         .flex_wrap()
         .gap_x(px(COLUMN_GAP))
         .gap_y(px(ROW_GAP))
-        .p(px(PADDING_X))
         .children(cells.collect::<Vec<_>>());
-    section.item(grid, Inset::Content)
+    section
+        .variant(SectionVariant::Plain)
+        .item(grid, Inset::Content)
 }
 
 /// `#RRGGBB` of an opaque color, as the app stores an accent.

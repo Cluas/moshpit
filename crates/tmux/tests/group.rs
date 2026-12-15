@@ -1079,3 +1079,35 @@ fn a_session_made_on_the_phone_names_its_group_after_it() {
         made.name
     );
 }
+
+#[test]
+fn flow_control_requires_tmux_3_2_or_later() {
+    use moshpit_tmux::controller::{Config, VERSION_READ, supports_flow_control};
+    use moshpit_tmux::rig::ok;
+
+    for (version, expected) in [
+        ("3.0a", false),
+        ("3.1c", false),
+        ("3.2", true),
+        ("3.4", true),
+        ("master", true),
+    ] {
+        assert_eq!(supports_flow_control(version), expected, "{version:?}");
+    }
+
+    for (version, wants_pause_after) in [("3.0a", false), ("3.4", true)] {
+        let mut rig = moshpit_tmux::rig::Rig::new(Config::default());
+        rig.respond(Box::new(move |command, _| {
+            (command == VERSION_READ).then(|| ok([format!("v={version}")]).unwrap())
+        }));
+        rig.boot();
+        rig.push("%session-changed $0 main\n");
+        rig.settle();
+        assert_eq!(
+            rig.has("refresh-client -f pause-after=2"),
+            wants_pause_after,
+            "version {version}: {:?}",
+            rig.commands
+        );
+    }
+}

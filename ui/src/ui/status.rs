@@ -117,9 +117,11 @@ impl IntoElement for Badge {
             test_id,
         } = self;
         let (fill, ink) = variant.colors();
-        let (height, padding, radius) = match size {
-            BadgeSize::Sm => (20.0, 6.0, "radius-xs"),
-            BadgeSize::Md => (24.0, 8.0, "radius-sm"),
+        let bounded = mono || crate::face::category(font_scale()) >= crate::face::AX1;
+        let radius = if bounded { "radius-sm" } else { "radius-full" };
+        let (height, padding) = match size {
+            BadgeSize::Sm => (20.0, if mono { 6.0 } else { 8.0 }),
+            BadgeSize::Md => (24.0, if mono { 8.0 } else { 10.0 }),
         };
         let words = if mono {
             TextToken::MonoCaption
@@ -238,7 +240,7 @@ pub struct StatusDot {
 /// page breathes on, so a page full of agents at work runs one native
 /// animation, not one per dot ([`share_breath`]).
 #[derive(Clone)]
-pub struct Breath(AnimatedValue);
+pub struct Breath(pub(crate) AnimatedValue);
 
 /// Gives the page being made one breath for its working dots: full to 45%
 /// and back on the token's period, looped for as long as the page lives.

@@ -33,14 +33,16 @@ use memchr::memmem;
 pub const MAX_BLOCK_LINES: usize = 5000;
 
 const OUTPUT_PREFIX: &[u8] = b"%output ";
+const EXTENDED_OUTPUT_PREFIX: &[u8] = b"%extended-output ";
 
 /// Prefixes [`decode_line`] accepts after leading junk (a DCS prologue, a
 /// shell banner).
-const KEYWORDS: [&str; 13] = [
+const KEYWORDS: [&str; 14] = [
     "%begin",
     "%end",
     "%error",
     "%output",
+    "%extended-output",
     "%layout",
     "%window",
     "%session",
@@ -271,12 +273,17 @@ impl ControlParser {
             return;
         }
 
-        // `%output` is handled on raw bytes, before any string decoding: the
-        // payload is the pane's byte stream (tmux escapes only control bytes
-        // and backslash; bytes >= 0x80 pass verbatim) and tmux flushes
-        // mid-character, so a UTF-8 sequence can straddle two events.
+        // `%output` / `%extended-output` are handled on raw bytes, before any
+        // string decoding: the payload is the pane's byte stream (tmux escapes
+        // only control bytes and backslash; bytes >= 0x80 pass verbatim) and
+        // tmux flushes mid-character, so a UTF-8 sequence can straddle two
+        // events.
         if raw.starts_with(OUTPUT_PREFIX) {
             self.handle_output(raw, emit);
+            return;
+        }
+        if raw.starts_with(EXTENDED_OUTPUT_PREFIX) {
+            self.handle_extended_output(raw, emit);
             return;
         }
 
@@ -643,7 +650,7 @@ impl ControlParser {
         }));
     }
 
-    // MARK: %output
+    // MARK: %output / %extended-output
 
     /// `%output %pane <data>`. The pane id is ASCII; the payload stays bytes
     /// throughout.
@@ -657,7 +664,42 @@ impl ControlParser {
             emit(malformed(&String::from_utf8_lossy(raw)));
             return;
         };
-        let payload = &body[sep + 1..];
+        self.emit_pane_output(pane_id, &body[sep + 1..], emit);
+    }
+
+    /// `%extended-output %pane <age> [future args ...] : <data>`, emitted when
+    /// control-mode flow control (`pause-after`) is active.
+    fn handle_extended_output<F: FnMut(Event)>(&mut self, raw: &[u8], emit: &mut F) {
+        let body = &raw[EXTENDED_OUTPUT_PREFIX.len()..];
+        let Some(sep) = memchr(b' ', body).filter(|&i| i > 0) else {
+            emit(malformed(&String::from_utf8_lossy(raw)));
+            return;
+        };
+        let Some(pane_id) = foundation_strict(&body[..sep]) else {
+            emit(malformed(&String::from_utf8_lossy(raw)));
+            return;
+        };
+        let rest = &body[sep + 1..];
+        let (meta, payload) = if let Some(delim) = memmem::find(rest, b" : ") {
+            (&rest[..delim], &rest[delim + 3..])
+        } else if rest.len() > 2 && rest.ends_with(b" :") {
+            (&rest[..rest.len() - 2], &[][..])
+        } else {
+            emit(malformed(&String::from_utf8_lossy(raw)));
+            return;
+        };
+        let valid_meta = !meta.is_empty()
+            && meta[0] != b' '
+            && !meta.contains(&b':')
+            && meta.iter().all(|&b| (0x20..=0x7e).contains(&b));
+        if !valid_meta {
+            emit(malformed(&String::from_utf8_lossy(raw)));
+            return;
+        }
+        self.emit_pane_output(pane_id, payload, emit);
+    }
+
+    fn emit_pane_output<F: FnMut(Event)>(&mut self, pane_id: String, payload: &[u8], emit: &mut F) {
         // Truncated-line recovery, output half: a lossy hop cut this line's
         // tail and newline, gluing the next protocol line onto it.
         if let Some(begin_at) = self.embedded_begin_offset(payload) {

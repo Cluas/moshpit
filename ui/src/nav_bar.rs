@@ -51,8 +51,7 @@ use crate::{
         icon::{IconSize, Tone, icon},
         menu::{self, MenuEntry},
         motion::Duration,
-        tokens::token,
-        typography::TextToken,
+        tokens::{number, token},
     },
 };
 
@@ -117,10 +116,22 @@ pub fn text_size() -> f32 {
     face::point_size_clamped(TextStyle::Body, font_scale(), face::LARGE, face::XX_LARGE)
 }
 
+/// Extra top breathing room on iOS 26+ page-sheet modal bars (`metrics.height >= 50`
+/// with no status-bar safe area) so 44 pt circular glass buttons sit concentric
+/// inside the sheet's top-corner radius instead of crowding the diagonal arc.
+pub(crate) fn sheet_top_inset(bar: BarMetrics) -> f32 {
+    if glass() && safe_area().top.0 < 1.0 && bar.height >= 50.0 {
+        8.0
+    } else {
+        0.0
+    }
+}
+
 /// The space the bar takes at the top of its page, the status bar's safe
-/// area included: where the page's content starts.
+/// area (plus modal sheet concentricity inset on iOS 26+ sheets) included:
+/// where the page's content starts.
 pub fn bar_space(bar: BarMetrics) -> Points {
-    px(safe_area().top.0 + bar.height)
+    px(safe_area().top.0 + sheet_top_inset(bar) + bar.height)
 }
 
 /// The bar's text size at Large, where it starts to grow.
@@ -164,7 +175,10 @@ const BACK_INSET: f32 = 7.0;
 /// without glass: what the bar's edges take off, so the text and the
 /// symbol sit on the margin as UIKit's do.
 const TEXT_PAD: f32 = 8.0;
-const SYMBOL_SLACK: f32 = (44.0 - 22.0) / 2.0;
+
+fn symbol_slack() -> f32 {
+    (44.0 - IconSize::Lg.points()) / 2.0
+}
 
 /// What a trailing button shows.
 pub enum BarContent {
@@ -284,7 +298,7 @@ impl ScrollEdge {
 
     /// How much of the bar's look shows: none at the list's top, whole once
     /// it has scrolled the theme's `bar-edge-appear` points.
-    fn coming_in(self) -> AnimatedNode {
+    pub(crate) fn coming_in(self) -> AnimatedNode {
         let appear = theme::BarEdge::current().appear.max(0.1);
         self.offset.interpolate(&[0.0, appear], &[0.0, 1.0])
     }
@@ -457,7 +471,11 @@ fn nav_bar_with(bar: NavBar, back: bool) -> impl IntoElement {
         .right(px(0.0))
         .test_id("nav-bar")
         .child(behind)
-        .child(view().pt_safe_area().child(row))
+        .child(
+            view()
+                .pt(move || px(safe_area().top.0 + sheet_top_inset(metrics)))
+                .child(row),
+        )
 }
 
 /// A style that hides its view (CSS's `visibility: hidden`: laid out, not
@@ -538,7 +556,7 @@ pub(crate) fn edge_inset(content: &BarContent, glass: bool) -> f32 {
         BarContent::Text | BarContent::Busy(_) | BarContent::Close | BarContent::Confirm => {
             margin() - TEXT_PAD
         }
-        BarContent::Symbol(_) => margin() - SYMBOL_SLACK,
+        BarContent::Symbol(_) => margin() - symbol_slack(),
         BarContent::Circled(_) => margin(),
     }
 }
@@ -584,19 +602,20 @@ fn busy_text(
         .justify_center()
         .min_h(px(44.0))
         .px(px(TEXT_PAD))
+        .rounded(px(number("radius-sm")))
+        .border_curve(BorderCurve::Continuous)
         .opacity(move || if enabled.get() { 1.0_f32 } else { 0.4 })
-        .transition_all()
-        .duration(Duration::Fast.ms())
+        .transition()
+        .duration(move || Duration::Fast.ms())
+        .focus_visible(|s| s.outline(px(2.0)).outline_color(move || token("ring")))
         .active(|s| s.opacity(0.2))
         .child(
             view()
                 .opacity(move || if busy.get() { 0.0_f32 } else { 1.0 })
                 .child(
-                    TextToken::Body
-                        .apply(text(label))
+                    bar_text(label)
                         .font_weight(weight)
-                        .text_color(move || token(Tone::Primary.token()))
-                        .number_of_lines(1u32),
+                        .text_color(move || token(Tone::Primary.token())),
                 ),
         )
         .child(when(

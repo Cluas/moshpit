@@ -161,8 +161,8 @@ fn page(
     let mut body = view()
         .w_full()
         .items_center()
-        .pt(px(48.0))
-        .pb(px(32.0))
+        .pt(px(56.0))
+        .pb(px(36.0))
         .px(px(number("space-page")));
     {
         let graphic = match graphic {
@@ -175,7 +175,7 @@ fn page(
         };
         // The page's width, so a graphic of the page's own (Home's
         // companion and what it says) can lay itself out across it.
-        body = body.child(view().w_full().items_center().mb(px(16.0)).child(graphic));
+        body = body.child(view().w_full().items_center().mb(px(20.0)).child(graphic));
     }
     body = body.child(
         TextToken::Title
@@ -191,7 +191,7 @@ fn page(
                 .text_color(move || token("muted-foreground"))
                 .text_center()
                 .number_of_lines(message_lines)
-                .mt(px(8.0)),
+                .mt(px(10.0)),
         );
     }
     if let Some(action) = action {
@@ -199,7 +199,7 @@ fn page(
         // instead of running off the screen (B749).
         body = body.child(
             view()
-                .mt(px(24.0))
+                .mt(px(28.0))
                 .max_w(relative(1.0))
                 .child(action.size(Size::Lg)),
         );
@@ -276,6 +276,37 @@ const PULSE_REST: f32 = 0.8;
 /// The bars' fill: `secondary`, which stands off a card in both
 /// appearances (`muted` all but vanished on a dark card, R3's device shots).
 const BAR: &str = "secondary";
+
+/// A page's shared skeleton pulse (mirrors `status::Breath`): every
+/// [`SkeletonRow`] mounted under [`share_skeleton_pulse`] shares one native
+/// animation instead of spawning a separate looped animation per row.
+#[derive(Clone)]
+pub struct SkeletonPulse(AnimatedValue);
+
+/// Provides a shared pulse for every skeleton row on the page being built.
+/// With reduced motion, nothing is provided and every row rests at
+/// [`PULSE_REST`].
+pub fn share_skeleton_pulse() {
+    if reduce_motion() || use_context::<SkeletonPulse>().is_some() {
+        return;
+    }
+    let breath = animated_value(0.0);
+    let breathing = Animation::sequence([
+        Animation::timing(
+            &breath,
+            1.0,
+            Timing::new(SKELETON_MS / 2.0, Easing::EaseInOut),
+        ),
+        Animation::timing(
+            &breath,
+            0.0,
+            Timing::new(SKELETON_MS / 2.0, Easing::EaseInOut),
+        ),
+    ])
+    .looped(None);
+    effect(move || drop(breathing.start()));
+    provide_context(SkeletonPulse(breath));
+}
 
 /// A placeholder row ([`skeleton_row`]).
 pub struct SkeletonRow {
@@ -359,8 +390,12 @@ impl IntoElement for SkeletonRow {
         row = row.child(bars);
         row = if reduce_motion() {
             row.opacity(PULSE_REST)
+        } else if let Some(SkeletonPulse(shared)) = use_context::<SkeletonPulse>() {
+            // The page's shared skeleton pulse: one native animation for every
+            // skeleton row on it.
+            row.bind_opacity(&shared.interpolate(&[0.0, 1.0], &[PULSE_FULL, PULSE_LOW]))
         } else {
-            // One breath: full to half and back, on the token's period.
+            // One breath: full to low and back, on the token's period.
             let breath = animated_value(0.0);
             let breathing = Animation::sequence([
                 Animation::timing(

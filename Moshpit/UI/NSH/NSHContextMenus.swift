@@ -32,7 +32,7 @@ final class NSHContextMenus: NSObject, UIContextMenuInteractionDelegate {
     /// message asks points at, as a menu opened on it would.
     func anchor(to message: [String: Any]) {
         guard let id = message["row"] as? String, let surface,
-              let view = AccentRowMenus.view(identified: id, in: surface) else { return }
+              let view = Self.view(identified: id, in: surface) else { return }
         openedPart = view
     }
 
@@ -57,13 +57,52 @@ final class NSHContextMenus: NSObject, UIContextMenuInteractionDelegate {
 
     /// The part with a menu at `point` (in the surface): its identifier and
     /// view.
+    ///
+    /// Uses UIKit's `hitTest` and bubbles up the `superview` chain in O(depth)
+    /// while respecting z-order and scroll clipping. Falls back to a single
+    /// geometry-pruned reverse-z-order walk for non-interactive elements (such
+    /// as static labels with `isUserInteractionEnabled == false`).
     func part(at point: CGPoint) -> (id: String, view: UIView)? {
-        guard let surface else { return nil }
-        for id in menus.keys.sorted() {
-            guard let view = AccentRowMenus.view(identified: id, in: surface), view.window != nil else { continue }
-            if view.bounds.contains(view.convert(point, from: surface)) {
-                return (id, view)
+        guard let surface, !menus.isEmpty else { return nil }
+        if var current = surface.hitTest(point, with: nil) {
+            while true {
+                if let id = current.accessibilityIdentifier, menus[id] != nil {
+                    return (id, current)
+                }
+                if current === surface { break }
+                guard let parent = current.superview else { break }
+                current = parent
             }
+        }
+        return Self.nonInteractivePart(at: point, in: surface, matching: menus)
+    }
+
+    /// Geometry-pruned reverse-z-order lookup for registered menu parts that
+    /// `hitTest` skips (e.g. non-interactive labels like the version row).
+    private static func nonInteractivePart(at point: CGPoint, in view: UIView,
+                                           matching menus: [String: () -> [UIMenuElement]])
+        -> (id: String, view: UIView)? {
+        guard !view.isHidden, view.alpha > 0.01 else { return nil }
+        let inside = view.bounds.contains(point)
+        if view.clipsToBounds, !inside { return nil }
+        for child in view.subviews.reversed() {
+            let local = child.convert(point, from: view)
+            if let hit = nonInteractivePart(at: local, in: child, matching: menus) {
+                return hit
+            }
+        }
+        if inside, let id = view.accessibilityIdentifier, menus[id] != nil {
+            return (id, view)
+        }
+        return nil
+    }
+
+    /// Finds the view under `root` with accessibility identifier `id`.
+    /// Kept here so callers do not depend on `AccentRowMenus`.
+    static func view(identified id: String, in root: UIView) -> UIView? {
+        if root.accessibilityIdentifier == id { return root }
+        for child in root.subviews {
+            if let hit = view(identified: id, in: child) { return hit }
         }
         return nil
     }
@@ -92,7 +131,7 @@ final class NSHContextMenus: NSObject, UIContextMenuInteractionDelegate {
     /// The part the menu is for, lifted in its own shape.
     private func preview(for configuration: UIContextMenuConfiguration) -> UITargetedPreview? {
         guard let id = configuration.identifier as? String, let surface,
-              let view = AccentRowMenus.view(identified: id, in: surface), view.window != nil
+              let view = Self.view(identified: id, in: surface), view.window != nil
         else { return nil }
         let parameters = UIPreviewParameters()
         parameters.visiblePath = UIBezierPath(roundedRect: view.bounds, cornerRadius: cornerRadius[id] ?? 0)

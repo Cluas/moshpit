@@ -16,6 +16,34 @@ use moshpit_app::home::{self, HomeInput, SavedConnection};
 use crate::agents::AgentMachine;
 use crate::session::CoreSessions;
 
+/// Why a background auto-connect failed and retired to SAVED.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum QuietFailureValue {
+    Dns,
+    Refused,
+    Auth,
+    HostKey,
+    Config,
+    Timeout,
+    Biometry,
+    Other,
+}
+
+impl From<QuietFailureValue> for moshpit_ui::home::model::QuietFailureReason {
+    fn from(value: QuietFailureValue) -> Self {
+        match value {
+            QuietFailureValue::Dns => Self::Dns,
+            QuietFailureValue::Refused => Self::Refused,
+            QuietFailureValue::Auth => Self::Auth,
+            QuietFailureValue::HostKey => Self::HostKey,
+            QuietFailureValue::Config => Self::Config,
+            QuietFailureValue::Timeout => Self::Timeout,
+            QuietFailureValue::Biometry => Self::Biometry,
+            QuietFailureValue::Other => Self::Other,
+        }
+    }
+}
+
 /// One saved connection, as the host's store has it, and its session.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct HomeConnection {
@@ -39,6 +67,9 @@ pub struct HomeConnection {
     /// The jump host it goes through was deleted (F1).
     #[uniffi(default = false)]
     pub via_gone: bool,
+    /// Concise reason when the last quiet auto-connect retired to SAVED.
+    #[uniffi(default = None)]
+    pub quiet_failure: Option<QuietFailureValue>,
     /// Its session in this registry (`connect`'s id), when it has one.
     pub session: Option<u64>,
 }
@@ -74,6 +105,7 @@ impl CoreSessions {
                 tmux: c.tmux,
                 disconnecting: c.disconnecting,
                 via_gone: c.via_gone,
+                quiet_failure: c.quiet_failure.map(Into::into),
             })
             .collect();
         home::message(&HomeInput {
@@ -125,6 +157,9 @@ mod tests {
                 false,
             ),
             ("attention", Some("Bash: ls"), Some("claude"), false),
+            ("working", Some("ask_question"), Some("agy"), false),
+            ("working", Some("Allow / Deny bash"), Some("claude"), false),
+            ("working", Some("fix permission bug"), Some("claude"), false),
             ("working", None, Some("-bash"), false),
             ("working", None, Some("node"), false),
             ("done", None, None, false),
@@ -248,6 +283,7 @@ mod tests {
             tmux: true,
             disconnecting: false,
             via_gone: false,
+            quiet_failure: None,
             session,
         }
     }
@@ -309,6 +345,7 @@ mod tests {
             connected_before: false,
             hop: None,
             jump_mosh_route: None,
+            non_interactive: false,
         });
         let deadline = Instant::now() + Duration::from_secs(10);
         let failed = loop {
@@ -380,6 +417,7 @@ mod tests {
             connected_before: false,
             hop: None,
             jump_mosh_route: None,
+            non_interactive: false,
         });
         let deadline = Instant::now() + Duration::from_secs(20);
         while !matches!(

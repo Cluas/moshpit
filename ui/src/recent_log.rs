@@ -39,8 +39,9 @@ use crate::{
     screen::Screen,
     ui::{
         button::{Variant, button},
-        empty::{empty, skeleton_list},
+        empty::{EmptyVariant, empty, skeleton_list},
         feedback::{separator, touch_target},
+        field::search_field,
         motion::Duration,
         notice::toasts,
         page,
@@ -180,6 +181,7 @@ pub fn RecentLogScreen(props: ScreenProps) -> impl IntoElement {
         let tell = tell.clone();
         Rc::new(move || tell(json!({"ev": "reload"})))
     };
+    let query = signal(String::new());
     // From the start: the page has its own loading state, shown until the
     // host posts. Behind B366's boundary all the same.
     let body = move || {
@@ -188,12 +190,23 @@ pub fn RecentLogScreen(props: ScreenProps) -> impl IntoElement {
             bar,
             scrolled,
             "recent-log-list",
-            [dynamic(move || {
-                let shown = state.get();
-                let reload = reload.clone();
-                untracked(move || content(shown, reload))
-            })
-            .into_element()],
+            [
+                when(
+                    move || has_entries.get(),
+                    move || {
+                        search_field(t!("Filter log"), move |text| query.set(text))
+                            .test_id("recent-log-search")
+                    },
+                )
+                .into_element(),
+                dynamic(move || {
+                    let shown = state.get();
+                    let filter = query.get();
+                    let reload = reload.clone();
+                    untracked(move || content(shown, &filter, reload))
+                })
+                .into_element(),
+            ],
         )
         .into_element()
     };
@@ -224,8 +237,8 @@ pub fn RecentLogScreen(props: ScreenProps) -> impl IntoElement {
         .child(toasts.host().test_id("recent-log-toast"))
 }
 
-/// What the page shows under its bar, by the host's state.
-fn content(state: LogState, reload: Rc<dyn Fn()>) -> AnyElement {
+/// What the page shows under its bar, by the host's state and filter query.
+fn content(state: LogState, filter: &str, reload: Rc<dyn Fn()>) -> AnyElement {
     match state {
         LogState::Loading => section()
             .item(
@@ -253,9 +266,33 @@ fn content(state: LogState, reload: Rc<dyn Fn()>) -> AnyElement {
                 .into_element()
         }
         LogState::Loaded { entries } => {
-            let total = entries.len();
+            let needle = filter.trim().to_lowercase();
+            let filtered: Vec<Entry> = if needle.is_empty() {
+                entries
+            } else {
+                entries
+                    .into_iter()
+                    .filter(|e| {
+                        e.category.to_lowercase().contains(&needle)
+                            || e.message.to_lowercase().contains(&needle)
+                    })
+                    .collect()
+            };
+            if filtered.is_empty() {
+                return section()
+                    .item(
+                        empty(t!("No matching log entries"))
+                            .variant(EmptyVariant::Inline)
+                            .icon("magnifyingglass")
+                            .test_id("recent-log-no-match")
+                            .into_element(),
+                        Inset::Content,
+                    )
+                    .into_element();
+            }
+            let total = filtered.len();
             let mut list = view().w_full();
-            for (index, one) in entries.into_iter().take(SHOWN).enumerate() {
+            for (index, one) in filtered.into_iter().take(SHOWN).enumerate() {
                 if index > 0 {
                     list = list.child(separator(Inset::Content.points()));
                 }
@@ -268,6 +305,10 @@ fn content(state: LogState, reload: Rc<dyn Fn()>) -> AnyElement {
                 group = group.footer(t!(
                     "Showing the latest 500 of %lld. Copy takes them all.",
                     arg1 = total
+                ));
+            } else {
+                group = group.footer(t!(
+                    "Logs stay on this device. You can also attach them in Send feedback."
                 ));
             }
             group.into_element()

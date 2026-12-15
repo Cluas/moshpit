@@ -538,7 +538,11 @@ fn the_desktops_focus_moves_the_loop_only_at_first() {
     assert!(rig.renderer.typed(b"x", rig.now), "typing goes on");
     rig.show("t-3");
     rig.run_for(100);
-    assert_eq!(rig.host.landed, ["t-1", "t-3"], "the person's own move does");
+    assert_eq!(
+        rig.host.landed,
+        ["t-1", "t-3"],
+        "the person's own move does"
+    );
 }
 
 #[test]
@@ -1178,8 +1182,8 @@ fn the_veil_lifts_on_the_new_panes_repaint_not_on_the_loops_own_noise() {
     let lifted = rig.revealed_at().expect("never lifted") - began;
     assert_eq!(
         lifted,
-        120 + 400,
-        "the repaint's last bytes +270, quiet by +420; the landing's grace to +520"
+        270 + 300,
+        "the repaint's last bytes +270, quiet by +570 (exceeding landing grace +520)"
     );
 }
 
@@ -1218,7 +1222,7 @@ fn the_veil_waits_for_a_repaint_that_comes_well_after_the_landing() {
     rig.paint();
     rig.run_for(1_000);
     let lifted = rig.revealed_at().expect("never lifted") - began;
-    assert_eq!(lifted, 120 + 250 + 30 + 150);
+    assert_eq!(lifted, 120 + 250 + 30 + 300);
 }
 
 #[test]
@@ -1550,4 +1554,75 @@ fn a_terminal_the_other_device_left_comes_back_with_a_plain_retarget() {
         "their focus doesn't pull us after it"
     );
     assert!(rig.host.asked.iter().all(|(terminal, _)| terminal != "t-2"));
+}
+
+#[test]
+fn a_streaming_replay_keeps_the_veil_through_a_220ms_gap() {
+    let mut rig = on_first_pane();
+    settle_first_veil(&mut rig);
+    rig.host.delay = Box::new(|_| 100);
+    rig.show("t-2");
+    rig.run_for(120);
+    rig.paint(); // +120
+    rig.run_for(300); // +420 (past +100 + 400 = 500 only after +80)
+    rig.paint(); // +420
+    rig.run_for(220); // +640 (past +500 cover_repaint, 220ms gap > old 150ms cover_quiet)
+    assert!(
+        rig.renderer.veiled(),
+        "veil lifted during 220ms replay pause"
+    );
+    rig.paint(); // +640
+    rig.run_for(350);
+    assert!(rig.revealed_at().is_some());
+}
+
+#[test]
+fn a_streaming_replay_under_the_veil_keeps_the_veil_up_past_the_silent_cap() {
+    let mut rig = on_first_pane();
+    settle_first_veil(&mut rig);
+    rig.host.delay = Box::new(|_| 100);
+    rig.show("t-2");
+    // Attach lands at +100.
+    rig.run_for(120);
+    // Raw-stream replay keeps painting for 4.5s (> 3s silent cover_cap).
+    for _ in 0..45 {
+        rig.paint();
+        rig.run_for(100);
+    }
+    assert!(
+        rig.renderer.veiled(),
+        "veil lifted mid-replay while bytes were still painting"
+    );
+    // Replay settles: veil lifts once quiet elapses.
+    rig.run_for(350);
+    assert!(
+        !rig.renderer.veiled(),
+        "veil stayed up after replay settled"
+    );
+    assert!(rig.revealed_at().is_some());
+}
+
+#[test]
+fn a_first_attach_streaming_replay_keeps_the_veil_up_until_replay_settles() {
+    let mut rig = Rig::new();
+    rig.host.delay = Box::new(|_| 60);
+    rig.show("t-1");
+    rig.run_for(100);
+    for _ in 0..40 {
+        rig.paint();
+        rig.run_for(80);
+    }
+    assert!(
+        rig.renderer.veiled(),
+        "first-pane veil lifted mid-replay while bytes were still painting"
+    );
+    // Replay settles -> Output::Redraw triggers the post-replay SIGWINCH draw.
+    rig.run_for(350);
+    assert!(rig.renderer.veiled(), "must stay veiled through redraw");
+    rig.paint();
+    rig.run_for(150);
+    assert!(
+        !rig.renderer.veiled(),
+        "first-pane veil stayed up after redraw settled"
+    );
 }

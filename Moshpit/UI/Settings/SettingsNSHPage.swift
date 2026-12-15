@@ -46,6 +46,23 @@ enum SettingsPart: String, Hashable, Identifiable, CaseIterable {
 
     var id: String { rawValue }
 
+    /// The localized title key this page shows in its navigation bar, which
+    /// SwiftUI also hands down as `surface.backTitle` to any page pushed from
+    /// here (Accent, Theme, UDP Port Range, Voice Engine, Companion…).
+    var navigationTitleKey: String {
+        switch self {
+        case .appearance: "Appearance"
+        case .terminal: "Terminal"
+        case .connections: "Connections"
+        case .notifications: "Notifications"
+        case .voice: "Voice input"
+        case .companion: "Companion"
+        case .hosts: "Host integration"
+        case .udpRange: "UDP Port Range"
+        case .notificationInfo: "How notifications work"
+        }
+    }
+
     #if DEBUG
     /// The page a capture run has the NSH hub push once it is up
     /// (`-MOSHPIT_SEED_SETTINGS_PAGE terminal`, with `-MOSHPIT_SEED_SCREEN
@@ -153,6 +170,7 @@ struct SettingsNSHPage: View {
                 if part == nil { onFailure() } else { failed = true }
             })
             .nshPage()
+            .navigationTitle(LocalizedStringKey(part?.navigationTitleKey ?? "Settings"))
             .onAppear {
                 model.update(snapshot)
                 model.updatePet(CompanionPet.shared.message)

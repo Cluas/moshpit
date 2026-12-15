@@ -34,9 +34,10 @@ use serde_json::json;
 
 use crate::{
     app_icon,
+    boundary::Tell,
     channel::{self, Channel},
+    companion,
     face::{self, Design},
-    home::bar as large,
     nav_bar::{self, BarMetrics},
     os::Os,
     screen::{AppearanceChoice, Screen},
@@ -45,7 +46,8 @@ use crate::{
         button::{IconButtonSize, IconVariant, icon_button},
         control::{option, segmented, select, switch},
         empty::{EmptyVariant, empty},
-        field::{field, number_input, text_input},
+        feedback::touch_target,
+        field::{field, number_input},
         icon::{IconSize, Tone, icon},
         page,
         row::{GAP, LEADING, PADDING_X, Row, RowTone, row},
@@ -53,7 +55,7 @@ use crate::{
         status::Status,
         swatch::{self, CursorColor, cursor_colors},
         tokens::{number, token},
-        typography::TextToken,
+        typography::{TextToken, eyebrow},
     },
     voice_engine::Engine,
 };
@@ -641,10 +643,21 @@ impl Part {
             Part::Connections => t!("Connections"),
             Part::Notifications => t!("Notifications"),
             Part::Voice => t!("Voice input"),
-            Part::Hosts => t!("Set up a host"),
+            Part::Hosts => t!("Host integration"),
             Part::UdpRange => t!("UDP Port Range"),
             Part::NotificationInfo => t!("How notifications work"),
             Part::Companion => t!("Companion"),
+        }
+    }
+
+    /// The parent page's title shown on this page's back button when the host
+    /// does not supply one in `params.back`.
+    pub fn default_back(self) -> String {
+        match self {
+            Part::UdpRange | Part::Hosts => t!("Connections"),
+            Part::NotificationInfo => t!("Notifications"),
+            Part::Companion => t!("Appearance"),
+            _ => t!("Settings"),
         }
     }
 
@@ -671,9 +684,6 @@ impl State {
         self.0.with(|s| s.as_ref().map(&f).unwrap_or_default())
     }
 }
-
-/// What tells the host.
-type Tell = Rc<dyn Fn(serde_json::Value)>;
 
 /// Settings: the hub, or the page the params name.
 #[component]
@@ -726,7 +736,7 @@ pub fn SettingsScreen(props: ScreenProps) -> impl IntoElement {
     match part {
         Part::Hub => hub(root, state, tell, anchors, ready),
         part => {
-            let back = params.back.clone().unwrap_or_else(|| t!("Settings"));
+            let back = params.back.clone().unwrap_or_else(|| part.default_back());
             subpage(root, part, back, state, hosts, pet, hour, tell, anchors)
         }
     }
@@ -819,10 +829,6 @@ fn set<T: 'static>(tell: &Tell, setting: fn(T) -> Setting) -> impl Fn(T) + 'stat
 
 // --- The list ------------------------------------------------------------------
 
-/// The space over the hub's first group, under its large title (a page's
-/// first group sits `page::TOP` under its bar).
-const HUB_TOP: f32 = 8.0;
-
 /// The hub's or a page's groups, as one item of the page's list
 /// (`settings-column`): `page::BETWEEN` apart, `lead()` over them, the
 /// list's end marked `bottom` (what [`Anchor::Bottom`] reveals: the marker
@@ -854,59 +860,81 @@ fn column(
 
 // --- The hub -------------------------------------------------------------------
 
-/// The hub: Home's large title, Done at its trailing edge, and the rows
-/// that open every page, on one screen.
+/// The hub: a compact single header row (Settings on the left, Done on the
+/// right), with rows starting cleanly below.
 fn hub(root: View, state: State, tell: Tell, anchors: Anchors, ready: Memo<bool>) -> AnyElement {
-    let bar = anchors.bar;
-    let offset = animated_value(0.0);
-    let pull = animated_value(0.0);
+    let mut header_bar = anchors.bar;
+    header_bar.height = 52.0;
+    let scrolled = nav_bar::ScrollEdge::new();
     let done: Rc<dyn Fn()> = {
         let tell = tell.clone();
         Rc::new(move || tell(json!({"ev": "done"})))
     };
     let failed = tell.clone();
     let body = move || {
-        let scroller = element_ref();
-        // The page's list under the large title: the title's row (what it
-        // adds to the bar's space), less what the list puts under a bar, is
-        // the column's lead. The large title follows the list's offset and
-        // pull (no edge of a bar's own to set off): this `scroll_value`
-        // replaces the one the page's `ScrollEdge` bound (a scroll view
-        // follows one value).
-        let lead = move || large::large_row() + HUB_TOP - page::TOP;
         page::page(
-            bar,
-            nav_bar::ScrollEdge::new(),
+            header_bar,
+            scrolled,
             "settings-list",
-            [column(lead, hub_groups(state, &tell), anchors.bottom)],
+            [column(|| 0.0, hub_groups(state, &tell), anchors.bottom)],
         )
-        .scroll_value(&offset)
-        .pull_value(&pull)
-        .element_ref(&scroller)
-        // §4.18 (c), as Home: let go part way through the large title's
-        // collapse, the list settles at the nearer end.
-        .on_scroll_end(move |at: &Point<Points>| {
-            if let Some(y) = large::LargeTitleMotion::now().settle(at.y.0) {
-                scroller.scroll_to(point(px(0.0), px(y)), !reduce_motion());
-            }
-        })
         .into_element()
     };
-    let done_button: large::Build =
-        Rc::new(move || nav_bar::close_button(t!("Done"), true, "settings-done", done.clone()));
+    let glass = nav_bar::glass();
+    let inset = nav_bar::edge_inset(&nav_bar::BarContent::Symbol(""), glass);
+    let header = view()
+        .absolute()
+        .top(px(0.0))
+        .left(px(0.0))
+        .right(px(0.0))
+        .test_id("nav-bar")
+        .child(nav_bar::edge_look(
+            header_bar,
+            glass,
+            move || scrolled.under(),
+            &scrolled.coming_in(),
+        ))
+        .child(
+            view().pt_safe_area().child(
+                view()
+                    .h(px(header_bar.height))
+                    .flex_row()
+                    .items_center()
+                    .pl(px(nav_bar::margin()))
+                    .pr(px(inset))
+                    .child(
+                        text(t!("Settings"))
+                            .text_size(move || {
+                                px(face::point_size_clamped(
+                                    face::TextStyle::Title,
+                                    font_scale(),
+                                    face::LARGE,
+                                    face::XX_LARGE,
+                                ) + 2.0)
+                            })
+                            .line_height(face::line_height())
+                            .allow_font_scaling(false)
+                            .font_weight(FontWeight::BOLD)
+                            .number_of_lines(1u32)
+                            .text_color(move || token("foreground"))
+                            .role(AccessibilityRole::Header)
+                            .test_id("nav-bar-title")
+                            .flex_1(),
+                    )
+                    .child(nav_bar::close_button(
+                        t!("Done"),
+                        true,
+                        "settings-done",
+                        done.clone(),
+                    )),
+            ),
+        );
     root.child(crate::boundary::ready_body(
         move || ready.get(),
         body,
         failed,
     ))
-    .child(large::large_bar(
-        bar,
-        t!("Settings"),
-        None,
-        vec![done_button],
-        offset,
-        pull,
-    ))
+    .child(header)
     .into_element()
 }
 
@@ -1005,15 +1033,6 @@ fn hub_groups(state: State, tell: &Tell) -> Vec<AnyElement> {
     groups.extend([
         section()
             .row(
-                row(t!("Set up a host"))
-                    .leading_tile("wrench.and.screwdriver")
-                    .chevron()
-                    .on_press(open(tell, Page::HostSetup))
-                    .test_id("settings-host-setup"),
-            )
-            .into_element(),
-        section()
-            .row(
                 row(t!("Send feedback"))
                     .leading_tile("envelope")
                     .chevron()
@@ -1044,7 +1063,7 @@ fn about(state: State, tell: &Tell) -> AnyElement {
         .test_id("settings-version");
     view()
         .w_full()
-        .gap(px(4.0))
+        .gap(px(8.0))
         .child(
             section()
                 .row(version)
@@ -1101,7 +1120,7 @@ fn subpage(
         move || {
             let groups = match part {
                 Part::Appearance => appearance(state, &tell, pet),
-                Part::Companion => companion_card(pet, hour, &tell),
+                Part::Companion => companion::card(pet, hour, &tell),
                 Part::Terminal => terminal(state, &tell, anchors),
                 Part::Connections => connections(state, &tell, anchors),
                 Part::Notifications => notifications(state, &tell, anchors),
@@ -1382,7 +1401,7 @@ fn udp_range(ports: Ports) -> Vec<AnyElement> {
                 Inset::Content,
             )
             .footer(t!(
-                "mosh binds one UDP port in this range per session. Open it outbound from your iPhone and inbound on the server (default 60000–61000)."
+                "mosh binds one UDP port in this range per session. Open it outbound from this device and inbound on the server (default 60000–61000)."
             ))
             .test_id("settings-udp-group")
             .into_element(),
@@ -1491,10 +1510,26 @@ fn toggle(
     setting: fn(bool) -> Setting,
     id: &'static str,
 ) -> Row {
+    toggle_when(state, tell, title, subtitle, read, setting, id, || false)
+}
+
+/// [`toggle`] that dims and ignores presses while `disabled()` holds.
+#[allow(clippy::too_many_arguments)]
+fn toggle_when(
+    state: State,
+    tell: &Tell,
+    title: String,
+    subtitle: Option<String>,
+    read: fn(&SettingsState) -> bool,
+    setting: fn(bool) -> Setting,
+    id: &'static str,
+    disabled: impl Fn() -> bool + Clone + 'static,
+) -> Row {
     let control = switch(move || state.read(read), set(tell, setting))
         .label(title.clone())
+        .disabled(disabled.clone())
         .test_id(id);
-    let row = row(title).trailing(control);
+    let row = row(title).disabled(disabled).trailing(control);
     match subtitle {
         // What the switch does, read in full in any language (B747): one
         // line cut German, French, and English's longer ones.
@@ -1526,6 +1561,7 @@ fn labelled(title: String, control: impl IntoElement) -> AnyElement {
 /// host doesn't read yet (B539): Android's terminal takes the theme and the
 /// font size, its connections the UDP range and mosh for new ones; its
 /// other controls changed nothing, so they wait until they are wired.
+#[derive(Clone, Copy)]
 struct Rows {
     /// App Icon: Android has no alternate icons.
     app_icon: bool,
@@ -1576,23 +1612,27 @@ fn appearance_title(choice: AppearanceChoice) -> String {
 /// The appearance's row: the segmented control of system, light, dark.
 fn appearance_choice(state: State, tell: &Tell) -> AnyElement {
     let pick = set(tell, Setting::Appearance);
-    labelled(
-        t!("Appearance"),
-        segmented(
-            AppearanceChoice::ALL.map(appearance_title),
-            move || {
-                let picked = state.read(|s| s.appearance);
-                AppearanceChoice::ALL.iter().position(|a| *a == picked)
-            },
-            move |index| pick(AppearanceChoice::ALL[index]),
+    view()
+        .w_full()
+        .min_h(px(touch_target()))
+        .justify_center()
+        .child(
+            segmented(
+                AppearanceChoice::ALL.map(appearance_title),
+                move || {
+                    let picked = state.read(|s| s.appearance);
+                    AppearanceChoice::ALL.iter().position(|a| *a == picked)
+                },
+                move |index| pick(AppearanceChoice::ALL[index]),
+            )
+            .label(t!("Appearance"))
+            .test_id("settings-appearance"),
         )
-        .label(t!("Appearance"))
-        .test_id("settings-appearance"),
-    )
+        .into_element()
 }
 
-/// The accent row's dot and the app icon's thumbnail.
-const ACCENT_DOT: f32 = 20.0;
+/// The accent row's swatch and the app icon's thumbnail.
+const ACCENT_DOT: f32 = 24.0;
 const ICON_THUMB: f32 = 24.0;
 
 fn appearance(
@@ -1627,8 +1667,17 @@ fn appearance(
                 .test_id("settings-app-icon"),
         );
     }
-    // The appearance (R18): the system's, or light, or dark.
-    group = group.item(appearance_choice(state, tell), Inset::Content);
+    // Single-layer segmented strip directly on the paper/canvas surface (matching SIGN IN).
+    let appearance_card = view()
+        .w_full()
+        .gap(px(8.0))
+        .child(
+            view()
+                .ps(px(PADDING_X))
+                .child(eyebrow(text(t!("COLOR MODE"))).role(AccessibilityRole::Header)),
+        )
+        .child(appearance_choice(state, tell))
+        .into_element();
     vec![
         group
             .footer(t!(
@@ -1636,458 +1685,27 @@ fn appearance(
             ))
             .test_id("settings-appearance-group")
             .into_element(),
-        companion_group(pet, tell),
+        appearance_card,
+        companion::entry_row(pet, tell),
     ]
 }
 
-// --- The companion (moshpit-design PET-DESIGN §7.5, §15.6) -------------------
-
-type PetSignal = Signal<Option<moshpit_pet::PetView>>;
-
-/// The companion's figure on its row and card: the egg, or the pet idle.
-fn pet_figure(pet: PetSignal) -> impl Fn() -> crate::ui::companion::Figure + 'static {
-    use crate::ui::companion::Figure;
-    move || {
-        pet.with(|p| {
-            let p = p.as_ref();
-            match p.and_then(|p| p.pet.as_ref()).and_then(|i| i.look()) {
-                Some(look) => Figure::Pet {
-                    look,
-                    pose: moshpit_pet::Pose::Idle,
-                },
-                None => Figure::Egg {
-                    ready: p.and_then(|p| p.egg).is_some_and(|e| e.ready),
-                    wobble: false,
-                },
-            }
-        })
-    }
-}
-
-/// A stage's name.
-fn stage_name(stage: u8) -> String {
-    match stage {
-        0 => t!("Hatchling"),
-        1 => t!("Grown"),
-        _ => t!("Seasoned"),
-    }
-}
-
-/// The pet's name: the one it was given, or its species'.
-fn pet_name(info: &moshpit_pet::PetInfo) -> String {
-    if info.name.is_empty() {
-        crate::home::pet::species_name(&info.species)
-    } else {
-        info.name.clone()
-    }
-}
-
-/// Appearance's COMPANION group: one switch, Pixel Companion (on: the
-/// pixel style with the companion shown; off: today's look, no companion),
-/// and the row that opens the pet's card. Only the pixel style is made for
-/// now (the owner's call, 2026-11-15); the record keeps room for others.
-fn companion_group(pet: PetSignal, tell: &Tell) -> AnyElement {
-    use moshpit_pet::Style;
-    let on = move || {
-        pet.with(|p| {
-            p.as_ref()
-                .is_none_or(|p| p.shown && p.style == Style::Pixel)
-        })
-    };
-    let toggle = {
-        let tell = tell.clone();
-        move |on: bool| {
-            let style = if on { Style::Pixel } else { Style::Minimal };
-            tell(Setting::Companion(style, on).event())
-        }
-    };
-    let title = move || {
-        pet.with(|p| match p.as_ref().and_then(|p| p.pet.as_ref()) {
-            Some(info) => pet_name(info),
-            None => t!("Egg"),
-        })
-        .into()
-    };
-    let subtitle = move || {
-        pet.with(|p| match p.as_ref().and_then(|p| p.pet.as_ref()) {
-            Some(info) => format!(
-                "{} · {}",
-                crate::home::pet::species_kind(&info.species),
-                stage_name(info.stage)
-            ),
-            None => t!("Tap it three times on Home to hatch it. It also hatches by itself when an agent finishes a task."),
-        })
-        .into()
-    };
-    let figure = view()
-        .w(px(32.0))
-        .h(px(32.0))
-        .items_center()
-        .justify_center()
-        .child(crate::ui::companion::companion(pet_figure(pet), 32.0));
-    let talks = move || pet.with(|p| p.as_ref().is_none_or(|p| p.talk));
-    let talk = {
-        let tell = tell.clone();
-        move |on: bool| tell(Setting::PetTalk(on).event())
-    };
-    section()
-        .header(t!("COMPANION"))
-        .row(
-            row(t!("Pixel Companion"))
-                .subtitle(t!("On the Dynamic Island, the lock screen and Home"))
-                .wrap_subtitle()
-                .trailing(
-                    switch(on, toggle)
-                        .label(t!("Pixel Companion"))
-                        .test_id("settings-companion-shown"),
-                ),
-        )
-        .row(
-            row(t!("Let It Talk"))
-                .subtitle(t!("A short line on Home now and then"))
-                .wrap_subtitle()
-                .disabled(move || !on())
-                .trailing(
-                    switch(talks, talk)
-                        .disabled(move || !on())
-                        .label(t!("Let It Talk"))
-                        .test_id("settings-companion-talk"),
-                ),
-        )
-        .row(
-            row(String::new())
-                .title_with(title)
-                // The egg's is how it hatches: a sentence, whole (B747).
-                .subtitle_with(subtitle)
-                .wrap_subtitle()
-                .leading(figure)
-                .chevron()
-                .disabled(move || !on())
-                .on_press(go(tell, Part::Companion))
-                .test_id("settings-companion-card"),
-        )
-        .footer(t!("Tap it on Home and it reacts. On the Dynamic Island and the lock screen it changes pose but doesn't move. Each server's mark becomes a pixel creature too."))
-        .test_id("settings-companion")
-        .into_element()
-}
-
-/// Days from `from` to `to`, whole.
-fn days_between(from: i64, to: i64) -> i64 {
-    ((to - from).max(0)) / 86_400
-}
-
-/// A trait's id in words.
-fn trait_word(id: &str) -> String {
-    match id {
-        "natural" => t!("Natural"),
-        "peach" => t!("Peach"),
-        "mint" => t!("Mint"),
-        "sky" => t!("Sky"),
-        "lilac" => t!("Lilac"),
-        "sand" => t!("Sand"),
-        "slate" => t!("Slate"),
-        "rose" => t!("Rose"),
-        "moss" => t!("Moss"),
-        "charcoal" => t!("Charcoal"),
-        "aurora" => t!("Aurora"),
-        "plain" => t!("Plain"),
-        "spots" => t!("Spots"),
-        "stripes" => t!("Stripes"),
-        "patch" => t!("Belly Patch"),
-        "round" => t!("Round"),
-        "lidded" => t!("Sleepy"),
-        "starry" => t!("Starry"),
-        "button" => t!("Button"),
-        "short" => t!("Short"),
-        "standard" => t!("Standard"),
-        "tall" => t!("Tall"),
-        "sprout" => t!("a sprout"),
-        "moss_tuft" => t!("a tuft of moss"),
-        "crystal" => t!("a crystal"),
-        "freckles" => t!("freckles"),
-        "star_mark" => t!("a star"),
-        other => other.to_owned(),
-    }
-}
-
-/// A stage's change in words.
-fn change_words(change: &moshpit_pet::view::ChangeView) -> String {
-    let what = trait_word(&change.what);
-    match change.kind.as_str() {
-        "fur" => t!("New fur: %@", arg1 = what),
-        "pattern" => t!("New pattern: %@", arg1 = what),
-        "grew" => t!("Grew %@", arg1 = what),
-        _ => t!("New eyes: %@", arg1 = what),
-    }
-}
-
-/// An easter egg found, in words.
-fn found_words(id: &str) -> Option<String> {
-    match id {
-        "night" => Some(t!("Hatched at three in the morning")),
-        "roam" => Some(t!("Made it through a network change")),
-        "gold" => Some(t!("A thousand tasks together")),
-        "sudo" => Some(t!("Named sudo")),
-        _ => None,
-    }
-}
-
-/// The card's big sprite, on a row of its own: a tap pets it and, as on
-/// Home, it answers with a line in a bubble on its leading side (B607) —
-/// the same lines and rules (Home's [`crate::home::talk::line`]: a tap
-/// always answers, never the same line twice in a row), and screen
-/// readers hear it. The egg takes no taps here: it hatches on Home. The
-/// sides share what the sprite leaves, so the bubble fits beside it, a long
-/// line wrapping, and nothing moves when it comes or goes.
-fn talking_sprite(pet: PetSignal, hour: Signal<u8>) -> AnyElement {
-    use crate::home::pet::{label_of, play_in, say_into};
-    use crate::home::talk::{Fill, line};
-    use crate::ui::companion::Figure;
-    use moshpit_pet::{
-        Pose,
-        talk::{Chatter, Cue},
-    };
-
-    let saying = signal(None::<(u64, String)>);
-    let said = Rc::new(std::cell::Cell::new(0_u64));
-    let chatter = Rc::new(std::cell::RefCell::new(Chatter::default()));
-    let showing = signal(None::<Figure>);
-    let base = Rc::new(pet_figure(pet));
-    let hatched = computed(move || pet.with(|p| p.as_ref().is_some_and(|p| p.pet.is_some())));
-    let press = move || {
-        let Some(view) = pet.get_untracked() else {
-            return;
-        };
-        let Some(look) = view.pet.as_ref().and_then(|p| p.look()) else {
-            return;
-        };
-        haptic(Haptic::Impact(HapticImpact::Light));
-        play_in(
-            showing,
-            Figure::Pet {
-                look,
-                pose: Pose::Petted,
-            },
-        );
-        let now = nsh_core::time::unix_ms() / 1000.0;
-        let said_now = line(
-            &mut chatter.borrow_mut(),
-            Cue::Tap,
-            &view,
-            hour.get_untracked(),
-            Fill::default(),
-            now,
-        );
-        if let Some((name, words)) = said_now {
-            say_into(saying, &said, name, words);
-        }
-    };
-    let sprite = move || {
-        let base = base.clone();
-        view()
-            .w(px(120.0))
-            .h(px(120.0))
-            .rounded(px(number("radius")))
-            .bg(move || token("muted"))
-            .items_center()
-            .justify_center()
-            .test_id("settings-pet-sprite")
-            .child(crate::ui::companion::companion(
-                move || showing.get().unwrap_or_else(|| base()),
-                96.0,
-            ))
-    };
-    let sprite = dynamic(move || {
-        if hatched.get() {
-            let (sprite, press) = (sprite.clone(), press.clone());
-            untracked(move || {
-                sprite()
-                    .role(AccessibilityRole::Button)
-                    .label(move || pet.with(|p| p.as_ref().map(label_of).unwrap_or_default()))
-                    .hint(|| t!("Tap to pet"))
-                    .on_press(press)
-                    .into_element()
-            })
-        } else {
-            let sprite = sprite.clone();
-            untracked(move || sprite().into_element())
-        }
-    });
-    view()
-        .w_full()
-        .flex_row()
-        .items_center()
-        .child(
-            view()
-                .flex_1()
-                .items_end()
-                .justify_center()
-                .pr(px(6.0))
-                .pointer_events(PointerEvents::None)
-                .child(crate::ui::bubble::speech(saying)),
-        )
-        .child(sprite)
-        .child(view().flex_1())
-        .into_element()
-}
-
-/// The pet's card (Appearance › the companion): who it is, how it grows,
-/// what it's made of and what changed. Its own: nothing here is shared.
-fn companion_card(pet: PetSignal, hour: Signal<u8>, tell: &Tell) -> Vec<AnyElement> {
-    let info = move || pet.with(|p| p.as_ref().and_then(|p| p.pet.clone()));
-    let hero = view()
-        .w_full()
-        .items_center()
-        .gap(px(4.0))
-        .py(px(16.0))
-        .child(talking_sprite(pet, hour))
-        .child(
-            TextToken::Title
-                .apply(text(move || {
-                    info().map_or_else(|| t!("Egg"), |i| pet_name(&i))
-                }))
-                .text_color(move || token("foreground"))
-                .mt(px(8.0)),
-        )
-        .child(
-            TextToken::Subhead
-                .apply(text(move || match info() {
-                    Some(i) => {
-                        let kind = crate::home::pet::species_kind(&i.species);
-                        let shiny = if i.traits.shiny {
-                            format!(" · {}", t!("Shiny"))
-                        } else {
-                            String::new()
-                        };
-                        format!("{kind} · {}{shiny}", stage_name(i.stage))
-                    }
-                    None => t!("Tap it three times on Home to hatch it. It also hatches by itself when an agent finishes a task."),
-                }))
-                .text_color(move || token("muted-foreground")),
-        );
-    let mut out = vec![
-        section()
-            .item(hero, Inset::Content)
-            .test_id("settings-pet-hero")
-            .into_element(),
-    ];
-    let has_pet = computed(move || pet.with(|p| p.as_ref().is_some_and(|p| p.pet.is_some())));
-    let tell = tell.clone();
-    out.push(
-        when(move || has_pet.get(), move || {
-            let draft = Rc::new(std::cell::RefCell::new(None::<String>));
-            let keep = {
-                let tell = tell.clone();
-                let draft = draft.clone();
-                move || {
-                    if let Some(name) = draft.borrow_mut().take() {
-                        tell(Setting::PetName(name).event());
-                    }
-                }
-            };
-            let name = field(
-                t!("Nickname"),
-                text_input()
-                    .default_value(move || info().map(|i| i.name).unwrap_or_default())
-                    .placeholder(info().map(|i| crate::home::pet::species_name(&i.species)).unwrap_or_default())
-                    .max_length(24)
-                    .on_change({
-                        let draft = draft.clone();
-                        move |text| *draft.borrow_mut() = Some(text)
-                    })
-                    .on_blur(keep.clone())
-                    .on_submit(keep),
-            )
-            .test_id("settings-pet-name");
-            let now = (nsh_core::time::unix_ms() / 1000.0) as i64;
-            let growing = section()
-                .header(t!("GROWING"))
-                .row(row(t!("Tasks together")).value_with(move || info().map(|i| i.tasks.to_string()).unwrap_or_default().into()))
-                .row(row(t!("Days together")).value_with(move || info().map(|i| days_between(i.hatched_at, now).to_string()).unwrap_or_default().into()))
-                .row(
-                    row(String::new())
-                        .title_with(move || match info().and_then(|i| i.next) {
-                            Some(n) => t!("Next: %@", arg1 = stage_name(n.stage)).into(),
-                            None => t!("Fully grown").into(),
-                        })
-                        .subtitle_with(move || match info().and_then(|i| i.next) {
-                            Some(n) => {
-                                let days = (n.not_before - now).max(0).div_euclid(86_400)
-                                    + i64::from((n.not_before - now).rem_euclid(86_400) > 0 && n.not_before > now);
-                                let mut parts = Vec::new();
-                                if n.tasks_left > 0 {
-                                    parts.push(crate::plural!("%lld more tasks", n.tasks_left as i64));
-                                }
-                                if days > 0 {
-                                    parts.push(crate::plural!("%lld more days", days));
-                                }
-                                if parts.is_empty() {
-                                    t!("It grows next time you see it").into()
-                                } else {
-                                    parts.join(" · ").into()
-                                }
-                            }
-                            None => SharedString::default(),
-                        }),
-                );
-            let traits = section()
-                .header(t!("TRAITS"))
-                .row(row(t!("Fur")).value_with(move || info().map(|i| trait_word(&i.traits.fur)).unwrap_or_default().into()))
-                .row(row(t!("Pattern")).value_with(move || info().map(|i| trait_word(&i.traits.pattern)).unwrap_or_default().into()))
-                .row(row(t!("Eyes")).value_with(move || info().map(|i| trait_word(&i.traits.eyes)).unwrap_or_default().into()))
-                .row(row(t!("Build")).value_with(move || info().map(|i| trait_word(&i.traits.size)).unwrap_or_default().into()));
-            let changes: Vec<Row> = info()
-                .map(|i| {
-                    let mut rows: Vec<Row> = i
-                        .history
-                        .iter()
-                        .rev()
-                        .map(|c| row(t!("Grew up: %@", arg1 = stage_name(c.stage))).subtitle(change_words(c)))
-                        .collect();
-                    rows.extend(i.found.iter().filter_map(|f| found_words(f)).map(row));
-                    let ago = match days_between(i.hatched_at, now) {
-                        0 => t!("Today"),
-                        days => crate::plural!("%lld days ago", days),
-                    };
-                    rows.push(row(t!("Hatched")).subtitle(ago));
-                    rows
-                })
-                .unwrap_or_default();
-            view()
-                .w_full()
-                .gap(px(24.0))
-                .child(section().item(name, Inset::Content).test_id("settings-pet-name-group"))
-                .child(growing)
-                .child(traits)
-                .child(
-                    section()
-                        .header(t!("CHANGES"))
-                        .rows(changes)
-                        .footer(t!("It's yours alone. iCloud keeps it the same on your iPhone and iPad."))
-                        .test_id("settings-pet-changes"),
-                )
-                .into_element()
-        })
-        .into_element(),
-    );
-    out
-}
-
-/// The accent in a circle, edged.
+/// The accent in a continuous rounded square matching App Icon, edged.
 fn accent_dot(state: State) -> AnyElement {
     view()
         .w(px(ACCENT_DOT))
         .h(px(ACCENT_DOT))
         .flex_shrink_0()
-        .rounded_full()
+        .rounded(px(6.5))
+        .border_curve(BorderCurve::Continuous)
         .bg(move || {
             state
                 .read(|s| Some(s.accent.color))
                 .map(AdaptiveColor::from)
                 .unwrap_or_else(|| token("primary"))
         })
-        .border(px(1.0))
-        .border_color(move || token("border"))
+        .border(px(0.5))
+        .border_color(move || token("border-strong"))
         .into_element()
 }
 
@@ -2096,6 +1714,7 @@ fn accent_dot(state: State) -> AnyElement {
 fn terminal(state: State, tell: &Tell, anchors: Anchors) -> Vec<AnyElement> {
     let shape = set(tell, Setting::CursorShape);
     let color = set(tell, Setting::CursorColor);
+    let retention = set(tell, Setting::UploadRetentionDays);
     let cursor = section()
         .header(t!("CURSOR"))
         .item(
@@ -2134,17 +1753,51 @@ fn terminal(state: State, tell: &Tell, anchors: Anchors) -> Vec<AnyElement> {
             Setting::CursorBlink,
             "settings-cursor-blink",
         ))
+        .footer(t!("Cursor settings apply to every session."))
+        .test_id("settings-cursor-group");
+    let behavior = section()
+        .header(t!("BEHAVIOR"))
         .row(toggle(
             state,
             tell,
-            t!("Trail while predicting"),
-            Some(t!("mosh only")),
-            |s| s.trail_on_predict,
-            Setting::TrailOnPredict,
-            "settings-cursor-trail",
+            t!("Keyboard on open"),
+            None,
+            |s| s.keyboard_on_open,
+            Setting::KeyboardOnOpen,
+            "settings-keyboard-on-open",
         ))
-        .footer(t!("Cursor settings apply to every session."))
-        .test_id("settings-cursor-group");
+        .row(toggle(
+            state,
+            tell,
+            t!("Remote clipboard read"),
+            Some(t!("OSC 52; off answers with an empty clipboard")),
+            |s| s.remote_clipboard_read,
+            Setting::RemoteClipboardRead,
+            "settings-remote-clipboard",
+        ))
+        .test_id("settings-behavior-group");
+    let images = section()
+        .header(t!("ATTACHED IMAGES"))
+        .item(
+            labelled(
+                t!("Keep"),
+                segmented(
+                    [t!("24 hours"), t!("7 days"), t!("Forever")],
+                    move || {
+                        let days = state.read(|s| s.upload_retention_days);
+                        RETENTION.iter().position(|d| *d == days)
+                    },
+                    move |index| retention(RETENTION[index]),
+                )
+                .label(t!("Keep"))
+                .test_id("settings-upload-retention"),
+            ),
+            Inset::Content,
+        )
+        .footer(t!(
+            "Images upload to the host's ~/.moshpit/uploads; each connect clears expired ones."
+        ))
+        .test_id("settings-images-group");
     // Each where it is wired (B539).
     let shown = rows(Os::current());
     let mut display = section();
@@ -2164,6 +1817,12 @@ fn terminal(state: State, tell: &Tell, anchors: Anchors) -> Vec<AnyElement> {
     let mut page = vec![preview(state), display.into_element()];
     if shown.cursor {
         page.push(anchors.mark(Anchor::Cursor, cursor.into_element()));
+    }
+    if shown.behavior {
+        page.push(anchors.mark(Anchor::Behavior, behavior.into_element()));
+    }
+    if shown.images {
+        page.push(images.into_element());
     }
     page
 }
@@ -2202,10 +1861,12 @@ fn size_row(state: State, tell: &Tell) -> Row {
             }
         }
     };
+    // Two Sm icon buttons (32 pt + 6 pt hit_slop each side = 44 pt) need at
+    // least 12 pt between them so their touch targets do not overlap.
     let steps = view()
         .flex_row()
         .items_center()
-        .gap(px(8.0))
+        .gap(px(14.0))
         .child(
             icon_button("minus", t!("Smaller"))
                 .variant(IconVariant::Tinted)
@@ -2389,106 +2050,108 @@ fn preview_cursor(state: State, size: f32, shape: CursorShape) -> AnyElement {
 
 fn connections(state: State, tell: &Tell, anchors: Anchors) -> Vec<AnyElement> {
     let pick = set(tell, Setting::PredictMode);
-    let retention = set(tell, Setting::UploadRetentionDays);
-    let behavior = section()
-        .row(toggle(
-            state,
-            tell,
-            t!("Keyboard on open"),
-            None,
-            |s| s.keyboard_on_open,
-            Setting::KeyboardOnOpen,
-            "settings-keyboard-on-open",
-        ))
-        .row(toggle(
-            state,
-            tell,
-            t!("Remote clipboard read"),
-            Some(t!("OSC 52; off answers with an empty clipboard")),
-            |s| s.remote_clipboard_read,
-            Setting::RemoteClipboardRead,
-            "settings-remote-clipboard",
-        ))
-        .test_id("settings-behavior-group");
     // Each where it is wired (B539).
     let shown = rows(Os::current());
-    let mosh = section().header(t!("MOSH")).row(toggle(
-        state,
-        tell,
-        t!("Mosh for new connections"),
-        None,
-        |s| s.mosh_by_default,
-        Setting::MoshByDefault,
-        "settings-mosh-default",
-    ));
-    let mosh = if !shown.predict {
-        mosh
-    } else {
-        mosh.item(
-            select(
-                t!("Predictive echo"),
-                PredictMode::ALL.map(|mode| option(mode.id(), mode.title())),
-                move || state.read(|s| s.predict_mode).id().into(),
-                move |id: SharedString| {
-                    if let Some(mode) = PredictMode::ALL.into_iter().find(|m| m.id() == &*id) {
-                        pick(mode);
-                    }
-                },
-            )
-            .test_id("settings-predict"),
-            Inset::Content,
-        )
-    };
-    let mosh = mosh
-        .row(
-            row(t!("UDP ports"))
-                .value_with(move || {
-                    let [from, to] = state.read(|s| s.udp_range);
-                    format!("{from}–{to}").into()
-                })
-                .mono_value()
-                .chevron()
-                .on_press(open(tell, Page::UdpRange))
-                .test_id("settings-udp-range"),
-        )
-        .footer(t!("Open the server's UDP ports in this range."))
-        .test_id("settings-mosh-group");
-    let images = section()
-        .header(t!("ATTACHED IMAGES"))
-        .item(
-            labelled(
-                t!("Keep"),
-                segmented(
-                    [t!("24 hours"), t!("7 days"), t!("Forever")],
-                    move || {
-                        let days = state.read(|s| s.upload_retention_days);
-                        RETENTION.iter().position(|d| *d == days)
-                    },
-                    move |index| retention(RETENTION[index]),
-                )
-                .label(t!("Keep"))
-                .test_id("settings-upload-retention"),
-            ),
-            Inset::Content,
-        )
-        .footer(t!(
-            "Images upload to the host's ~/.moshpit/uploads; each connect clears expired ones."
+    let advanced_open = signal(false);
+    let mosh_default = section()
+        .header(t!("MOSH"))
+        .row(toggle(
+            state,
+            tell,
+            t!("Mosh for new connections"),
+            None,
+            |s| s.mosh_by_default,
+            Setting::MoshByDefault,
+            "settings-mosh-default",
         ))
-        .test_id("settings-images-group");
-    let mut page = Vec::new();
-    if shown.behavior {
-        page.push(anchors.mark(Anchor::Behavior, behavior.into_element()));
-    }
-    page.push(anchors.mark(Anchor::Mosh, mosh.into_element()));
-    if shown.images {
-        page.push(images.into_element());
-    }
-    page
+        .test_id("settings-mosh-group");
+    let advanced = {
+        let tell = tell.clone();
+        let pick = Rc::new(pick);
+        dynamic(move || {
+            let expanded = advanced_open.get();
+            let tell = tell.clone();
+            let pick = pick.clone();
+            untracked(move || {
+                let mut group = section()
+                    .row(
+                        row(t!("mosh advanced"))
+                            .disclosure(move || expanded)
+                            .on_press(move || advanced_open.update(|open| *open = !*open))
+                            .test_id("settings-mosh-advanced"),
+                    )
+                    .test_id("settings-mosh-advanced-group");
+                if expanded {
+                    if shown.predict {
+                        let pick = pick.clone();
+                        group = group.item(
+                            select(
+                                t!("Predictive echo"),
+                                PredictMode::ALL.map(|mode| option(mode.id(), mode.title())),
+                                move || state.read(|s| s.predict_mode).id().into(),
+                                move |id: SharedString| {
+                                    if let Some(mode) =
+                                        PredictMode::ALL.into_iter().find(|m| m.id() == &*id)
+                                    {
+                                        pick(mode);
+                                    }
+                                },
+                            )
+                            .test_id("settings-predict"),
+                            Inset::Content,
+                        );
+                    }
+                    if shown.cursor {
+                        group = group.row(toggle(
+                            state,
+                            &tell,
+                            t!("Trail while predicting"),
+                            Some(t!("mosh only")),
+                            |s| s.trail_on_predict,
+                            Setting::TrailOnPredict,
+                            "settings-cursor-trail",
+                        ));
+                    }
+                    group = group
+                        .row(
+                            row(t!("UDP ports"))
+                                .value_with(move || {
+                                    let [from, to] = state.read(|s| s.udp_range);
+                                    format!("{from}–{to}").into()
+                                })
+                                .mono_value()
+                                .chevron()
+                                .on_press(open(&tell, Page::UdpRange))
+                                .test_id("settings-udp-range"),
+                        )
+                        .footer(t!("Open the server's UDP ports in this range."));
+                }
+                group.into_element()
+            })
+        })
+        .into_element()
+    };
+    let host_setup = section()
+        .row(
+            row(t!("Host integration"))
+                .subtitle(t!("Inspect or remove automatic host setup"))
+                .wrap_subtitle()
+                .chevron()
+                .on_press(open(tell, Page::HostSetup))
+                .test_id("settings-host-setup"),
+        )
+        .test_id("settings-host-setup-group");
+    vec![
+        anchors.mark(Anchor::Mosh, mosh_default.into_element()),
+        advanced,
+        host_setup.into_element(),
+    ]
 }
 
 // --- Notifications -------------------------------------------------------------
 
 fn notifications(state: State, tell: &Tell, anchors: Anchors) -> Vec<AnyElement> {
+    let notifications_off = move || !state.read(|s| s.notifications);
     let mut group = section().row(toggle(
         state,
         tell,
@@ -2511,7 +2174,7 @@ fn notifications(state: State, tell: &Tell, anchors: Anchors) -> Vec<AnyElement>
         ));
     }
     let group = group
-        .row(toggle(
+        .row(toggle_when(
             state,
             tell,
             t!("Alert sound"),
@@ -2519,8 +2182,9 @@ fn notifications(state: State, tell: &Tell, anchors: Anchors) -> Vec<AnyElement>
             |s| s.alert_sound,
             Setting::AlertSound,
             "settings-alert-sound",
+            notifications_off,
         ))
-        .row(toggle(
+        .row(toggle_when(
             state,
             tell,
             t!("Show detail on lock screen"),
@@ -2528,6 +2192,7 @@ fn notifications(state: State, tell: &Tell, anchors: Anchors) -> Vec<AnyElement>
             |s| s.lock_screen_detail,
             Setting::LockScreenDetail,
             "settings-lock-screen-detail",
+            notifications_off,
         ))
         .row(
             row(t!("How notifications work"))

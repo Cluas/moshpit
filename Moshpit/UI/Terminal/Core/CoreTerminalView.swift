@@ -177,6 +177,14 @@ final class CoreTerminalView: UIView {
     private(set) var frameCosts = CoreTermFrameCosts()
     /// Called after every frame taken (debug probes: echo timing).
     var onFrame: (() -> Void)?
+    /// Fires when `isReadingScrollback` flips (scrolls up into history vs
+    /// back to live screen) so the floating jump-to-bottom pill follows it.
+    var onScrollbackChanged: ((Bool) -> Void)?
+    private var lastScrolledUp = false
+    /// Defers remote SIGWINCH notifications while a pinch-to-zoom gesture is
+    /// in flight; ``commitDeferredSize()`` emits the final grid once on lift.
+    var deferSizeNotify = false
+    private var hasDeferredSize = false
 
     /// A terminal of `font` whose grid fits `frame` (the birth grid: what
     /// the session seeds the remote with), `scrollback` lines of history.
@@ -273,6 +281,9 @@ final class CoreTerminalView: UIView {
             }
             // Back on screen: its path links were held back while it was not.
             schedulePathPass()
+            // Coordinate one-finger pan with UIKit's interactive pop gesture
+            // so edge-back swipe works smoothly without stealing inner pans.
+            coordinateInteractivePop()
         }
     }
 
@@ -404,6 +415,11 @@ final class CoreTerminalView: UIView {
         let took = (end - start) * 1000
         if took > longestFrameMs { longestFrameMs = took }
         if changedAny { updateGround() }
+        let scrolled = isReadingScrollback
+        if scrolled != lastScrolledUp {
+            lastScrolledUp = scrolled
+            onScrollbackChanged?(scrolled)
+        }
         requestRender()
         onFrame?()
     }
@@ -995,7 +1011,20 @@ final class CoreTerminalView: UIView {
         // of the new size: the core resizes after the bytes pushed so far,
         // on its own thread, so a frame taken here is still the old size.
         if markedLabel != nil { markedAnchorStale = true }
-        surfaceDelegate?.surface(self, sizeChanged: c, rows: r)
+        if deferSizeNotify {
+            hasDeferredSize = true
+        } else {
+            hasDeferredSize = false
+            surfaceDelegate?.surface(self, sizeChanged: c, rows: r)
+        }
+    }
+
+    /// Commits a grid size change that was deferred during pinch-to-zoom.
+    func commitDeferredSize() {
+        deferSizeNotify = false
+        guard hasDeferredSize else { return }
+        hasDeferredSize = false
+        surfaceDelegate?.surface(self, sizeChanged: cols, rows: gridRows)
     }
 
     // MARK: Where the grid sits across the view (B473)

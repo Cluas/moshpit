@@ -348,6 +348,7 @@ fn main() {
                 tmux: c.mux.as_deref().unwrap_or("tmux") == "tmux",
                 disconnecting: c.disconnecting,
                 via_gone: false,
+                quiet_failure: None,
                 session: c.session.as_ref().map(view),
             })
             .collect();

@@ -20,6 +20,7 @@ struct AppIconNSHPage: View {
         } else {
             NSHPage(
                 screen: .appIcon,
+                params: ["back": String(localized: "Appearance")],
                 attach: { model.attach($0, settings: settings) },
                 onMessage: { message in
                     switch message["ev"] as? String {

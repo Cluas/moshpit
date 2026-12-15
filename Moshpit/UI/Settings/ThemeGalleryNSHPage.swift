@@ -26,6 +26,7 @@ struct ThemeGalleryNSHPage: View {
             let snapshot = ThemeGallerySnapshot(themes: themes, settings: settings)
             NSHPage(
                 screen: .theme,
+                params: ["back": String(localized: "Terminal")],
                 attach: { surface in
                     model.attach(surface, current: snapshot)
                     menus.install(on: surface)

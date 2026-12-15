@@ -45,6 +45,8 @@ pub(crate) enum Slot {
     PanePath(u64),
     /// `flushControlChannel`'s bound, per request.
     Flush(u64),
+    /// Throttled drain of paused panes while off-screen in the foreground.
+    PausedDrain,
     /// What waits behind a paste goes (B485).
     PasteSettle,
 }
@@ -77,6 +79,7 @@ pub(crate) enum Action {
     Watchdog,
     PanePathTimeout(u64),
     FlushTimeout(u64),
+    PausedDrain,
     /// The paste's wait is over: what was held behind it goes (B485).
     PasteSettled,
 }

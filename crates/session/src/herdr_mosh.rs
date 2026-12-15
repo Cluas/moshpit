@@ -113,17 +113,21 @@ pub struct PlaneBudgets {
     pub flash: u64,
     /// The switch veil's cap, told to the view with the veil.
     pub cover_cap: u64,
+    /// Maximum veil grace while raw-stream replay keeps painting.
+    pub stream_cap: u64,
 }
 
 impl Default for PlaneBudgets {
     fn default() -> Self {
+        let renderer = RendererBudgets::default();
         Self {
             tree: 10_000,
             focus: 5_000,
             ack: 3_000,
             key_hold: 3_000,
             flash: 4_000,
-            cover_cap: RendererBudgets::default().cover_cap,
+            cover_cap: renderer.cover_cap,
+            stream_cap: renderer.stream_cap,
         }
     }
 }
@@ -1183,14 +1187,24 @@ impl Plane {
                 }));
                 self.outputs.push_back(PlaneOut::Mark(Mark {
                     code: mark::EXTEND_COVER,
-                    arg: i64::try_from(self.budgets.cover_cap).unwrap_or(i64::MAX),
+                    arg: i64::try_from(self.budgets.stream_cap.max(self.budgets.cover_cap))
+                        .unwrap_or(i64::MAX),
                 }));
             }
             RendererOutput::Reveal => self.outputs.push_back(PlaneOut::Mark(Mark {
                 code: mark::REVEAL,
                 arg: 0,
             })),
-            RendererOutput::Redraw => self.outputs.push_back(PlaneOut::Redraw),
+            RendererOutput::Redraw => {
+                // Keep the client's cover timeout extended across the post-replay
+                // SIGWINCH redraw so long attach replays never drop early.
+                self.outputs.push_back(PlaneOut::Mark(Mark {
+                    code: mark::EXTEND_COVER,
+                    arg: i64::try_from(self.budgets.stream_cap.max(self.budgets.cover_cap))
+                        .unwrap_or(i64::MAX),
+                }));
+                self.outputs.push_back(PlaneOut::Redraw);
+            }
             RendererOutput::Notice(notice) => self.say(notice),
             RendererOutput::ClearNotice => {
                 if self.said.as_ref().is_some_and(|said| said.until.is_none()) {
@@ -2001,6 +2015,7 @@ async fn run(
     // Deadlines are the session clock's, which counts the device's
     // sleep and `Instant` doesn't: each sleeps for what is left of it (B611).
     loop {
+        task.feed_paint();
         task.pump();
         let deadline = task
             .plane

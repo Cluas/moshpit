@@ -268,8 +268,25 @@ struct MoshpitApp: App {
             .onReceive(NotificationCenter.default.publisher(
                 for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
                 reloadStoresIfNeeded()
+                if scenePhase == .active || UIApplication.shared.applicationState != .background {
+                    hub.setForeground(true)
+                    if !suppressAutoConnect {
+                        AutoConnectCoordinator.shared.onForeground(
+                            connections: store.connections, store: store, keys: sshKeys,
+                            keychain: keychainHolder.service, hub: hub, settings: settings,
+                            themes: themes, monitor: monitor)
+                    }
+                }
             }
-            .onChange(of: scenePhase) { _, phase in
+            // Start foreground return & store reloads during the SpringBoard zoom
+            // transition (~300–500 ms before SwiftUI updates scenePhase to .active).
+            .onReceive(NotificationCenter.default.publisher(
+                for: UIApplication.willEnterForegroundNotification)) { _ in
+                guard ProtectedDataFlag.app.isAvailable else { return }
+                reloadStoresIfNeeded()
+                hub.setForeground(true)
+            }
+            .onChange(of: scenePhase, initial: true) { _, phase in
                 // iOS kills TCP during suspension; run a foreground keepalive
                 // while active, and on return force a reconnect if we were away
                 // long enough. Handle phases EXPLICITLY: the return path is
@@ -294,8 +311,15 @@ struct MoshpitApp: App {
                     // deliver the ones whose sessions are live, leave the
                     // rest for the next drain (session start re-drains too).
                     Task { await ShareQueueDrainer.drain(hub: hub) }
+                    if !suppressAutoConnect {
+                        AutoConnectCoordinator.shared.onForeground(
+                            connections: store.connections, store: store, keys: sshKeys,
+                            keychain: keychainHolder.service, hub: hub, settings: settings,
+                            themes: themes, monitor: monitor)
+                    }
                 case .background:
                     hub.setForeground(false)
+                    AutoConnectCoordinator.shared.onBackground()
                     // The widget's horizon starts now (B701).
                     monitor.leftForeground()
                 case .inactive:   break
@@ -303,6 +327,15 @@ struct MoshpitApp: App {
                 }
             }
         }
+    }
+
+    private var suppressAutoConnect: Bool {
+        #if DEBUG
+        if HomeSeed.store != nil || !HomeSeed.autoConnect.isEmpty || CaptureScreen.requested != nil {
+            return true
+        }
+        #endif
+        return false
     }
 }
 
@@ -366,11 +399,33 @@ final class DeepLinkRouter {
         var token: Int
     }
 
+    struct FocusLocation: Equatable, Sendable {
+        var connectionId: UUID
+        var hostName: String
+        var paneId: String?
+        var label: String
+    }
+
     private(set) var paneRequest: PaneRequest?
+    private(set) var previousFocus: FocusLocation?
+    private(set) var lastJumpToken = 0
     private var nextToken = 0
     /// Counts the requests to land on Home's "Needs you" (B661: the
     /// island's "+N more"); Home pops to its root and scrolls to the top.
     private(set) var needsYouRequest = 0
+
+    func recordOrigin(_ origin: FocusLocation, beforeJumpingTo connectionId: UUID, paneId: String?) {
+        guard origin.connectionId != connectionId || origin.paneId != paneId else { return }
+        previousFocus = origin
+        lastJumpToken += 1
+    }
+
+    func pingPong(from current: FocusLocation) {
+        guard let target = previousFocus else { return }
+        previousFocus = current
+        lastJumpToken += 1
+        request(connectionId: target.connectionId, paneId: target.paneId)
+    }
 
     func request(connectionId: UUID, paneId: String?) {
         nextToken += 1

@@ -42,6 +42,8 @@ enum DictationPhase: Equatable {
     /// CoreML compiles it, and "Downloading 100%" sitting still is alarming.
     case loadingModel
     case listening
+    /// User stopped recording to review or edit in the panel before committing.
+    case paused
     /// Mic stopped; waiting for the engine to finalize the tail of the audio.
     case finishing
     /// The system took the microphone (call, Siri). Whatever was heard is
@@ -174,7 +176,7 @@ final class VoiceDictationController {
 
     /// Everything the user has said so far, as it would be inserted.
     var transcript: String {
-        DictationTranscript.join(finalizedText, volatileText)
+        (editedTranscript ?? DictationTranscript.join(finalizedText, volatileText))
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
@@ -205,6 +207,11 @@ final class VoiceDictationController {
     @ObservationIgnored private var finalPass: Task<Void, Never>?
     /// The mic is open: started, and not stopped since.
     @ObservationIgnored private var capturing = false
+    /// Transcript already captured before a `resume(_:)` from `.paused`.
+    @ObservationIgnored private var prefixText = ""
+    /// In-panel user edit kept off-observation so typing in the dictation
+    /// editor never triggers an NSH panel rebuild mid-keystroke.
+    @ObservationIgnored private var editedTranscript: String?
 
     init(engineFactory: @escaping (DictationRequest, [String]) async throws -> [DictationEngine]
              = DictationEngineFactory.candidates,
@@ -226,15 +233,30 @@ final class VoiceDictationController {
         finalPass?.cancel()
     }
 
-    /// Kick off a session. Safe to call only from `.idle`/`.failed`; anything
-    /// else is ignored.
+    /// Kick off a session. Safe to call from `.idle`/`.failed`; anything
+    /// else is ignored. Use ``resume(_:)`` to append from `.paused`.
     func start(_ request: DictationRequest) async {
         switch phase {
         case .idle, .failed: break
         default: return
         }
+        prefixText = ""
+        editedTranscript = nil
+        await begin(request)
+    }
+
+    /// Resume recording from `.paused`, preserving what was already heard
+    /// (or edited) so new speech appends cleanly to it.
+    func resume(_ request: DictationRequest) async {
+        guard phase == .paused else { return }
+        prefixText = transcript
+        editedTranscript = nil
+        await begin(request)
+    }
+
+    private func begin(_ request: DictationRequest) async {
         phase = .starting
-        finalizedText = ""
+        finalizedText = prefixText
         volatileText = ""
         level = 0
         engineLabel = ""
@@ -329,7 +351,8 @@ final class VoiceDictationController {
                 for try await update in engine.updates {
                     guard let self else { return }
                     // One line, shown and inserted alike (B672).
-                    finalizedText = DictationTranscript.singleLine(update.finalizedText)
+                    let fresh = DictationTranscript.singleLine(update.finalizedText)
+                    finalizedText = prefixText.isEmpty ? fresh : DictationTranscript.join(prefixText, fresh)
                     volatileText = DictationTranscript.singleLine(update.volatileText)
                 }
             } catch {
@@ -378,11 +401,34 @@ final class VoiceDictationController {
         await finish(submit: false)?.text
     }
 
-    /// What a finish hands the terminal: the text, and whether Send may
-    /// press Return after it.
+    /// What a finish hands the terminal: the text, whether Send may press
+    /// Return after it, and whether B676 safety guard downgraded Send to
+    /// Insert because the finalized words differed from what the user saw.
     struct Commit: Equatable {
         let text: String
         let submit: Bool
+        var downgraded: Bool = false
+    }
+
+    /// Stop recording and finalize the transcript while keeping the panel
+    /// open in `.paused` so the user can review or edit before committing
+    /// (P1-2: tapping the mic key while listening no longer blind-inserts).
+    func stopAndReview() async {
+        guard phase == .listening || isPreparing else { return }
+        let attempt = self.attempt
+        await stopListening()
+        guard attempt == self.attempt, !finishClaimed else { return }
+        finalizedText = transcript
+        volatileText = ""
+        engine = nil
+        consumeTask = nil
+        phase = .paused
+    }
+
+    /// Replace the buffered transcript after an in-panel user edit without
+    /// firing an Observation rebuild while the editor has keyboard focus.
+    func overrideTranscript(_ text: String) {
+        editedTranscript = DictationTranscript.singleLine(text)
     }
 
     /// ``finish()`` for Insert (`submit` false) and Send (`submit` true).
@@ -406,7 +452,8 @@ final class VoiceDictationController {
         let text = transcript
         reset()
         guard !text.isEmpty else { return nil }
-        return Commit(text: text, submit: submit && DictationTranscript.sameWords(shown, text))
+        let same = DictationTranscript.sameWords(shown, text)
+        return Commit(text: text, submit: submit && same, downgraded: submit && !same)
     }
 
     /// Abandon the session and discard the transcript.
@@ -416,6 +463,8 @@ final class VoiceDictationController {
         engine?.cancel()
         consumeTask?.cancel()
         finalPass?.cancel()
+        prefixText = ""
+        editedTranscript = nil
         finalizedText = ""
         volatileText = ""
         reset()

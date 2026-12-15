@@ -6,8 +6,15 @@
 //! `docs/nsh/DESIGN.md` §3.2).
 //!
 //! - The top bar ([`bar`]): back (or the iPad's sidebar toggle), the
-//!   transport pill, the breadcrumb on glass with its session segment that
-//!   gives up its name only when three full segments do not fit.
+//!   breadcrumb on glass with its session segment that gives up its name
+//!   only when three full segments do not fit, a background agent radar
+//!   pulse badge when other panes or hosts have active agents, and the
+//!   transport pill.
+//! - The unified pane & agent overview ([`overview`]): `Window`, `Agents`,
+//!   and `Session` scopes over the active tree and cross-host remote
+//!   agents (`switcher.remoteAgents`), able to jump across hosts via
+//!   `{"ev": "jump-agent", "connection", "pane"}` and return via the
+//!   Ping-Pong strip (`{"ev": "return-previous"}` / `"return-dismiss"`).
 //! - The pane area ([`cover`]): the terminal slot, the multiplexer's empty
 //!   state, and over them a reconnect's veil with its capsule (never a
 //!   full-screen cover, a first connect none at all: the old frame stays
@@ -56,9 +63,11 @@ use crate::{
     channel::{self, Channel},
     face::{self, TextStyle},
     screen::Screen,
-    theme,
 };
-pub use model::{Attachment, Bar, Chrome, Counters, Diagnostics, Dictation, Preview, Switcher};
+pub use model::{
+    Attachment, Bar, Chrome, Counters, Diagnostics, Dictation, Preview, RemoteAgent, ReturnTarget,
+    Switcher,
+};
 
 /// A message from the host.
 #[derive(Debug, Clone, PartialEq)]
@@ -363,6 +372,41 @@ pub enum Intent {
     KillPane(String),
     /// Ask the host's text prompt (`prompt::event`'s message).
     Prompt(serde_json::Value),
+    /// Trigger an immediate reconnect from the offline veil or health card.
+    Reconnect,
+    /// Open cross-host quick switcher (long-press back button).
+    SwitchHost,
+    /// Jump straight to an agent pane on another connected host.
+    JumpAgent {
+        connection: String,
+        pane: String,
+    },
+    /// Return to the previous agent/pane after a jump (`Ping-Pong`).
+    ReturnPrevious,
+    /// Dismiss the Ping-Pong return bar.
+    ReturnDismiss,
+    /// Open Host Setup from the connection health card.
+    HostSetup,
+    /// Jump terminal scrollback to bottom.
+    ScrollToBottom,
+    /// Open terminal find bar.
+    Find,
+    /// Send literal text (e.g. from quick symbol pop-up menu).
+    SendText(String),
+    /// User edited the dictation transcript in-panel.
+    DictationEdit(String),
+    /// User switched voice engine/language from the panel badge menu.
+    DictationEngine(String),
+    /// One-shot Apple speech fallback from the missing-model failure card.
+    DictationFallbackApple,
+    /// Jump to Whisper model downloads from the missing-model failure card.
+    DictationOpenModels,
+    /// Resume recording from the paused review state.
+    DictationResume,
+    /// Send Return after a B676 voice Send -> Insert safety downgrade.
+    VoiceSendReturn,
+    /// Dismiss the B676 voice safety notice.
+    VoiceNoticeDismiss,
 }
 
 impl Intent {
@@ -424,6 +468,24 @@ impl Intent {
             }
             Intent::KillPane(id) => json!({"ev": "kill-pane", "id": id}),
             Intent::Prompt(event) => event.clone(),
+            Intent::Reconnect => ev("reconnect"),
+            Intent::SwitchHost => ev("switch-host"),
+            Intent::JumpAgent { connection, pane } => {
+                json!({"ev": "jump-agent", "connection": connection, "pane": pane})
+            }
+            Intent::ReturnPrevious => ev("return-previous"),
+            Intent::ReturnDismiss => ev("return-dismiss"),
+            Intent::HostSetup => ev("host-setup"),
+            Intent::ScrollToBottom => ev("scroll-to-bottom"),
+            Intent::Find => ev("find"),
+            Intent::SendText(text) => json!({"ev": "send-text", "text": text}),
+            Intent::DictationEdit(text) => json!({"ev": "dictation-edit", "text": text}),
+            Intent::DictationEngine(id) => json!({"ev": "dictation-engine", "id": id}),
+            Intent::DictationFallbackApple => ev("dictation-fallback-apple"),
+            Intent::DictationOpenModels => ev("dictation-open-models"),
+            Intent::DictationResume => ev("dictation-resume"),
+            Intent::VoiceSendReturn => ev("voice-send-return"),
+            Intent::VoiceNoticeDismiss => ev("voice-notice-dismiss"),
         }
     }
 }
@@ -461,6 +523,8 @@ pub(crate) struct Ctx {
     pub swiping: Signal<bool>,
     /// The pane overview is open.
     pub overview: Signal<bool>,
+    /// The overview's active scope (`Window`, `Agents`, or `Session`).
+    pub overview_scope: Signal<overview::Scope>,
     /// The overview's pane pictures, by pane id, while it is open.
     pub pictures: Signal<HashMap<String, Vec<String>>>,
     /// The pictures of the panes either side, for the swipe's strip.
@@ -547,18 +611,6 @@ pub(crate) fn line(
         .pt(move || px(slack()))
 }
 
-/// An SF Symbol at a fixed size (`.font(.system(size:weight:))`), in
-/// `color` (a theme's color is read when the symbol is made: callers in a
-/// `dynamic` follow a theme change).
-pub(crate) fn symbol(name: &str, points: f32, weight: &'static str, color: Rgba) -> NativeView {
-    native("moshpit/symbol")
-        .flex_shrink_0()
-        .prop("name", json!(name))
-        .prop("pointSize", json!(points))
-        .prop("weight", json!(weight))
-        .prop("color", json!(theme::hex_string(color)))
-}
-
 /// The terminal page's tokens (B496): its ground (`terminal-bg`) the
 /// grid's `ground` when the host says one, else the terminal theme's
 /// background (B488), else the app theme's.
@@ -595,6 +647,7 @@ pub fn TerminalScreen(props: ScreenProps) -> impl IntoElement {
         switcher: signal(Switcher::default()),
         swiping: signal(false),
         overview: signal(false),
+        overview_scope: signal(overview::Scope::default()),
         pictures: signal(HashMap::new()),
         swipe_pictures: signal(HashMap::new()),
     };
@@ -650,9 +703,17 @@ pub fn TerminalScreen(props: ScreenProps) -> impl IntoElement {
                     }
                 }
                 Message::Overview(open) => {
-                    // Only with a live tree to show (⌘K's rule).
-                    let live = ctx.switcher.with_untracked(|s| s.tree.is_some());
-                    ctx.overview.set(open && live);
+                    let available = ctx
+                        .switcher
+                        .with_untracked(|s| s.tree.is_some() || !s.remote_agents.is_empty());
+                    if open
+                        && ctx
+                            .switcher
+                            .with_untracked(|s| s.tree.is_none() && !s.remote_agents.is_empty())
+                    {
+                        ctx.overview_scope.set(overview::Scope::Agents);
+                    }
+                    ctx.overview.set(open && available);
                 }
                 Message::OverviewAct { action, pane } => {
                     overview::hear_act(&ctx, &prompts, panes, &action, &pane)
@@ -704,8 +765,16 @@ pub fn TerminalScreen(props: ScreenProps) -> impl IntoElement {
                 // starts, moving with it in the commit that hears it.
                 .mb_keyboard()
                 .child(bar::top_bar(ctx.clone()))
-                .child(cover::pane_area(ctx.clone(), order))
-                .child(panels::panels(ctx.clone()))
+                // Panels float absolutely over the bottom of the pane slot so
+                // opening or growing a panel never resizes the terminal or
+                // triggers SIGWINCH (P0-4).
+                .child(
+                    view()
+                        .flex_1()
+                        .relative()
+                        .child(cover::pane_area(ctx.clone(), order))
+                        .child(panels::panels(ctx.clone())),
+                )
                 .child(keys::shortcut_bar(ctx.clone())),
         )
         .child(chrome::over_pane(ctx.clone(), order))

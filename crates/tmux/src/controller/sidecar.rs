@@ -599,7 +599,9 @@ impl Controller {
         for line in &response.lines {
             let mut words = line.splitn(3, ' ');
             let (Some(id), Some(owned), Some(stamp)) = (
-                words.next().filter(|id| id.starts_with('$') && is_valid_id(id)),
+                words
+                    .next()
+                    .filter(|id| id.starts_with('$') && is_valid_id(id)),
                 words.next().and_then(|word| word.strip_prefix("owned=")),
                 words.next().and_then(|word| word.strip_prefix("hidden=")),
             ) else {
@@ -661,7 +663,9 @@ impl Controller {
         }
         if let Some(hidden) = self.sidecar.status_hidden_session_id.clone() {
             self.send(format!("set-option -t '{hidden}' -u status"));
-            self.send(format!("set-option -t '{hidden}' -u {STATUS_HIDDEN_OPTION}"));
+            self.send(format!(
+                "set-option -t '{hidden}' -u {STATUS_HIDDEN_OPTION}"
+            ));
         }
         if let Some(wanted) = &wanted {
             self.send(format!("set-option -t '{wanted}' status off"));
@@ -684,7 +688,9 @@ impl Controller {
             && hidden != id
         {
             self.send(format!("set-option -t '{hidden}' -u status"));
-            self.send(format!("set-option -t '{hidden}' -u {STATUS_HIDDEN_OPTION}"));
+            self.send(format!(
+                "set-option -t '{hidden}' -u {STATUS_HIDDEN_OPTION}"
+            ));
         }
         self.send(format!("set-option -t '{id}' status off"));
         self.send(hide_stamp_command(id));
@@ -702,7 +708,9 @@ impl Controller {
             && let Some(hidden) = self.sidecar.status_hidden_session_id.take()
         {
             self.send(format!("set-option -t '{hidden}' -u status"));
-            self.send(format!("set-option -t '{hidden}' -u {STATUS_HIDDEN_OPTION}"));
+            self.send(format!(
+                "set-option -t '{hidden}' -u {STATUS_HIDDEN_OPTION}"
+            ));
             request = Some(self.flush_control_channel(2000));
         }
         self.finish_input();

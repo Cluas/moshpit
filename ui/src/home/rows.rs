@@ -16,14 +16,14 @@ use nsh_core::prelude::*;
 use super::{
     Ctx, Intent,
     model::{
-        AgentRow, AgentState, Connection, HostRow, Link, Mux, OtherPane, WaitingRow, pane_icon,
+        AgentRow, AgentState, Connection, GlobalAgentRow, HostRow, Link, Mux, OtherPane,
+        QuietFailureReason, WaitingRow, pane_icon,
     },
     swipe::{self, Action, Tint},
 };
 use crate::ui::{
-    button::{IconVariant, icon_button},
     icon::{Tone, icon},
-    mark::{MarkSize, agent_mark, host_mark},
+    mark::{MarkSize, agent_identity_mark, agent_mark, host_mark},
     row::{Row, row},
     section::{Inset, section},
     status::Status,
@@ -122,12 +122,13 @@ fn in_tray(r: Row, connection: &str, pane: &str, tray: Vec<Action>, ctx: &Ctx) -
 
 /// An agent's row; `host` named in its subtitle (NEEDS YOU's rows); its
 /// swipe tray `tray`.
-fn agent(
+fn agent_with_id(
     agent_row: AgentRow,
     user: String,
     host: Option<String>,
     tray: Vec<Action>,
     ctx: &Ctx,
+    test_id: String,
 ) -> Row {
     let AgentRow {
         connection,
@@ -137,20 +138,40 @@ fn agent(
         path,
         state,
         since,
+        window_index,
+        session_name,
+        task_title,
     } = agent_row;
     let now = ctx.now;
-    let words = match &host {
-        Some(host) => format!("{agent} · {host}"),
-        None => agent.clone(),
+    let location = match (&host, session_name.is_empty(), window_index) {
+        (Some(host), false, Some(idx)) => format!("{host} › {session_name}·#{idx}"),
+        (Some(host), true, Some(idx)) => format!("{host} › #{idx}"),
+        (Some(host), _, None) => host.clone(),
+        (None, _, _) => String::new(),
+    };
+    let lead = match (&task_title, &host) {
+        (Some(task), _) => task.clone(),
+        (None, Some(host)) => format!("{agent} · {host}"),
+        (None, None) => agent.clone(),
     };
     let shown_path = path.as_deref().map(|p| short_path(p, &user));
-    let mut r = row(title.clone()).leading(agent_mark(status_of(state)));
-    r = match shown_path.clone() {
-        Some(path) => {
-            let words = words.clone();
-            r.subtitle_parts(move || words.clone().into(), move || path.clone().into())
+    let trailing_mono = if !location.is_empty() && task_title.is_some() {
+        Some(location)
+    } else {
+        shown_path
+            .clone()
+            .or_else(|| (!location.is_empty()).then_some(location))
+    };
+    let mut r = row(title.clone()).leading(agent_identity_mark(&agent, status_of(state)));
+    r = match trailing_mono {
+        Some(right_meta) => {
+            let lead = lead.clone();
+            r.subtitle_parts(
+                move || lead.clone().into(),
+                move || right_meta.clone().into(),
+            )
         }
-        None => r.subtitle(words.clone()),
+        None => r.subtitle(lead.clone()),
     };
     r = match state {
         AgentState::NeedsYou => r
@@ -160,8 +181,8 @@ fn agent(
             .value_with(move || elapsed(since, now.get()).into())
             .value_dot(Status::Working)
             .value_tone(Tone::Foreground),
-        AgentState::Done => r.value(t!("done")).value_tone(Tone::Info),
-        AgentState::Idle => r,
+        AgentState::Done => r.value(t!("done")).value_token("done-text"),
+        AgentState::Idle => r.value(t!("idle")).value_tone(Tone::Subtle),
     };
     let said = {
         let (title, agent, host, path) = (title, agent, host, shown_path);
@@ -177,7 +198,6 @@ fn agent(
             words.join(", ").into()
         }
     };
-    let id = format!("home-pane-{connection}-{pane}");
     let r = in_tray(r, &connection, &pane, tray, ctx);
     let ctx = ctx.clone();
     r.label_with(said)
@@ -188,7 +208,24 @@ fn agent(
                 pane: pane.clone(),
             })
         })
-        .test_id(&id)
+        .test_id(&test_id)
+}
+
+fn agent(
+    agent_row: AgentRow,
+    user: String,
+    host: Option<String>,
+    tray: Vec<Action>,
+    ctx: &Ctx,
+) -> Row {
+    let id = format!("home-pane-{}-{}", agent_row.connection, agent_row.pane);
+    agent_with_id(agent_row, user, host, tray, ctx, id)
+}
+
+/// An agent row inside Home's cross-host Global Agent Radar.
+pub(crate) fn radar_row(item: GlobalAgentRow, tray: Vec<Action>, ctx: &Ctx) -> Row {
+    let id = format!("home-radar-pane-{}-{}", item.row.connection, item.row.pane);
+    agent_with_id(item.row, item.user, Some(item.host), tray, ctx, id)
 }
 
 /// A waiting agent in NEEDS YOU: its host in the middle of its subtitle
@@ -257,19 +294,76 @@ pub(crate) fn host_row(host_row: HostRow, connection: &Connection, ctx: &Ctx) ->
 /// the card keeps its shape (a full-width row read as out of place on the
 /// card), and the action sits on the row whose list it adds to. The
 /// long-press menus keep theirs.
-fn new_session_button(mux: Mux, connection: &str, ctx: &Ctx) -> AnyElement {
-    icon_button(
+pub(crate) fn new_session_button(mux: Mux, connection: &str, ctx: &Ctx) -> AnyElement {
+    crate::ui::button::pill_icon_button(
         "plus",
         match mux {
             Mux::Tmux => t!("New Session"),
             Mux::Herdr => t!("New Workspace"),
         },
     )
-    .variant(IconVariant::Ghost)
-    .tone(Tone::Muted)
     .on_press(ctx.asking(Intent::NewSession(connection.to_owned())))
     .test_id(&format!("home-new-session-{connection}"))
     .into_element()
+}
+
+fn quiet_failure_words(reason: QuietFailureReason) -> String {
+    match reason {
+        QuietFailureReason::Dns => t!("Host not found · Check address"),
+        QuietFailureReason::Refused => t!("Connection refused · Check port"),
+        QuietFailureReason::Auth => t!("Sign-in failed · Check credentials"),
+        QuietFailureReason::HostKey => t!("Host key needs review"),
+        QuietFailureReason::Config => t!("Connection needs setup"),
+        QuietFailureReason::Timeout => t!("Timed out · Tap to retry"),
+        QuietFailureReason::Biometry => t!("Locked · Tap to unlock"),
+        QuietFailureReason::Other => t!("Offline · Tap to retry"),
+    }
+}
+
+fn quiet_failure_offers_edit(reason: QuietFailureReason) -> bool {
+    matches!(
+        reason,
+        QuietFailureReason::Dns
+            | QuietFailureReason::Refused
+            | QuietFailureReason::Auth
+            | QuietFailureReason::Config
+    )
+}
+
+fn saved_edit_button(connection: &str, ctx: &Ctx) -> AnyElement {
+    crate::ui::button::pill_icon_button("pencil", t!("Edit…"))
+        .on_press(ctx.asking(Intent::Edit(connection.to_owned())))
+        .test_id(&format!("home-saved-edit-{connection}"))
+        .into_element()
+}
+
+/// Deduplicates `program · path` when a shell prompt sets the pane command to
+/// `user@host:<path>` repeating `path`, keeping clean single-line monospace paths.
+fn other_subtitle_parts(
+    program: &str,
+    shown_path: Option<&str>,
+    raw_path: Option<&str>,
+) -> (String, Option<String>) {
+    let Some(shown) = shown_path else {
+        return (program.to_owned(), None);
+    };
+    let trimmed = program.trim();
+    let prompt_path = trimmed
+        .split_once('@')
+        .and_then(|(_, rest)| rest.split_once(':'))
+        .map(|(_, path)| path.trim());
+    let redundant = trimmed == shown
+        || raw_path.is_some_and(|raw| trimmed == raw)
+        || prompt_path.is_some_and(|p| {
+            p == shown
+                || p == "~" && shown == "~"
+                || raw_path.is_some_and(|raw| p == raw || raw.ends_with(p.trim_start_matches('~')))
+        });
+    if redundant {
+        (shown.to_owned(), None)
+    } else {
+        (program.to_owned(), Some(shown.to_owned()))
+    }
 }
 
 /// A pane with no agent: called by its folder, `program · ~/path` under
@@ -281,13 +375,19 @@ fn other_pane(other: OtherPane, connection: &str, user: &str, tray: Vec<Action>,
         title,
         path,
     } = other;
+    let shown = path.as_deref().map(|p| short_path(p, user));
+    let (lead, tail) = other_subtitle_parts(&program, shown.as_deref(), path.as_deref());
     let mut r = row(title).leading(icon(pane_icon(&program)).tone(Tone::Muted));
-    r = match path.map(|p| short_path(&p, user)) {
-        Some(path) => {
-            let program = program.clone();
-            r.subtitle_parts(move || program.clone().into(), move || path.clone().into())
+    r = match tail {
+        Some(right) => r.subtitle_parts(move || lead.clone().into(), move || right.clone().into()),
+        None => {
+            let single = r.subtitle(lead);
+            if shown.is_some() {
+                single.mono_subtitle()
+            } else {
+                single
+            }
         }
-        None => r.subtitle(program),
     };
     let connection = connection.to_owned();
     let id = format!("home-pane-{connection}-{pane}");
@@ -333,7 +433,7 @@ pub(crate) fn saved_card(hosts: Vec<Connection>, ctx: &Ctx) -> AnyElement {
             Some(creature) if creatures => Some(creature.clone()),
             _ => host.face.clone(),
         };
-        let saved = row(host.name.clone())
+        let mut saved = row(host.name.clone())
             .leading(
                 host_mark(host.initial.clone())
                     .face(face)
@@ -355,6 +455,14 @@ pub(crate) fn saved_card(hosts: Vec<Connection>, ctx: &Ctx) -> AnyElement {
                 Intent::Connect(id.clone())
             }))
             .test_id(&format!("connection-card-{}", host.name));
+        if !host.via_gone
+            && let Some(reason) = host.quiet_failure
+        {
+            saved = saved.detail(move || quiet_failure_words(reason).into());
+            if quiet_failure_offers_edit(reason) {
+                saved = saved.side_action(saved_edit_button(&id, ctx));
+            }
+        }
         let tray = vec![
             Action {
                 title: t!("Edit…"),
@@ -398,5 +506,25 @@ mod tests {
         assert_eq!(short_path("/root/work", "root"), "~/work");
         assert_eq!(short_path("/home/devops/x", "dev"), "/home/devops/x");
         assert_eq!(short_path("/srv/app", "dev"), "/srv/app");
+    }
+
+    #[test]
+    fn shell_prompt_matching_path_does_not_duplicate_subtitle() {
+        assert_eq!(
+            other_subtitle_parts(
+                "dev@example.com:~/code/google",
+                Some("~/code/google"),
+                Some("/Users/dev/code/google"),
+            ),
+            ("~/code/google".to_owned(), None)
+        );
+        assert_eq!(
+            other_subtitle_parts("dev@example.com:~", Some("~"), Some("/Users/dev")),
+            ("~".to_owned(), None)
+        );
+        assert_eq!(
+            other_subtitle_parts("zsh", Some("~/code/google"), Some("/Users/dev/code/google")),
+            ("zsh".to_owned(), Some("~/code/google".to_owned()))
+        );
     }
 }

@@ -35,6 +35,8 @@ struct HomeNSHPage: View {
     private let pet = CompanionPet.shared
     /// The shares held back (B622): Home's notices.
     private let held = HeldShares.shared
+    /// Host care's first-time notification consent, surfaced inline on Home cards.
+    private let care = HostCare.shared
     /// The app in front or not: the pet talks only while Home is seen.
     @Environment(\.scenePhase) private var scenePhase
     @State private var killTarget: HomeKillTarget?
@@ -47,10 +49,14 @@ struct HomeNSHPage: View {
     @State private var menus = NSHContextMenus()
 
     var body: some View {
+        let _ = AutoConnectCoordinator.shared.failureHistoryVersion
         let record = HomeRecord.now(
             core: .shared, connections: store.connections,
             session: { hub.session(for: $0)?.rust?.id },
-            agents: monitor.machine, disconnecting: disconnecting, sidebar: sidebar)
+            agents: monitor.machine, disconnecting: disconnecting, sidebar: sidebar,
+            quietFailure: { conn in
+                AutoConnectCoordinator.shared.quietFailure(for: conn, in: store.connections)
+            })
         let cards = tree.rows(of: record)
         NSHPage(
             screen: .home,
@@ -84,6 +90,7 @@ struct HomeNSHPage: View {
                 model.updatePet(pet.message)
                 held.refresh()
                 model.updateHeld(held.message)
+                model.updateConsent(care.homeConsentMessage)
                 pet.seen()
                 // A ready egg hatches when Home shows (the core refuses
                 // unless it's ready and iCloud has settled).
@@ -104,10 +111,14 @@ struct HomeNSHPage: View {
             }
             .onChange(of: pet.revision) { _, _ in model.updatePet(pet.message) }
             .onChange(of: held.entries) { _, _ in model.updateHeld(held.message) }
+            .onChange(of: care.needsConsent) { _, _ in model.updateConsent(care.homeConsentMessage) }
             .onChange(of: scenePhase) { _, phase in model.active = phase == .active }
-            .onChange(of: record) { _, new in model.update(new) }
+            .onChange(of: record) { _, new in
+                model.update(new)
+                model.updateConsent(care.homeConsentMessage)
+            }
             .onChange(of: cards) { _, new in show(new) }
-            .sheet(item: $sending) { send in shareSheet(send) }
+            .appSheet(item: $sending) { send in shareSheet(send) }
             .modifier(HomeTreeDialogs(
                 killTarget: $killTarget, worktreeTarget: $worktreeTarget,
                 worktreeForceTarget: $worktreeForceTarget, agentTask: $agentTask,
@@ -167,9 +178,26 @@ struct HomeNSHPage: View {
             Haptics.select()
             actions.sessions(id)
         case .edit(let id): actions.edit(id)
-        case .delete(let id): actions.delete(id)
+        case .delete(let id):
+            guard let connection = store.connections.first(where: { $0.id == id }) else { return }
+            NSHConfirmation.present(
+                title: String(localized: "Delete \(connection.displayName)?"),
+                message: ConnectionDeleteWords.message(for: connection, in: store.connections),
+                actions: [.init(title: String(localized: "Delete"), destructive: true) {
+                    actions.delete(id)
+                }],
+                from: menus.openedView, over: menus.surfaceView,
+                cancel: {})
         case .disconnect(let id): actions.disconnect(id)
         case .retryAttach(let id): actions.retryAttach(id)
+        case .hostSetup(let id): actions.hostSetup(id)
+        case .openPlainShell(let id): actions.openPlainShell(id)
+        case .dismissDead(let id): actions.dismissDead(id)
+        case .openIosSettings: actions.openIosSettings()
+        case .refreshAll: actions.refreshAll()
+        case .consentGrant(let id): actions.consentGrant(id)
+        case .consentDismiss(let id): actions.consentDismiss(id)
+        case .consentDecline(let id): actions.consentDecline(id)
         case .discardShare(_, let share): held.discard(share)
         case .sendShare(let connection, let share):
             Task { await openSend(share, on: connection) }
@@ -237,6 +265,20 @@ struct HomeNSHActions {
     var delete: (UUID) -> Void
     var disconnect: (UUID) -> Void
     var retryAttach: (UUID) -> Void
+    /// Open Host Setup for a live host straight from Home.
+    var hostSetup: (UUID) -> Void = { _ in }
+    /// Escape hatch for a stalled tmux attach: open a plain shell.
+    var openPlainShell: (UUID) -> Void = { _ in }
+    /// Explicitly clear a dead/failed card back to SAVED.
+    var dismissDead: (UUID) -> Void = { _ in }
+    /// Open iOS Settings (e.g. Local Network privacy toggle).
+    var openIosSettings: () -> Void = {}
+    /// Pull-to-refresh on Home: refresh all live connections' trees.
+    var refreshAll: () -> Void = {}
+    /// Inline HostCare agent notification consent actions on a Home card.
+    var consentGrant: (UUID) -> Void = { _ in }
+    var consentDismiss: (UUID) -> Void = { _ in }
+    var consentDecline: (UUID) -> Void = { _ in }
     /// Asks with the system's alert over the whole screen (``HomeView``'s
     /// `cardModal`).
     var present: (ConnectionCard.Modal) -> Void
@@ -293,8 +335,10 @@ struct HomeAgentTaskTarget: Identifiable {
 /// What the NSH Home asks for (`ui/src/home/mod.rs`'s `Intent`), each
 /// naming its connection and, on a tree row, the session, window or pane.
 enum HomeIntent: Equatable {
-    case settings, add, toggleSidebar, jumpHosts
+    case settings, add, toggleSidebar, jumpHosts, openIosSettings, refreshAll
     case connect(UUID), enter(UUID), sessions(UUID), edit(UUID), delete(UUID), disconnect(UUID), retryAttach(UUID)
+    case hostSetup(UUID), openPlainShell(UUID), dismissDead(UUID)
+    case consentGrant(UUID), consentDismiss(UUID), consentDecline(UUID)
     case refresh(UUID), newSession(UUID), newAgentTask(UUID), restartServer(UUID)
     case window(UUID, String), pane(UUID, String)
     case renameSession(UUID, String), killSession(UUID, String), newWindow(UUID, String)
@@ -312,6 +356,8 @@ enum HomeIntent: Equatable {
         case "add": self = .add; return
         case "toggle-sidebar": self = .toggleSidebar; return
         case "jump-hosts": self = .jumpHosts; return
+        case "open-ios-settings": self = .openIosSettings; return
+        case "refresh-all": self = .refreshAll; return
         default: break
         }
         guard let id = (message["connection"] as? String).flatMap(UUID.init(uuidString:)) else { return nil }
@@ -333,6 +379,12 @@ enum HomeIntent: Equatable {
         case ("delete", _, _, _): self = .delete(id)
         case ("disconnect", _, _, _): self = .disconnect(id)
         case ("retry-attach", _, _, _): self = .retryAttach(id)
+        case ("host-setup", _, _, _): self = .hostSetup(id)
+        case ("open-plain-shell", _, _, _): self = .openPlainShell(id)
+        case ("dismiss-dead", _, _, _): self = .dismissDead(id)
+        case ("consent-grant", _, _, _): self = .consentGrant(id)
+        case ("consent-dismiss", _, _, _): self = .consentDismiss(id)
+        case ("consent-decline", _, _, _): self = .consentDecline(id)
         case ("refresh", _, _, _): self = .refresh(id)
         case ("new-session", _, _, _): self = .newSession(id)
         case ("new-agent-task", _, _, _): self = .newAgentTask(id)
@@ -370,6 +422,8 @@ final class HomeNSHModel {
     private var pet: String?
     /// The held shares' last message (`{"op": "held"}`, B622).
     private var held: String?
+    /// Inline HostCare notification consent (`{"op": "consent"}`).
+    private var consent: String?
     /// Home is on screen (not under a pushed page): the egg hatches only
     /// then, so the person sees it, and the pet talks only then.
     var visible = false {
@@ -398,6 +452,7 @@ final class HomeNSHModel {
         if let record { surface.post(json: record.message) }
         if let pet { surface.post(json: pet) }
         if let held { surface.post(json: held) }
+        if let consent { surface.post(json: consent) }
         postVisible()
         if revealOnAttach {
             revealOnAttach = false
@@ -422,6 +477,13 @@ final class HomeNSHModel {
     func updateHeld(_ message: String) {
         guard message != held else { return }
         held = message
+        surface?.post(json: message)
+    }
+
+    /// HostCare's inline notification consent state as it is now.
+    func updateConsent(_ message: String) {
+        guard message != consent else { return }
+        consent = message
         surface?.post(json: message)
     }
 
@@ -557,13 +619,15 @@ struct HomeRecord: Equatable {
     static func now(core: RustCore, connections: [ServerConnection],
                     session: (ServerConnection) -> UInt64?, agents: AgentMachine?,
                     disconnecting: Set<UUID>, sidebar: Bool,
-                    udpPort: Int = AppSettings.shared.udpRangeStart) -> HomeRecord {
+                    udpPort: Int = AppSettings.shared.udpRangeStart,
+                    quietFailure: (ServerConnection) -> QuietFailureValue? = { _ in nil }) -> HomeRecord {
         _ = core.changes.batches
         // Jump-host-only connections are off the list; one row says how many.
         let jumpHosts = connections.filter { $0.jumpHostOnly == true }.count
         let known = Set(connections.map(\.id))
         let connections = connections.filter { $0.jumpHostOnly != true }.map { connection in
-            HomeConnection(
+            let rustSession = session(connection)
+            return HomeConnection(
                 id: connection.id.uuidString, name: connection.displayName, user: connection.username,
                 host: connection.host, port: UInt16(clamping: connection.port), emoji: connection.emoji,
                 mosh: connection.connectionProtocol == .mosh,
@@ -571,7 +635,8 @@ struct HomeRecord: Equatable {
                 tmux: connection.multiplexer == .tmux,
                 disconnecting: disconnecting.contains(connection.id),
                 viaGone: connection.viaConnectionId.map { !known.contains($0) } ?? false,
-                session: session(connection))
+                quietFailure: rustSession == nil ? quietFailure(connection) : nil,
+                session: rustSession)
         }
         return HomeRecord(message: core.sessions.homeMessage(
             connections: connections, agents: agents, version: HomeFooter.line,
@@ -641,26 +706,38 @@ private final class SignalGridComponent: NSHComponent {
     }
 }
 
-/// `moshpit/app-icon-mark`: ``AppIconMark`` at its box's size.
+/// `moshpit/app-icon-mark`: ``AppIconMark`` rendered via `ImageRenderer` into
+/// a pure `UIImageView`, avoiding an unparented orphan `UIHostingController`.
 @MainActor
 private final class AppIconMarkComponent: NSHComponent {
     private final class Host: UIView {
-        var hosting: UIHostingController<AnyView>?
+        private let imageView = UIImageView()
+        private var renderedSide: CGFloat = 0
+        private var renderedIconId: String?
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            imageView.contentMode = .scaleAspectFit
+            imageView.isUserInteractionEnabled = false
+            addSubview(imageView)
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
         override func layoutSubviews() {
             super.layoutSubviews()
             let side = min(bounds.width, bounds.height)
             guard side > 0 else { return }
-            if hosting == nil || hosting?.view.bounds.width != side {
-                hosting?.view.removeFromSuperview()
-                let controller = UIHostingController(rootView: AnyView(
-                    AppIconMark(size: side).environment(AppSettings.shared)))
-                controller.view.backgroundColor = .clear
-                controller.view.isUserInteractionEnabled = false
-                addSubview(controller.view)
-                hosting = controller
+            let iconId = AppSettings.shared.appIconId
+            if renderedSide != side || renderedIconId != iconId {
+                let renderer = ImageRenderer(content: AppIconMark(size: side).environment(AppSettings.shared))
+                renderer.scale = window?.screen.scale ?? traitCollection.displayScale
+                imageView.image = renderer.uiImage
+                renderedSide = side
+                renderedIconId = iconId
             }
-            hosting?.view.frame = CGRect(x: (bounds.width - side) / 2, y: (bounds.height - side) / 2,
-                                         width: side, height: side)
+            imageView.frame = CGRect(x: (bounds.width - side) / 2, y: (bounds.height - side) / 2,
+                                     width: side, height: side)
         }
     }
 

@@ -16,7 +16,7 @@
 . open %1
 . open %2
 . view %1 veil
-. view %1 extend 2.000
+. view %1 extend 5.500
 . pane %0 \x1b[0m\x1b[H\x1b[K\x1b[2;1H\x1b[J\x1b[3J\x1b[H0 0\x1b[0m\x1b[9999;1H\x0a
 . pane %0 \x1b[0m\x1b[H\x1b[K\x1b[2;1H\x1b[J\x1b[H0 0\x1b[0m
 . pane %0 \x1b[1;1H

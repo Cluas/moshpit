@@ -37,9 +37,9 @@ struct VoiceEngineNSHPage: View {
                 .nshPage()
                 // The title the model page's back button shows.
                 .navigationTitle("Recognition")
-                // Again on the way back from the model page, as the SwiftUI
-                // page counts the installed models on appear.
-                .onAppear { model.refresh(settings: settings) }
+                // Again on the way back from the model page, counted off the
+                // main thread so directory enumeration never stalls navigation.
+                .onAppear { model.refreshAsync(settings: settings) }
                 .navigationDestination(isPresented: $showModels) { WhisperModelNSHPage() }
         }
     }
@@ -50,27 +50,42 @@ struct VoiceEngineNSHPage: View {
 /// carries it (`{"op": "engine", …}`, `ui/src/voice_engine.rs`'s `Message`).
 @MainActor
 final class VoiceEngineModel {
-    /// How many Whisper models are on the device, counted when the page
-    /// appears (nil: not yet).
+    /// How many Whisper models are on the device, counted off the main thread
+    /// when the page appears (nil: not yet scanned).
     private(set) var installedCount: Int?
     private weak var surface: NSHSurface?
-    /// Counts the installed models: the store's catalog, or a test's.
-    var countInstalled: () -> Int = { WhisperModelStore.catalog().filter(\.isInstalled).count }
+    private var scanTask: Task<Void, Never>?
+    /// Counts the installed models off the main actor: the store's catalog, or a test's.
+    var countInstalled: @Sendable () -> Int = { WhisperModelStore.catalog().filter(\.isInstalled).count }
 
     /// `surface` shows the engine from now on, starting with the current
-    /// state (the models counted first if the page has not appeared yet).
+    /// state and kicking off an async model-directory scan if not yet counted.
     func attach(_ surface: NSHSurface, settings: AppSettings) {
         self.surface = surface
-        if installedCount == nil {
-            installedCount = countInstalled()
-        }
         post(settings)
+        if installedCount == nil {
+            refreshAsync(settings: settings)
+        }
     }
 
-    /// The page appeared: count the models again.
+    /// Synchronous refresh kept for tests; UI appearance uses ``refreshAsync(settings:)``.
     func refresh(settings: AppSettings) {
         installedCount = countInstalled()
         post(settings)
+    }
+
+    /// Scans installed Whisper models off the main thread, then updates the page.
+    func refreshAsync(settings: AppSettings) {
+        scanTask?.cancel()
+        let count = countInstalled
+        scanTask = Task { [weak self] in
+            let found = await Task.detached(priority: .userInitiated) {
+                count()
+            }.value
+            guard !Task.isCancelled, let self else { return }
+            self.installedCount = found
+            self.post(settings)
+        }
     }
 
     /// The user picked `engine`. Whisper starts on auto-detect: naming the
@@ -84,7 +99,10 @@ final class VoiceEngineModel {
     }
 
     private func post(_ settings: AppSettings) {
-        surface?.post(Self.message(engine: settings.voiceEngine, installedModels: installedCount ?? 0))
+        // While the async directory scan hasn't finished yet, avoid flashing a
+        // false "Download a model first" banner.
+        let count = installedCount ?? 1
+        surface?.post(Self.message(engine: settings.voiceEngine, installedModels: count))
     }
 
     /// The screen's message: the engine in use, and whether Whisper needs a

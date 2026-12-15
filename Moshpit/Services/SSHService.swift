@@ -178,13 +178,12 @@ actor SSHService {
         await MainActor.run { UIApplication.shared.isProtectedDataAvailable }
     }
 
-    /// In-memory credential cache, keyed by connection id. Populated after the
-    /// first successful (biometry-gated) keychain read so the now-frequent
-    /// auto-reconnects don't re-prompt Face ID on every attempt — and don't
-    /// surface a keychain error mid-reconnect. Plaintext lives only in memory
-    /// for the app session; cleared on intentional disconnect AND whenever the
+    /// In-memory credential cache, keyed by `keychainRef` so multiple
+    /// connections sharing the same managed SSH key share one biometric unlock
+    /// per foreground session. Plaintext lives only in memory for the
+    /// foreground session; cleared on intentional disconnect AND whenever the
     /// app backgrounds (see ``clearAllCachedSecrets()``).
-    private var secretCache: [UUID: String] = [:]
+    private var secretCache: [String: String] = [:]
 
     #if DEBUG
     /// DEBUG seeds' keys (``seedSecretForThisLaunch(connectionId:secret:)``),
@@ -193,26 +192,32 @@ actor SSHService {
     /// session that reconnected after one had no key left (B200).
     private var launchSecrets: [UUID: String] = [:]
     #endif
-    private var seBlobCache: [UUID: Data] = [:]
+    private var seBlobCache: [String: Data] = [:]
 
-    /// Keychain reads currently in flight, keyed by connection id, so
-    /// concurrent resolutions of the same connection share ONE read — and
-    /// therefore one Face ID prompt. This actor is reentrant: without this,
-    /// two sign-ins racing for the same connection both see an empty
-    /// `secretCache`, both suspend into the keychain, and the user gets two
-    /// biometry sheets for one tap — the core redials every session on the
-    /// way back at once.
-    private var secretResolutions: [UUID: Task<String, Error>] = [:]
+    /// Maps each active connection id to the `keychainRef` it resolved, so
+    /// ``clearCachedSecret(for:)`` can evict that ref when no other live
+    /// connection is still using it.
+    private var connectionRefs: [UUID: String] = [:]
+
+    /// Keychain reads currently in flight, keyed by `keychainRef`, so
+    /// concurrent resolutions of the same connection OR of two connections
+    /// sharing one managed key share ONE read — and therefore one Face ID
+    /// prompt.
+    private var secretResolutions: [String: Task<String, Error>] = [:]
+    private var seResolutions: [String: Task<Data, Error>] = [:]
 
     /// Forget a cached credential (called when the user disconnects), so the
     /// next sign-in reads the keychain again.
     func clearCachedSecret(for id: UUID) {
-        secretCache[id] = nil
-        seBlobCache[id] = nil
+        guard let ref = connectionRefs.removeValue(forKey: id) else { return }
+        guard !connectionRefs.values.contains(ref) else { return }
+        secretCache[ref] = nil
+        seBlobCache[ref] = nil
         // Detach (don't cancel) any in-flight read: sign-ins already awaiting
         // it still get their value, but its result no longer lands in the
         // cache — see `resolveSecret`'s identity check.
-        secretResolutions[id] = nil
+        secretResolutions[ref] = nil
+        seResolutions[ref] = nil
     }
 
     /// Forget every cached credential. Called when the app backgrounds (see
@@ -224,14 +229,22 @@ actor SSHService {
     /// here only affects re-foreground: reconnects that happen while the app
     /// STAYS foregrounded still hit `secretCache`/`seBlobCache` and never
     /// re-prompt, exactly as before.
-    func clearAllCachedSecrets() {
+    func clearAllCachedSecrets() async {
         secretCache.removeAll()
         seBlobCache.removeAll()
+        connectionRefs.removeAll()
         // Same detach as `clearCachedSecret`: a read that finishes AFTER this
         // wipe must not repopulate the cache, or the background-wipe guarantee
         // ("authenticate on every read" survives backgrounding) is quietly
         // undone by whichever reconnect happened to be mid-keychain.
         secretResolutions.removeAll()
+        seResolutions.removeAll()
+        await keychain.clearBatchBiometry()
+    }
+
+    /// Prompts biometry / passcode once to share authentication across a warm batch.
+    func prepareBatchBiometry(reason: String) async -> Bool {
+        await keychain.prepareBatchBiometry(reason: reason)
     }
 
     init(keychain: KeychainService,
@@ -298,10 +311,10 @@ actor SSHService {
     /// a reconnect) then neither converts again nor asks again.
     private func keepConverted(_ converted: String, replacing stored: String,
                                for connection: ServerConnection) async {
-        if secretCache[connection.id] == stored {
-            secretCache[connection.id] = converted
-        }
         guard let ref = connection.keychainRef else { return }
+        if secretCache[ref] == stored {
+            secretCache[ref] = converted
+        }
         do {
             try await keychain.replacePrivateKey(
                 converted, forRef: ref,
@@ -313,24 +326,26 @@ actor SSHService {
     }
 
     /// `connection`'s saved password or key: a DEBUG seed's, the cache's, a
-    /// read already in flight, or a keychain read of its own.
+    /// read already in flight for the same `keychainRef`, or a keychain read
+    /// of its own.
     private func resolveSecret(for connection: ServerConnection) async throws -> String {
         #if DEBUG
         if let seeded = launchSecrets[connection.id] { return seeded }
         #endif
-        if let cached = secretCache[connection.id] { return cached }
-        // Join a read already in flight instead of starting a second one —
-        // this is what keeps one user action at one Face ID prompt when two
-        // sign-ins race for the same connection (see `secretResolutions`).
-        if let inFlight = secretResolutions[connection.id] {
-            return try await inFlight.value
-        }
         guard let ref = connection.keychainRef else {
             // A password connection saved with none: an empty password,
             // which the core takes as "none saved" — `none` first (a host
             // such as Tailscale SSH asks nothing), then the person.
             if connection.authMethod == .password { return "" }
             throw SSHError.missingKeychainRef
+        }
+        connectionRefs[connection.id] = ref
+        if let cached = secretCache[ref] { return cached }
+        // Join a read already in flight for this keychain ref instead of
+        // starting a second one — this keeps concurrent dials of one host or
+        // multiple hosts sharing a managed key at one Face ID prompt.
+        if let inFlight = secretResolutions[ref] {
+            return try await inFlight.value
         }
         let keychain = self.keychain
         let task = Task<String, Error> {
@@ -350,22 +365,22 @@ actor SSHService {
                 throw await self.credentialReadFailure(error)
             }
         }
-        secretResolutions[connection.id] = task
+        secretResolutions[ref] = task
         do {
             let secret = try await task.value
             // Cache only if this read is still the registered one. A background
             // wipe (`clearAllCachedSecrets`) between start and finish detaches
             // it, and a late write here would silently undo the wipe.
-            if secretResolutions[connection.id] == task {
-                secretResolutions[connection.id] = nil
-                secretCache[connection.id] = secret
+            if secretResolutions[ref] == task {
+                secretResolutions[ref] = nil
+                secretCache[ref] = secret
             }
             return secret
         } catch {
             // A failed read must not pin the failure: the next attempt gets a
             // fresh keychain call (and a fresh prompt) rather than this error.
-            if secretResolutions[connection.id] == task {
-                secretResolutions[connection.id] = nil
+            if secretResolutions[ref] == task {
+                secretResolutions[ref] = nil
             }
             throw error
         }
@@ -455,22 +470,41 @@ extension SSHService {
         return .underlying(error)
     }
 
-    /// The enclave key behind `ref`, from the per-connection cache or the
-    /// keychain (Face ID when the item asks).
+    /// The enclave key behind `ref`, from the per-ref cache, an in-flight read
+    /// for the same ref, or the keychain (Face ID when the item asks).
     private func secureEnclaveKey(for connection: ServerConnection, ref: String) async throws
         -> SecureEnclave.P256.Signing.PrivateKey {
+        connectionRefs[connection.id] = ref
         let blob: Data
-        if let cached = seBlobCache[connection.id] {
+        if let cached = seBlobCache[ref] {
             blob = cached
+        } else if let inFlight = seResolutions[ref] {
+            blob = try await inFlight.value
         } else {
-            do {
-                blob = try await keychain.loadSecret(
-                    forRef: ref,
-                    reason: "Authenticate to use the Secure Enclave key for \(connection.host)")
-            } catch {
-                throw await credentialReadFailure(error)
+            let keychain = self.keychain
+            let task = Task<Data, Error> {
+                do {
+                    return try await keychain.loadSecret(
+                        forRef: ref,
+                        reason: "Authenticate to use the Secure Enclave key for \(connection.host)")
+                } catch {
+                    throw await self.credentialReadFailure(error)
+                }
             }
-            seBlobCache[connection.id] = blob
+            seResolutions[ref] = task
+            do {
+                let loaded = try await task.value
+                if seResolutions[ref] == task {
+                    seResolutions[ref] = nil
+                    seBlobCache[ref] = loaded
+                }
+                blob = loaded
+            } catch {
+                if seResolutions[ref] == task {
+                    seResolutions[ref] = nil
+                }
+                throw error
+            }
         }
         do {
             return try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: blob)

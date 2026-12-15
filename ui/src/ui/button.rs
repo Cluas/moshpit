@@ -270,7 +270,17 @@ impl IntoElement for Button {
                 move || if loading() { 0.0_f32 } else { 1.0 }
             });
         if let Some(name) = symbol {
-            content = content.child(icon(name).size(size.icon()).tone(ink));
+            let icon_el = if variant == Variant::Primary {
+                let disabled_icon = disabled.clone();
+                dynamic(move || {
+                    let tone = if disabled_icon() { Tone::Muted } else { ink };
+                    untracked(move || icon(name).size(size.icon()).tone(tone).into_element())
+                })
+                .into_element()
+            } else {
+                icon(name).size(size.icon()).tone(ink).into_element()
+            };
+            content = content.child(icon_el);
         }
         // A bar's words are the bar's: they stop growing at extra extra
         // large, on one line, as UIKit's bar items do (B748). A page's
@@ -286,11 +296,16 @@ impl IntoElement for Button {
                 .flex_shrink(1.0)
                 .text_center()
         };
-        content = content.child(
-            words
-                .font_weight(variant.weight())
-                .text_color(move || token(ink.token())),
-        );
+        let disabled_label = disabled.clone();
+        content = content.child(words.font_weight(variant.weight()).text_color(move || {
+            if variant == Variant::Primary && disabled_label() {
+                token("primary-disabled-foreground")
+            } else {
+                token(ink.token())
+            }
+        }));
+        let disabled_fill = disabled.clone();
+        let disabled_border = disabled.clone();
         let mut control = nsh_base::button()
             // What it says is its name (a back button names the page under it).
             .accessibility_label(label)
@@ -309,10 +324,16 @@ impl IntoElement for Button {
             .border_curve(BorderCurve::Continuous)
             .opacity({
                 let disabled = disabled.clone();
-                move || if disabled() { 0.4_f32 } else { 1.0 }
+                move || {
+                    if variant != Variant::Primary && disabled() {
+                        0.4_f32
+                    } else {
+                        1.0
+                    }
+                }
             })
-            .transition_all()
-            .duration(Duration::Fast.ms())
+            .transition()
+            .duration(move || Duration::Fast.ms())
             .ease_bezier(
                 SETTLE_CURVE[0],
                 SETTLE_CURVE[1],
@@ -331,7 +352,24 @@ impl IntoElement for Button {
                     None => s.opacity(0.75),
                 }
             });
-        if let Some(fill) = variant.fill() {
+        if variant == Variant::Primary {
+            control = control
+                .bg(move || {
+                    if disabled_fill() {
+                        token("primary-disabled")
+                    } else {
+                        token("primary")
+                    }
+                })
+                .border(px(0.5))
+                .border_color(move || {
+                    if disabled_border() {
+                        token("border")
+                    } else {
+                        AdaptiveColor::TRANSPARENT
+                    }
+                });
+        } else if let Some(fill) = variant.fill() {
             control = control.bg(move || token(fill));
         }
         if variant == Variant::Outline {
@@ -402,6 +440,13 @@ pub enum IconButtonSize {
 }
 
 impl IconButtonSize {
+    pub fn width(self) -> f32 {
+        match self {
+            IconButtonSize::Chrome => 40.0,
+            _ => self.side(),
+        }
+    }
+
     pub fn side(self) -> f32 {
         match self {
             IconButtonSize::Sm => 32.0,
@@ -425,6 +470,7 @@ pub struct IconButton {
     variant: IconVariant,
     size: IconButtonSize,
     tone: Option<Tone>,
+    pill_chip: bool,
     disabled: Rc<dyn Fn() -> bool>,
     on_press: Rc<dyn Fn()>,
     test_id: Option<SharedString>,
@@ -439,9 +485,19 @@ pub fn icon_button(symbol: &'static str, label: impl Into<SharedString>) -> Icon
         variant: IconVariant::Ghost,
         size: IconButtonSize::Md,
         tone: None,
+        pill_chip: false,
         disabled: Rc::new(|| false),
         on_press: Rc::new(|| {}),
         test_id: None,
+    }
+}
+
+/// A compact 32×28 pt secondary pill icon button (44×44 pt hit target),
+/// used inline before a row's chevron (e.g. Home's `+` beside `All sessions`).
+pub fn pill_icon_button(symbol: &'static str, label: impl Into<SharedString>) -> IconButton {
+    IconButton {
+        pill_chip: true,
+        ..icon_button(symbol, label)
     }
 }
 
@@ -487,12 +543,27 @@ impl IntoElement for IconButton {
             variant,
             size,
             tone: toned,
+            pill_chip,
             disabled,
             on_press,
             test_id,
         } = self;
         let reduced = reduce_motion();
-        let side = size.side();
+        let (wide, side, icon_size, radius) = if pill_chip {
+            (
+                IconButtonSize::Md.width(),
+                IconButtonSize::Md.side(),
+                IconSize::Sm,
+                number("radius-full"),
+            )
+        } else {
+            (
+                size.width(),
+                size.side(),
+                size.icon(),
+                number("radius-full"),
+            )
+        };
         let glass = crate::nav_bar::glass();
         let tone = toned.unwrap_or(match variant {
             IconVariant::Glass | IconVariant::Capsule => Tone::Foreground,
@@ -507,17 +578,18 @@ impl IntoElement for IconButton {
                 let disabled = disabled.clone();
                 move || disabled()
             })
-            .hit_slop(slop(side, side))
+            .hit_slop(slop(side, wide))
             .on_press(move || on_press())
-            .w(px(side))
+            .w(px(wide))
             .h(px(side))
             .flex_shrink_0()
-            .rounded_full()
+            .rounded(px(radius))
+            .border_curve(BorderCurve::Continuous)
             .items_center()
             .justify_center()
             .opacity(move || if disabled() { 0.4_f32 } else { 1.0 })
-            .transition_all()
-            .duration(Duration::Fast.ms())
+            .transition()
+            .duration(move || Duration::Fast.ms())
             .ease_bezier(
                 SETTLE_CURVE[0],
                 SETTLE_CURVE[1],
@@ -556,19 +628,34 @@ impl IntoElement for IconButton {
                 .backdrop_blur(px(20.0))
                 .border(px(0.5))
                 .border_color(move || token("border-strong")),
+            IconVariant::Ghost if pill_chip => control,
             IconVariant::Ghost => control,
             IconVariant::Tinted => control.bg(move || token("primary-soft")),
             IconVariant::Capsule => control
                 .border_curve(BorderCurve::Continuous)
-                .bg(move || token("chrome"))
+                .bg(move || token("chrome-pill"))
                 .border(px(0.5))
-                .border_color(move || token("border-strong")),
+                .border_color(move || token("chrome-pill-border")),
         };
         if let Some(id) = &test_id {
             control = control.test_id(id);
         }
-        control
-            .child(icon(symbol).size(size.icon()).tone(tone))
-            .into_element()
+        let content: AnyElement = if pill_chip {
+            view()
+                .w(px(32.0))
+                .h(px(28.0))
+                .rounded(px(number("radius-sm")))
+                .border_curve(BorderCurve::Continuous)
+                .items_center()
+                .justify_center()
+                .bg(move || token("secondary"))
+                .border(px(0.5))
+                .border_color(move || token("border"))
+                .child(icon(symbol).size(icon_size).tone(tone))
+                .into_element()
+        } else {
+            icon(symbol).size(icon_size).tone(tone).into_element()
+        };
+        control.child(content).into_element()
     }
 }

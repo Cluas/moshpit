@@ -9,8 +9,8 @@ mod common;
 use common::home_fixture::{AGENT, fixture, herdr_host, hook, tmux_host};
 use moshpit_ui::home::model::{
     AgentState, CardBody, Connection, ConnectionFailure, Control, FailureReason, HostRow, Link,
-    Mismatch, Mux, Summary, card_body, folder_name, host_rows, is_unnamed_window, needs_you,
-    pane_place, pane_title, summary,
+    Mismatch, Mux, Summary, card_body, folder_name, has_active_agents, host_rows, idle_agent_count,
+    is_unnamed_window, needs_you, pane_place, pane_title, summary,
 };
 
 fn titles(rows: &[HostRow]) -> Vec<String> {
@@ -85,9 +85,6 @@ fn the_acceptance_fixture() {
             "Working trainer (claude)",
             "Done cli (aider)",
             "1 idle: frontend +0",
-            "other zsh · zsh · 4",
-            "other nvim · api",
-            "other tail · logs",
             "all Tmux · 1",
         ]
     );
@@ -347,8 +344,28 @@ fn long_lists_fold() {
             .iter()
             .filter(|r| matches!(r, HostRow::Other(_)))
             .count(),
+        0,
+        "hosts with agents hide non-agent panes on Home"
+    );
+    let mut agentless = tmux_host();
+    if let Some(ctrl) = agentless.control.as_mut() {
+        ctrl.hooks.clear();
+        for pane in &mut ctrl.panes {
+            if pane.command == "2.1.322" || pane.command == "claude" || pane.command == "aider" {
+                pane.command = "zsh".into();
+            }
+        }
+    }
+    assert!(has_active_agents(&tmux_host(), AGENT));
+    assert_eq!(idle_agent_count(&tmux_host(), AGENT), 1);
+    assert!(!has_active_agents(&agentless, AGENT));
+    assert_eq!(
+        host_rows(&agentless, false, AGENT)
+            .iter()
+            .filter(|r| matches!(r, HostRow::Other(_)))
+            .count(),
         3,
-        "five other panes, three shown"
+        "agentless host shows up to three other panes"
     );
 }
 
@@ -444,10 +461,18 @@ fn each_state_has_its_card_body() {
             leg: None,
         })
     );
-    assert_eq!(
-        card_body(&gone(Some(FailureReason::Auth)), false, AGENT),
-        Some(CardBody::EditConnection)
-    );
+    for reason in [
+        FailureReason::Auth,
+        FailureReason::ViaDeleted,
+        FailureReason::ViaChained,
+        FailureReason::ViaUnresolved,
+    ] {
+        assert_eq!(
+            card_body(&gone(Some(reason)), false, AGENT),
+            Some(CardBody::EditConnection { reason }),
+            "{reason:?}"
+        );
+    }
     for reason in [
         FailureReason::HostKey,
         FailureReason::HostKeyChanged,

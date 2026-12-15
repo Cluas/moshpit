@@ -349,12 +349,15 @@ extension CoreTerminalView: UITextInput {
             imeState = mp_term_ime_state(term)
             lastFloatingCursorLocation = point
         }
-        if termModes.alt_screen {
-            let dy = last.y - point.y
-            if abs(dy) > 2 {
-                sendKey(UInt32(dy > 0 ? MP_KEY_UP : MP_KEY_DOWN), mods: 0)
-                lastFloatingCursorLocation = point
-            }
+        let dy = last.y - point.y
+        // In alt_screen (vim, less, TUI), vertical floating cursor moves line
+        // by line quickly; outside alt_screen (shell / REPL), require a larger
+        // threshold so horizontal cursor sliding doesn't accidentally cycle
+        // command history while still letting intentional up/down work (P1-1).
+        let verticalThreshold: CGFloat = termModes.alt_screen ? 4 : 14
+        if abs(dy) > verticalThreshold {
+            sendKey(UInt32(dy > 0 ? MP_KEY_UP : MP_KEY_DOWN), mods: 0)
+            lastFloatingCursorLocation = point
         }
     }
 

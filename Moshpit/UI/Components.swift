@@ -3,17 +3,59 @@ import UIKit
 
 // MARK: - Haptics
 
-/// Lightweight haptic feedback for user actions, so a tap registers physically
-/// even when the on-screen result is subtle or slightly delayed (the "did that
-/// do anything?" gap). Generators are cheap to create per call.
+/// Reusable, pre-warmed haptic feedback generators for user actions so every
+/// tap, selection, or destructive confirmation fires with minimal Taptic Engine
+/// wake latency.
+@MainActor
 enum Haptics {
+    private static let selectionGenerator = UISelectionFeedbackGenerator()
+    private static let notificationGenerator = UINotificationFeedbackGenerator()
+    private static var impactGenerators: [UIImpactFeedbackGenerator.FeedbackStyle: UIImpactFeedbackGenerator] = [:]
+
+    private static func impactGenerator(for style: UIImpactFeedbackGenerator.FeedbackStyle) -> UIImpactFeedbackGenerator {
+        if let existing = impactGenerators[style] { return existing }
+        let generator = UIImpactFeedbackGenerator(style: style)
+        impactGenerators[style] = generator
+        return generator
+    }
+
+    /// Pre-warms the Taptic Engine ahead of an imminent gesture or interaction.
+    static func prepare(_ style: UIImpactFeedbackGenerator.FeedbackStyle? = nil) {
+        selectionGenerator.prepare()
+        notificationGenerator.prepare()
+        if let style { impactGenerator(for: style).prepare() }
+    }
+
     /// Navigation / selection change (switch session/window/pane, pick a row).
-    static func select() { UISelectionFeedbackGenerator().selectionChanged() }
+    static func select() {
+        selectionGenerator.selectionChanged()
+        selectionGenerator.prepare()
+    }
+
     /// A discrete action fired (create, send, toggle).
     static func tap(_ style: UIImpactFeedbackGenerator.FeedbackStyle = .light) {
-        UIImpactFeedbackGenerator(style: style).impactOccurred()
+        let generator = impactGenerator(for: style)
+        generator.impactOccurred()
+        generator.prepare()
     }
-    static func success() { UINotificationFeedbackGenerator().notificationOccurred(.success) }
+
+    static func light() { tap(.light) }
+    static func medium() { tap(.medium) }
+
+    static func success() {
+        notificationGenerator.notificationOccurred(.success)
+        notificationGenerator.prepare()
+    }
+
+    static func warning() {
+        notificationGenerator.notificationOccurred(.warning)
+        notificationGenerator.prepare()
+    }
+
+    static func error() {
+        notificationGenerator.notificationOccurred(.error)
+        notificationGenerator.prepare()
+    }
 }
 
 /// UIKit-level styling for the few system controls SwiftUI leaves unstyled.

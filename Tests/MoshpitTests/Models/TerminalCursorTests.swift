@@ -28,10 +28,13 @@ struct TerminalCursorTests {
     @Test("B318: the stored green draws the success green, not the accent")
     func greenIsNotTheAccent() {
         let theme = AppThemeCatalog.signalRoom
-        #expect(Self.drawn("green", under: theme) == 0x4CC3_8AFF)
-        #expect(Self.drawn("accent", under: theme) == 0x6C6B_EFFF, "Accent is the theme's accent")
-        #expect(Self.drawn("green", under: theme) != Self.drawn("accent", under: theme))
-        #expect(Self.drawn("teal", under: theme) == 0x7AA7_FFFF, "Blue is the info blue")
+        let green = Self.drawn("green", under: theme)
+        let accent = Self.drawn("accent", under: theme)
+        let teal = Self.drawn("teal", under: theme)
+        #expect(green == 0x4CC3_8AFF)
+        #expect(accent == 0x5E5C_E6FF, "Accent is the theme's accent")
+        #expect(green != accent)
+        #expect(teal == 0x7AA7_FFFF, "Blue is the info blue")
     }
 
     @Test("a stored choice the swatches hide draws as the accent")

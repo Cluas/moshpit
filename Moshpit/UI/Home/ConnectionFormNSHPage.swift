@@ -31,6 +31,12 @@ struct ConnectionFormNSHPage: View {
     /// Delete; what it saved is told to `onSaved`.
     var nested = false
     var onSaved: ((UUID) -> Void)?
+    /// Called after saving when the user taps "Save & Connect".
+    var onSavedAndConnect: ((UUID) -> Void)?
+    /// Called with pre-save dial fingerprint (`nil` for newly added connections),
+    /// saved id, whether password/key was replaced in-place, and whether
+    /// "Save & Connect" was tapped.
+    var onSavedDetail: ((_ oldFingerprint: String?, _ savedId: UUID, _ credentialChanged: Bool, _ connectAfter: Bool) -> Void)?
 
     /// A second form on top of this one.
     private struct JumpSheet: Identifiable {
@@ -44,7 +50,6 @@ struct ConnectionFormNSHPage: View {
     @State private var showKeyPicker = false
     @State private var selectedKeyId: UUID?
     @State private var saving = false
-    @State private var confirmingDelete = false
 
     /// `secretMissing`: the connection edited names a password or pasted
     /// key of its own that isn't on this device (B782): its field says so
@@ -53,10 +58,14 @@ struct ConnectionFormNSHPage: View {
          secretMissing: Bool = false,
          nested: Bool = false,
          onSaved: ((UUID) -> Void)? = nil,
+         onSavedAndConnect: ((UUID) -> Void)? = nil,
+         onSavedDetail: ((_ oldFingerprint: String?, _ savedId: UUID, _ credentialChanged: Bool, _ connectAfter: Bool) -> Void)? = nil,
          onDelete: ((ServerConnection) -> Void)? = nil,
          releaseSecret: @escaping (UUID, String) async -> Void = { _, _ in }) {
         self.nested = nested
         self.onSaved = onSaved
+        self.onSavedAndConnect = onSavedAndConnect
+        self.onSavedDetail = onSavedDetail
         self.store = store
         self.keychain = keychain
         self.existing = existing
@@ -131,27 +140,15 @@ struct ConnectionFormNSHPage: View {
                     .onChange(of: keyStore.keys) { _, keys in
                         model.keysChanged(settings: settings, keys: keys)
                     }
-                    .confirmationDialog(
-                        "Delete \(existing?.displayName ?? String(localized: "connection"))?",
-                        isPresented: $confirmingDelete,
-                        titleVisibility: .visible
-                    ) {
-                        Button("Delete", role: .destructive) {
-                            guard let existing else { return }
-                            dismiss()
-                            onDelete?(existing)
-                        }
-                        Button("Cancel", role: .cancel) {}
-                    } message: {
-                        if let existing {
-                            Text(verbatim: ConnectionDeleteWords.message(for: existing, in: store.connections))
-                        }
-                    }
             }
         }
     }
 
     private func handle(_ message: [String: Any]) {
+        if message["ev"] as? String == "save-and-connect" {
+            performSave(connectAfter: true)
+            return
+        }
         switch model.handle(message) {
         case .pickKey?:
             showKeyPicker = true
@@ -164,28 +161,47 @@ struct ConnectionFormNSHPage: View {
                 jumpSheet = JumpSheet(editing: jump)
             }
         case .delete?:
-            if existing != nil, onDelete != nil { confirmingDelete = true }
-        case .save?:
-            guard model.draft.canSave(keys: keyStore.keys, secrets: model.secrets), !saving else { return }
-            saving = true
-            Task {
-                defer { saving = false }
-                do {
-                    let id = existing?.id
-                    let savedId = try await model.draft.save(existing: existing, store: store, keychain: keychain,
-                                               settings: settings, keys: keyStore.keys,
-                                               secrets: model.secrets,
-                                               release: { ref in if let id { await releaseSecret(id, ref) } })
-                    onSaved?(savedId)
+            guard let existing, onDelete != nil else { return }
+            NSHConfirmation.present(
+                title: String(localized: "Delete \(existing.displayName)?"),
+                message: ConnectionDeleteWords.message(for: existing, in: store.connections),
+                actions: [.init(title: String(localized: "Delete"), destructive: true) {
                     dismiss()
-                } catch {
-                    // The form keeps what it holds and says why under its
-                    // bar (§6.5).
-                    model.failed(error)
-                }
-            }
+                    onDelete?(existing)
+                }],
+                from: nil, over: model.surfaceView,
+                cancel: {})
+        case .save?:
+            performSave(connectAfter: false)
         case nil:
             break
+        }
+    }
+
+    private func performSave(connectAfter: Bool) {
+        guard model.draft.canSave(keys: keyStore.keys, secrets: model.secrets), !saving else { return }
+        saving = true
+        Task {
+            defer { saving = false }
+            do {
+                let id = existing?.id
+                let oldFingerprint = existing?.specFingerprint(in: store.connections)
+                let credentialChanged = model.secrets.given.password || model.secrets.given.key
+                let savedId = try await model.draft.save(existing: existing, store: store, keychain: keychain,
+                                           settings: settings, keys: keyStore.keys,
+                                           secrets: model.secrets,
+                                           release: { ref in if let id { await releaseSecret(id, ref) } })
+                onSaved?(savedId)
+                onSavedDetail?(oldFingerprint, savedId, credentialChanged, connectAfter)
+                dismiss()
+                if connectAfter, onSavedDetail == nil {
+                    onSavedAndConnect?(savedId)
+                }
+            } catch {
+                // The form keeps what it holds and says why under its
+                // bar (§6.5).
+                model.failed(error)
+            }
         }
     }
 }
@@ -203,6 +219,8 @@ final class ConnectionFormModel {
     /// The password and the pasted key, as the host's fields hold them.
     private(set) var secrets = ConnectionSecrets()
     private weak var surface: NSHSurface?
+    /// The surface view for anchoring UIKit confirmations (``NSHConfirmation``).
+    var surfaceView: UIView? { surface }
     /// The key row as last posted: nil when no key was picked, or the
     /// picked one was gone.
     private var postedKey: ConnectionKeyRow?

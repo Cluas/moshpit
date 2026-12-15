@@ -899,7 +899,9 @@ fn pane_exit_layout_only() -> Outcome {
     let said = String::from_utf8_lossy(&live.raw[mark..]).into_owned();
     let notifications: Vec<&str> = said
         .lines()
-        .filter(|l| l.starts_with('%') && !l.starts_with("%output"))
+        .filter(|l| {
+            l.starts_with('%') && !l.starts_with("%output") && !l.starts_with("%extended-output")
+        })
         .collect();
     check(
         notifications
@@ -1014,7 +1016,12 @@ fn user_hooks() -> Outcome {
     server.run(&["new-window", "-t", "main", "/bin/sh"]);
     server.run(&["select-window", "-t", "main:0"]);
     server.run(&["set-hook", "-g", "after-select-window", "refresh-client -S"]);
-    server.run(&["set-hook", "-g", "after-split-window", "select-layout tiled"]);
+    server.run(&[
+        "set-hook",
+        "-g",
+        "after-split-window",
+        "select-layout tiled",
+    ]);
     server.run(&["set-hook", "-g", "after-resize-window", "set -g @r35 1"]);
     let window1 = server.run(&["display-message", "-p", "-t", "main:1", "#{window_id}"]);
     let pane1 = server.run(&["display-message", "-p", "-t", "main:1", "#{pane_id}"]);
@@ -1035,7 +1042,13 @@ fn user_hooks() -> Outcome {
         Notification::PanePath { request: r, path } if *r == request => Some(path.clone()),
         _ => None,
     });
-    let real = server.run(&["display-message", "-p", "-t", &pane1, "#{pane_current_path}"]);
+    let real = server.run(&[
+        "display-message",
+        "-p",
+        "-t",
+        &pane1,
+        "#{pane_current_path}",
+    ]);
     check(
         path == Some(Some(real.clone())),
         &format!("the pane's path read {path:?}, tmux says {real:?}"),
@@ -1059,9 +1072,14 @@ fn user_hooks() -> Outcome {
     let ours: Vec<String> = s.panes.keys().cloned().collect();
     let mut sorted = tmux_panes.clone();
     sorted.sort();
-    check(ours == sorted, &format!("panes {ours:?}, tmux {tmux_panes:?}"))?;
     check(
-        s.sessions.get("$0").is_some_and(|session| session.name == "main"),
+        ours == sorted,
+        &format!("panes {ours:?}, tmux {tmux_panes:?}"),
+    )?;
+    check(
+        s.sessions
+            .get("$0")
+            .is_some_and(|session| session.name == "main"),
         &format!("sessions {:?}", s.sessions),
     )?;
     check(
@@ -1092,7 +1110,9 @@ fn multi_reply_run() -> Outcome {
     check(said.contains("\ninner\n") && said.contains("\nb\n"), &said)?;
     let s = live.controller.snapshot();
     check(
-        s.sessions.get("$0").is_some_and(|session| session.name == "main")
+        s.sessions
+            .get("$0")
+            .is_some_and(|session| session.name == "main")
             && s.panes.len() == 1,
         &format!("sessions {:?} panes {:?}", s.sessions, s.panes.keys()),
     )?;
@@ -1112,7 +1132,17 @@ fn multi_reply_run() -> Outcome {
 fn linked_window_close() -> Outcome {
     let server = Server::new("linked");
     session(&server, "80x24");
-    server.run(&["new-session", "-d", "-s", "other", "-x", "80", "-y", "24", "/bin/sh"]);
+    server.run(&[
+        "new-session",
+        "-d",
+        "-s",
+        "other",
+        "-x",
+        "80",
+        "-y",
+        "24",
+        "/bin/sh",
+    ]);
     server.run(&["new-window", "-t", "main", "/bin/sh"]);
     let window = server.run(&["display-message", "-p", "-t", "main:1", "#{window_id}"]);
     let pane = server.run(&["display-message", "-p", "-t", "main:1", "#{pane_id}"]);
@@ -1122,9 +1152,15 @@ fn linked_window_close() -> Outcome {
     live.run(1500);
     let first = live.controller.snapshot().clone();
     check(
-        first.windows.get(&window).is_some_and(|w| w.session_id == "$0")
+        first
+            .windows
+            .get(&window)
+            .is_some_and(|w| w.session_id == "$0")
             && first.active_window_id.as_deref() == Some(window.as_str()),
-        &format!("linked window on screen in main: {:?}", first.windows.get(&window)),
+        &format!(
+            "linked window on screen in main: {:?}",
+            first.windows.get(&window)
+        ),
     )?;
     let mark = live.raw.len();
     server.run(&["unlink-window", "-t", "other:5"]);
@@ -1140,7 +1176,10 @@ fn linked_window_close() -> Outcome {
         s.windows.contains_key(&window)
             && s.active_window_id.as_deref() == Some(window.as_str())
             && live.controller.stream_of(&pane).is_some(),
-        &format!("after {close:?}: {:?} on screen, {} kept", s.active_window_id, pane),
+        &format!(
+            "after {close:?}: {:?} on screen, {} kept",
+            s.active_window_id, pane
+        ),
     )?;
     // Linked again, then unlinked from main: alive in `other` only.
     server.run(&["link-window", "-s", &window, "-t", "other:5"]);
@@ -1157,11 +1196,15 @@ fn linked_window_close() -> Outcome {
     let s = live.controller.snapshot();
     let other = server.run(&["display-message", "-p", "-t", "other", "#{session_id}"]);
     check(
-        s.windows.get(&window).is_some_and(|w| w.session_id == other),
+        s.windows
+            .get(&window)
+            .is_some_and(|w| w.session_id == other),
         &format!("after {close2:?}: {:?}", s.windows.get(&window)),
     )?;
     Ok(vec![
-        format!("unlinked from other: tmux said {close:?}; {window} stayed on screen, {pane}'s terminal kept"),
+        format!(
+            "unlinked from other: tmux said {close:?}; {window} stayed on screen, {pane}'s terminal kept"
+        ),
         format!("unlinked from main: tmux said {close2:?}; {window} listed under {other}"),
     ])
 }

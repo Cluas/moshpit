@@ -1089,7 +1089,10 @@ fn the_desktop_moving_the_focus_leaves_the_phone_on_its_pane() {
             .any(|e| matches!(e, Event::InputDropped { .. })),
         "nothing dropped"
     );
-    assert_eq!(rig.client.snapshot().active_pane_id.as_deref(), Some("w1:p1"));
+    assert_eq!(
+        rig.client.snapshot().active_pane_id.as_deref(),
+        Some("w1:p1")
+    );
     assert_eq!(rig.client.server_focus(), Some("w1:p2"));
     assert!(
         rig.client
@@ -1105,7 +1108,9 @@ fn the_desktop_moving_the_focus_leaves_the_phone_on_its_pane() {
 #[test]
 fn a_workspace_the_phone_makes_is_followed() {
     let mut rig = attached();
-    rig.act(Action::NewSession { name: Some("new".to_owned()) });
+    rig.act(Action::NewSession {
+        name: Some("new".to_owned()),
+    });
     rig.run(3_000);
     let focused = rig.host.focused.clone().unwrap();
     assert_ne!(focused, "w1:p1");
@@ -2562,14 +2567,23 @@ fn a_device_showing_the_notice_waits_its_moment_after_a_restart() {
     rig.host_restarted_elsewhere();
     rig.act(Action::Refresh);
     rig.run(5_000);
-    assert_eq!(rig.attach_lines().len(), lines, "asked at once: {:?}", rig.attach_lines());
+    assert_eq!(
+        rig.attach_lines().len(),
+        lines,
+        "asked at once: {:?}",
+        rig.attach_lines()
+    );
     assert_eq!(
         rig.client.notice().map(|(notice, _)| notice.clone()),
         Some(Notice::OnAnotherDevice),
         "still said while it waits"
     );
     rig.run(4_000);
-    assert_eq!(rig.client.attached_pane(), Some("w1:p1"), "nobody had it: ours");
+    assert_eq!(
+        rig.client.attached_pane(),
+        Some("w1:p1"),
+        "nobody had it: ours"
+    );
     assert_eq!(rig.frames.took_over.last(), Some(&false), "plainly");
 }
 
@@ -2796,4 +2810,35 @@ fn a_pick_that_couldnt_be_made_is_said_for_a_moment() {
     );
     rig.run(4_000);
     assert_eq!(rig.client.notice(), None, "only for a moment");
+}
+
+#[test]
+fn reattaching_after_attach_ends_veils_and_wipes_stale_screen_on_full_frame() {
+    let mut rig = attached();
+    let p1 = rig.client.streams()["w1:p1"];
+    refused(&mut rig);
+    let views_before = views_on(&rig, p1).len();
+    let screen_before_len = rig.screen("w1:p1").len();
+
+    let now = rig.now + 100;
+    rig.client.foreground(now);
+    rig.pump();
+    rig.run(1_000);
+    let views = &views_on(&rig, p1)[views_before..];
+    assert!(
+        matches!(
+            views,
+            [
+                ViewAction::Veil,
+                ViewAction::ExtendCover { .. },
+                ViewAction::Reveal
+            ]
+        ),
+        "re-attach must veil and reveal cleanly around the new full frame: {views:?}"
+    );
+    let tail = &rig.screen("w1:p1")[screen_before_len..];
+    assert!(
+        tail.starts_with(WIPE),
+        "re-attached full frame must wipe screen and scrollback first: {tail:?}"
+    );
 }

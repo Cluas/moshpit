@@ -14,7 +14,7 @@
 . open %0
 . open %1
 . view %0 veil
-. view %0 extend 2.000
+. view %0 extend 5.500
 > capture-pane -p -e -S -400 -E -1 -t %0
 > capture-pane -p -e -t %0
 > display-message -p -t %0 '#{cursor_x} #{cursor_y} #{mouse_any_flag} #{alternate_on}'

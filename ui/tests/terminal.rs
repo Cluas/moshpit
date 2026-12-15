@@ -388,7 +388,10 @@ fn the_host_hears_where_the_popovers_hang() {
     let crumb = seen.get("breadcrumb").expect("the breadcrumb's place");
     let pill = seen.get("pill").expect("the pill's place");
     let x = |r: &Value, i: usize| r[i].as_f64().unwrap();
-    assert!(x(crumb, 0) > x(pill, 0), "the breadcrumb is after the pill");
+    assert!(
+        x(pill, 0) > x(crumb, 0),
+        "the transport pill is after the breadcrumb"
+    );
     assert!(x(crumb, 2) > 20.0 && x(crumb, 3) >= 32.0, "{crumb}");
     channel.close();
 }
@@ -1213,5 +1216,179 @@ fn the_jump_host_notice_goes_by_itself() {
         app.run_for(Duration::from_millis(100)).unwrap();
     }
     assert!(!app.screen().shows(words), "gone after its hold");
+    channel.close();
+}
+
+#[test]
+fn health_card_mux_switch_is_immediate_without_dialog() {
+    let (mut app, channel, _) = open(Params::default());
+    let heard = hear(&channel);
+    show(
+        &mut app,
+        &channel,
+        &with(
+            chrome(),
+            json!({
+                "mux": "tmux",
+                "healthCard": true,
+                "pill": "ssh",
+                "mosh": false
+            }),
+        ),
+    );
+    show(
+        &mut app,
+        &channel,
+        &json!({
+            "op": "diagnostics",
+            "shown": true,
+            "mosh": false,
+            "state": "live",
+            "pill": "ssh",
+            "srtt": 8,
+            "canSwitch": true,
+            "canSetup": true,
+            "canReconnect": true
+        }),
+    );
+    app.wait_for("id:health-switch-transport").unwrap();
+    assert!(app.screen().shows("Connected via SSH"));
+    assert!(
+        !app.screen().shows("Connected via SSH · 8 ms"),
+        "headline does not duplicate the RTT matrix value"
+    );
+    assert!(app.screen().shows("SESSION"));
+    assert!(app.screen().shows("tmux"));
+
+    app.press("id:health-switch-transport").unwrap();
+    assert_eq!(next_intent(&heard), json!({"ev": "switch-transport"}));
+    assert_eq!(next_intent(&heard), json!({"ev": "diagnostics-dismiss"}));
+    no_intent(&heard);
+    channel.close();
+}
+
+#[test]
+fn health_card_bare_shell_confirms_inline_without_sheet() {
+    let (mut app, channel, _) = open(Params::default());
+    let heard = hear(&channel);
+    show(
+        &mut app,
+        &channel,
+        &with(
+            chrome(),
+            json!({
+                "mux": "none",
+                "healthCard": true,
+                "pill": "ssh",
+                "mosh": false
+            }),
+        ),
+    );
+    show(
+        &mut app,
+        &channel,
+        &json!({
+            "op": "diagnostics",
+            "shown": true,
+            "mosh": false,
+            "state": "live",
+            "pill": "ssh",
+            "canSwitch": true,
+            "canSetup": false,
+            "canReconnect": true
+        }),
+    );
+    app.wait_for("id:health-switch-transport").unwrap();
+    app.press("id:health-switch-transport").unwrap();
+    no_intent(&heard);
+    app.wait_for("id:health-confirm-switch").unwrap();
+    assert!(app.screen().shows("Restarts plain shell"));
+
+    app.press("id:health-confirm-switch").unwrap();
+    assert_eq!(next_intent(&heard), json!({"ev": "switch-transport"}));
+    assert_eq!(next_intent(&heard), json!({"ev": "diagnostics-dismiss"}));
+    channel.close();
+}
+
+#[test]
+fn health_card_jump_host_picks_udp_route_inline_and_shows_switching_pill() {
+    let (mut app, channel, _) = open(Params::default());
+    let heard = hear(&channel);
+    show(
+        &mut app,
+        &channel,
+        &with(
+            chrome(),
+            json!({
+                "jump": true,
+                "mux": "tmux",
+                "healthCard": true,
+                "pill": "ssh",
+                "mosh": false
+            }),
+        ),
+    );
+    show(
+        &mut app,
+        &channel,
+        &json!({
+            "op": "diagnostics",
+            "shown": true,
+            "mosh": false,
+            "state": "live",
+            "pill": "ssh",
+            "canSwitch": true,
+            "canSetup": true,
+            "canReconnect": true
+        }),
+    );
+    app.wait_for("id:health-switch-transport").unwrap();
+    assert!(app.screen().shows("tmux · jump"));
+    app.press("id:health-switch-transport").unwrap();
+    no_intent(&heard);
+    app.wait_for("id:health-jump-direct").unwrap();
+    assert!(app.screen().shows("Mosh UDP route"));
+    app.press("id:health-jump-via").unwrap();
+    assert_eq!(
+        next_intent(&heard),
+        json!({"ev": "jump-route", "route": "viaJump"})
+    );
+    assert_eq!(next_intent(&heard), json!({"ev": "diagnostics-dismiss"}));
+
+    // Optimistic pill feedback shows `mosh…` immediately without 500 ms debounce.
+    show(
+        &mut app,
+        &channel,
+        &with(
+            chrome(),
+            json!({
+                "healthCard": true,
+                "state": "connecting",
+                "switchingTo": "mosh"
+            }),
+        ),
+    );
+    app.wait_for("text:mosh…").unwrap();
+
+    // While a switch is in flight, reopening the card locks Switch to prevent double triggers.
+    show(
+        &mut app,
+        &channel,
+        &json!({
+            "op": "diagnostics",
+            "shown": true,
+            "mosh": false,
+            "state": "connecting",
+            "pill": "ssh",
+            "canSwitch": true,
+            "canReconnect": true,
+            "switchingTo": "mosh"
+        }),
+    );
+    app.wait_for("text:Switching to Mosh…").unwrap();
+    if app.wait_for("id:health-switch-transport").is_ok() {
+        let _ = app.press("id:health-switch-transport");
+        no_intent(&heard);
+    }
     channel.close();
 }

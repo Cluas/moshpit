@@ -15,21 +15,21 @@ enum Ink {
     // reserve for elements that truly benefit from emphasis."
     static var accent: Color { AppThemeCatalog.current.accent }        // primary action / focus
     static var accentPressed: Color { AppThemeCatalog.current.accentPressed }
-    static let signal = Color(hex: "7AA7FF")        // links, mosh transport
-    static let success = Color(hex: "83E58C")
-    static let warn = Color(hex: "FFB35C")
-    /// `warn` as words and icons: the tokens' `warning-text` in the light
-    /// appearance, where the amber itself reads at 1.8:1 (R18).
-    static let warnText = Color(light: Color(hex: "935200"), dark: warn)
-    /// The accent as words (a bar's buttons): the accent darkened by the
-    /// least that reads at 4.5:1 on the light page and card, as the NSH
-    /// pages' `primary-text` ([`InkContrast.readable`]); the accent itself in
-    /// the dark appearance, as before (R18).
+    static let signal = Color(light: Color(hex: "2F6FEB"), dark: Color(hex: "7AA7FF"))
+    static let success = Color(light: Color(hex: "1F9D55"), dark: Color(hex: "4CC38A"))
+    static let warn = Color(light: Color(hex: "D97706"), dark: Color(hex: "FFB35C"))
+    /// `warn` as words and icons: matches `warning-text` in both appearances.
+    static let warnText = Color(light: Color(hex: "935200"), dark: Color(hex: "FFC27A"))
+    /// The accent as words (a bar's buttons): darkened on light surfaces and
+    /// lightened on dark surfaces until it reads at 4.5:1 on every surface it
+    /// sits on, matching `ui/src/ui/tokens.rs`'s `primary-text`.
     static var accentText: Color {
         let accent = UIColor(AppThemeCatalog.current.accent)
-        return Color(uiColor: UIColor(light: InkContrast.readable(accent), dark: accent))
+        return Color(uiColor: UIColor(
+            light: InkContrast.readable(accent),
+            dark: InkContrast.readableDark(accent)))
     }
-    static let danger = Color(hex: "FF6B6B")
+    static let danger = Color(light: Color(hex: "D93A3F"), dark: Color(hex: "E5484D"))
     static let mosh = signal
 
     // MARK: - Surfaces
@@ -38,30 +38,31 @@ enum Ink {
     /// Behind an NSH page: the tokens' `background`, the paper in the light
     /// appearance (R18) and the theme's screen in the dark one.
     static var pageBG: Color { Color(light: Color(hex: "F3F2EE"), dark: screenBG) }
-    static let terminalGrid = Color(hex: "26303C").opacity(0.24)
+    static let terminalGrid = Color(
+        light: Color(hex: "16171B").opacity(0.06),
+        dark: Color(hex: "26303C").opacity(0.24))
     // A remote preview's ground, which follows the appearance (R18).
     static let modalBG = Color(light: Color(hex: "FFFFFF"), dark: Color(hex: "0C0E12"))
-    // A form row's fill: the tokens' `card` in the light appearance (R18).
-    static let group = Color(light: Color(hex: "FFFFFF"), dark: Color(hex: "11141A").opacity(0.94))
-    static let groupRaised = Color(hex: "171B22").opacity(0.96)
+    // A form row's fill: matches `card` in both appearances.
+    static let group = Color(light: Color(hex: "FFFFFF"), dark: Color(hex: "13161C"))
+    static let groupRaised = Color(light: Color(hex: "ECEBE6"), dark: Color(hex: "1B1E25"))
     static let sheet = Color(light: Color(hex: "F3F2EE").opacity(0.98), dark: Color(hex: "10131A").opacity(0.98))
-    static let hairline = Color(light: Color.black.opacity(0.08), dark: Color.white.opacity(0.075))
+    static let hairline = Color(light: Color(hex: "16171B").opacity(0.10), dark: Color.white.opacity(0.09))
 
     // MARK: - Text
-    // Light in the light appearance (R18), as the tokens' `foreground` and
-    // `muted-foreground`; the dark pages draw the dark side, as before.
+    // Matches `foreground`, `muted-foreground` and `subtle-foreground` in both appearances.
     static let primary = Color(uiColor: InkUI.primary)
     static let secondary = Color(uiColor: InkUI.secondary)
-    static let tertiary = Color(light: Color(hex: "5E5C56"), dark: Color(hex: "DED7C9").opacity(0.48))
-    static let meta = Color(light: Color(hex: "5E5C56").opacity(0.85), dark: Color(hex: "C7C1B5").opacity(0.44))
+    static let tertiary = Color(light: Color(hex: "8C8A83"), dark: Color(hex: "77736A"))
+    static let meta = Color(light: Color(hex: "5E5C56"), dark: Color(hex: "A7A398"))
     // Section headers are structural chrome, not emphasis — HIG favors
     // spacing/tone over color for grouping. Neutral, not accent-tinted.
-    static let sectionTitle = Color(light: Color(hex: "5E5C56"), dark: Color(hex: "DED7C9").opacity(0.42))
-    static let placeholder = Color(hex: "DAD3C3").opacity(0.32)
+    static let sectionTitle = Color(light: Color(hex: "5E5C56"), dark: Color(hex: "A7A398"))
+    static let placeholder = Color(light: Color(hex: "8C8A83"), dark: Color(hex: "77736A"))
 
     // MARK: - Segmented controls
     // Every segmented control's track and pill (`Chrome.installAppearance`):
-    // the tokens' `muted` and `card` in the light appearance (R18).
+    // matches `muted` and `thumb` in both appearances.
     static let segTrack = Color(uiColor: InkUI.segTrack)
     static let segActive = Color(uiColor: InkUI.segActive)
 }
@@ -69,14 +70,14 @@ enum Ink {
 /// The adaptive inks UIKit draws with (`Chrome.installAppearance`), as
 /// `UIColor`s whose provider picks the side: `Ink`'s are made from these.
 enum InkUI {
-    static let primary = UIColor(light: UIColor(Color(hex: "16171B").opacity(0.96)),
-                                 dark: UIColor(Color(hex: "F4F1E8").opacity(0.96)))
-    static let secondary = UIColor(light: UIColor(Color(hex: "16171B").opacity(0.72)),
-                                   dark: UIColor(Color(hex: "E8E3D6").opacity(0.72)))
-    static let segTrack = UIColor(light: UIColor(Color(hex: "ECEBE6")),
-                                  dark: UIColor(Color(hex: "090B10").opacity(0.70)))
+    static let primary = UIColor(light: UIColor(Color(hex: "16171B")),
+                                 dark: UIColor(Color(hex: "F2EFE8")))
+    static let secondary = UIColor(light: UIColor(Color(hex: "5E5C56")),
+                                   dark: UIColor(Color(hex: "A7A398")))
+    static let segTrack = UIColor(light: UIColor(Color(hex: "EAE7E0")),
+                                  dark: UIColor(Color(hex: "080A0E").opacity(0.92)))
     static let segActive = UIColor(light: UIColor(Color(hex: "FFFFFF")),
-                                   dark: UIColor(Color(hex: "2A303A").opacity(0.98)))
+                                   dark: UIColor(Color(hex: "2D3342")))
 }
 
 extension Color {
@@ -125,6 +126,23 @@ enum InkContrast {
         }
         let color = fromHSL(h, sat, l)
         return UIColor(red: color.0, green: color.1, blue: color.2, alpha: 1)
+    }
+
+    /// `accent`, readable on the dark surfaces (`background`, `card`, `popover`
+    /// and the accent's 16% wash on the card and popover), matching
+    /// `ui/src/ui/tokens.rs`'s dark `primary-text`.
+    static func readableDark(_ accent: UIColor) -> UIColor {
+        var (r, g, b, a): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
+        accent.getRed(&r, green: &g, blue: &b, alpha: &a)
+        let clamp = { (v: CGFloat) in min(1, max(0, Double(v))) }
+        let rgb = (clamp(r), clamp(g), clamp(b))
+        let screen: (Double, Double, Double) = (0x06 / 255, 0x07 / 255, 0x0A / 255)
+        let darkCard: (Double, Double, Double) = (0x13 / 255, 0x16 / 255, 0x1C / 255)
+        let darkPopover: (Double, Double, Double) = (0x1B / 255, 0x1E / 255, 0x25 / 255)
+        let wash = { (s: (Double, Double, Double)) in
+            (s.0 + (rgb.0 - s.0) * 0.16, s.1 + (rgb.1 - s.1) * 0.16, s.2 + (rgb.2 - s.2) * 0.16)
+        }
+        return readable(accent, on: [screen, darkCard, darkPopover, wash(darkCard), wash(darkPopover)], dark: true)
     }
 
     /// UIKit's alert platter, light and dark: the system's grouped

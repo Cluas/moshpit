@@ -2712,6 +2712,16 @@ public protocol CoreSessionsProtocol: AnyObject, Sendable {
     func paste(session: UInt64, pane: String, text: String) 
     
     /**
+     * Triggers a debounced lightweight SSH RTT probe if the session is live on SSH.
+     */
+    func probeRtt(session: UInt64) 
+    
+    /**
+     * Promotes a quiet background auto-connect session to interactive mode.
+     */
+    func promoteInteractive(session: UInt64) 
+    
+    /**
      * The person's "try again".
      */
     func reconnect(session: UInt64) 
@@ -3035,6 +3045,28 @@ open func paste(session: UInt64, pane: String, text: String)  {try! rustCall() {
         FfiConverterUInt64.lower(session),
         FfiConverterString.lower(pane),
         FfiConverterString.lower(text),$0
+    )
+}
+}
+    
+    /**
+     * Triggers a debounced lightweight SSH RTT probe if the session is live on SSH.
+     */
+open func probeRtt(session: UInt64)  {try! rustCall() {
+    uniffi_moshpit_ffi_fn_method_coresessions_probe_rtt(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(session),$0
+    )
+}
+}
+    
+    /**
+     * Promotes a quiet background auto-connect session to interactive mode.
+     */
+open func promoteInteractive(session: UInt64)  {try! rustCall() {
+    uniffi_moshpit_ffi_fn_method_coresessions_promote_interactive(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt64.lower(session),$0
     )
 }
 }
@@ -12156,6 +12188,10 @@ public struct HomeConnection: Equatable, Hashable {
      */
     public var viaGone: Bool
     /**
+     * Concise reason when the last quiet auto-connect retired to SAVED.
+     */
+    public var quietFailure: QuietFailureValue?
+    /**
      * Its session in this registry (`connect`'s id), when it has one.
      */
     public var session: UInt64?
@@ -12188,6 +12224,9 @@ public struct HomeConnection: Equatable, Hashable {
          * The jump host it goes through was deleted (F1).
          */viaGone: Bool = false, 
         /**
+         * Concise reason when the last quiet auto-connect retired to SAVED.
+         */quietFailure: QuietFailureValue? = nil, 
+        /**
          * Its session in this registry (`connect`'s id), when it has one.
          */session: UInt64?) {
         self.id = id
@@ -12201,6 +12240,7 @@ public struct HomeConnection: Equatable, Hashable {
         self.tmux = tmux
         self.disconnecting = disconnecting
         self.viaGone = viaGone
+        self.quietFailure = quietFailure
         self.session = session
     }
 
@@ -12231,6 +12271,7 @@ public struct FfiConverterTypeHomeConnection: FfiConverterRustBuffer {
                 tmux: FfiConverterBool.read(from: &buf), 
                 disconnecting: FfiConverterBool.read(from: &buf), 
                 viaGone: FfiConverterBool.read(from: &buf), 
+                quietFailure: FfiConverterOptionTypeQuietFailureValue.read(from: &buf), 
                 session: FfiConverterOptionUInt64.read(from: &buf)
         )
     }
@@ -12247,6 +12288,7 @@ public struct FfiConverterTypeHomeConnection: FfiConverterRustBuffer {
         FfiConverterBool.write(value.tmux, into: &buf)
         FfiConverterBool.write(value.disconnecting, into: &buf)
         FfiConverterBool.write(value.viaGone, into: &buf)
+        FfiConverterOptionTypeQuietFailureValue.write(value.quietFailure, into: &buf)
         FfiConverterOptionUInt64.write(value.session, into: &buf)
     }
 }
@@ -14429,12 +14471,13 @@ public struct SessionReadModel: Equatable, Hashable {
     public var returnPathDead: Bool
     public var attachStalled: Bool
     public var moshSrttMs: Double?
+    public var sshRttMs: Double?
     public var moshRoaming: Bool
     public var moshServerPid: Int64?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(state: SessionStateValue, attach: UInt64, panes: [PaneValue], degrade: DegradeValue?, transport: TransportValue?, returnPathDead: Bool, attachStalled: Bool, moshSrttMs: Double?, moshRoaming: Bool, moshServerPid: Int64?) {
+    public init(state: SessionStateValue, attach: UInt64, panes: [PaneValue], degrade: DegradeValue?, transport: TransportValue?, returnPathDead: Bool, attachStalled: Bool, moshSrttMs: Double?, sshRttMs: Double? = nil, moshRoaming: Bool, moshServerPid: Int64?) {
         self.state = state
         self.attach = attach
         self.panes = panes
@@ -14443,6 +14486,7 @@ public struct SessionReadModel: Equatable, Hashable {
         self.returnPathDead = returnPathDead
         self.attachStalled = attachStalled
         self.moshSrttMs = moshSrttMs
+        self.sshRttMs = sshRttMs
         self.moshRoaming = moshRoaming
         self.moshServerPid = moshServerPid
     }
@@ -14471,6 +14515,7 @@ public struct FfiConverterTypeSessionReadModel: FfiConverterRustBuffer {
                 returnPathDead: FfiConverterBool.read(from: &buf), 
                 attachStalled: FfiConverterBool.read(from: &buf), 
                 moshSrttMs: FfiConverterOptionDouble.read(from: &buf), 
+                sshRttMs: FfiConverterOptionDouble.read(from: &buf), 
                 moshRoaming: FfiConverterBool.read(from: &buf), 
                 moshServerPid: FfiConverterOptionInt64.read(from: &buf)
         )
@@ -14485,6 +14530,7 @@ public struct FfiConverterTypeSessionReadModel: FfiConverterRustBuffer {
         FfiConverterBool.write(value.returnPathDead, into: &buf)
         FfiConverterBool.write(value.attachStalled, into: &buf)
         FfiConverterOptionDouble.write(value.moshSrttMs, into: &buf)
+        FfiConverterOptionDouble.write(value.sshRttMs, into: &buf)
         FfiConverterBool.write(value.moshRoaming, into: &buf)
         FfiConverterOptionInt64.write(value.moshServerPid, into: &buf)
     }
@@ -14554,6 +14600,11 @@ public struct SessionSpec: Equatable, Hashable {
      * `viaJump`; the connection's `jumpMoshRoute`); none reads as `ssh`.
      */
     public var jumpMoshRoute: String?
+    /**
+     * Non-interactive background auto-connect: denies unknown/changed host keys
+     * and interactive sign-in questions without prompting the user.
+     */
+    public var nonInteractive: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -14582,7 +14633,11 @@ public struct SessionSpec: Equatable, Hashable {
         /**
          * Where mosh's UDP goes through a jump host (`ssh`, `direct`,
          * `viaJump`; the connection's `jumpMoshRoute`); none reads as `ssh`.
-         */jumpMoshRoute: String? = nil) {
+         */jumpMoshRoute: String? = nil, 
+        /**
+         * Non-interactive background auto-connect: denies unknown/changed host keys
+         * and interactive sign-in questions without prompting the user.
+         */nonInteractive: Bool = false) {
         self.connectionId = connectionId
         self.user = user
         self.host = host
@@ -14602,6 +14657,7 @@ public struct SessionSpec: Equatable, Hashable {
         self.connectedBefore = connectedBefore
         self.hop = hop
         self.jumpMoshRoute = jumpMoshRoute
+        self.nonInteractive = nonInteractive
     }
 
     
@@ -14638,7 +14694,8 @@ public struct FfiConverterTypeSessionSpec: FfiConverterRustBuffer {
                 rows: FfiConverterUInt16.read(from: &buf), 
                 connectedBefore: FfiConverterBool.read(from: &buf), 
                 hop: FfiConverterOptionTypeSessionHop.read(from: &buf), 
-                jumpMoshRoute: FfiConverterOptionString.read(from: &buf)
+                jumpMoshRoute: FfiConverterOptionString.read(from: &buf), 
+                nonInteractive: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -14662,6 +14719,7 @@ public struct FfiConverterTypeSessionSpec: FfiConverterRustBuffer {
         FfiConverterBool.write(value.connectedBefore, into: &buf)
         FfiConverterOptionTypeSessionHop.write(value.hop, into: &buf)
         FfiConverterOptionString.write(value.jumpMoshRoute, into: &buf)
+        FfiConverterBool.write(value.nonInteractive, into: &buf)
     }
 }
 
@@ -23657,6 +23715,118 @@ public func FfiConverterTypeProxyFailureValue_lower(_ value: ProxyFailureValue) 
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
 /**
+ * Why a background auto-connect failed and retired to SAVED.
+ */
+
+public enum QuietFailureValue: Equatable, Hashable {
+    
+    case dns
+    case refused
+    case auth
+    case hostKey
+    case config
+    case timeout
+    case biometry
+    case other
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension QuietFailureValue: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeQuietFailureValue: FfiConverterRustBuffer {
+    typealias SwiftType = QuietFailureValue
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> QuietFailureValue {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .dns
+        
+        case 2: return .refused
+        
+        case 3: return .auth
+        
+        case 4: return .hostKey
+        
+        case 5: return .config
+        
+        case 6: return .timeout
+        
+        case 7: return .biometry
+        
+        case 8: return .other
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: QuietFailureValue, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .dns:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .refused:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .auth:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .hostKey:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .config:
+            writeInt(&buf, Int32(5))
+        
+        
+        case .timeout:
+            writeInt(&buf, Int32(6))
+        
+        
+        case .biometry:
+            writeInt(&buf, Int32(7))
+        
+        
+        case .other:
+            writeInt(&buf, Int32(8))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeQuietFailureValue_lift(_ buf: RustBuffer) throws -> QuietFailureValue {
+    return try FfiConverterTypeQuietFailureValue.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeQuietFailureValue_lower(_ value: QuietFailureValue) -> RustBuffer {
+    return FfiConverterTypeQuietFailureValue.lower(value)
+}
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
  * Where a store hears whether the preferences can be believed.
  */
 
@@ -24488,6 +24658,11 @@ public enum SessionEventKind: Equatable, Hashable {
     case moshMetrics(srttMs: Double, roaming: Bool
     )
     /**
+     * Measured SSH protocol round-trip latency (ms) from a lightweight ping or probe.
+     */
+    case sshRtt(rttMs: Double
+    )
+    /**
      * mosh's protocol counters (the transport pill's long-press popover),
      * at most twice a second while they move.
      */
@@ -24611,24 +24786,27 @@ public struct FfiConverterTypeSessionEventKind: FfiConverterRustBuffer {
         case 20: return .moshMetrics(srttMs: try FfiConverterDouble.read(from: &buf), roaming: try FfiConverterBool.read(from: &buf)
         )
         
-        case 21: return .moshDiagnostics(datagramsReceived: try FfiConverterUInt64.read(from: &buf), parseFailures: try FfiConverterUInt64.read(from: &buf), gapEvents: try FfiConverterUInt64.read(from: &buf), appliedHostNum: try FfiConverterUInt64.read(from: &buf), packetsSent: try FfiConverterUInt64.read(from: &buf), lastUserNum: try FfiConverterUInt64.read(from: &buf), serverAckedUserNum: try FfiConverterUInt64.read(from: &buf), channelState: try FfiConverterString.read(from: &buf), inputHeld: try FfiConverterBool.read(from: &buf)
+        case 21: return .sshRtt(rttMs: try FfiConverterDouble.read(from: &buf)
         )
         
-        case 22: return .inputDiscarded(stream: try FfiConverterUInt64.read(from: &buf), bytes: try FfiConverterUInt64.read(from: &buf), why: try FfiConverterTypeDiscardedValue.read(from: &buf)
+        case 22: return .moshDiagnostics(datagramsReceived: try FfiConverterUInt64.read(from: &buf), parseFailures: try FfiConverterUInt64.read(from: &buf), gapEvents: try FfiConverterUInt64.read(from: &buf), appliedHostNum: try FfiConverterUInt64.read(from: &buf), packetsSent: try FfiConverterUInt64.read(from: &buf), lastUserNum: try FfiConverterUInt64.read(from: &buf), serverAckedUserNum: try FfiConverterUInt64.read(from: &buf), channelState: try FfiConverterString.read(from: &buf), inputHeld: try FfiConverterBool.read(from: &buf)
         )
         
-        case 23: return .resumeChecked(awayMs: try FfiConverterUInt64.read(from: &buf), waitedMs: try FfiConverterUInt64.read(from: &buf), outcome: try FfiConverterTypeResumeOutcomeValue.read(from: &buf), throughTmux: try FfiConverterBool.read(from: &buf), held: try FfiConverterUInt32.read(from: &buf)
+        case 23: return .inputDiscarded(stream: try FfiConverterUInt64.read(from: &buf), bytes: try FfiConverterUInt64.read(from: &buf), why: try FfiConverterTypeDiscardedValue.read(from: &buf)
         )
         
-        case 24: return .closed
-        
-        case 25: return .flushed(token: try FfiConverterUInt64.read(from: &buf)
+        case 24: return .resumeChecked(awayMs: try FfiConverterUInt64.read(from: &buf), waitedMs: try FfiConverterUInt64.read(from: &buf), outcome: try FfiConverterTypeResumeOutcomeValue.read(from: &buf), throughTmux: try FfiConverterBool.read(from: &buf), held: try FfiConverterUInt32.read(from: &buf)
         )
         
-        case 26: return .herdrAnswer(token: try FfiConverterUInt64.read(from: &buf), answer: try FfiConverterTypeHerdrAnswerValue.read(from: &buf)
+        case 25: return .closed
+        
+        case 26: return .flushed(token: try FfiConverterUInt64.read(from: &buf)
         )
         
-        case 27: return .delivered(token: try FfiConverterUInt64.read(from: &buf), delivered: try FfiConverterBool.read(from: &buf)
+        case 27: return .herdrAnswer(token: try FfiConverterUInt64.read(from: &buf), answer: try FfiConverterTypeHerdrAnswerValue.read(from: &buf)
+        )
+        
+        case 28: return .delivered(token: try FfiConverterUInt64.read(from: &buf), delivered: try FfiConverterBool.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -24748,8 +24926,13 @@ public struct FfiConverterTypeSessionEventKind: FfiConverterRustBuffer {
             FfiConverterBool.write(roaming, into: &buf)
             
         
-        case let .moshDiagnostics(datagramsReceived,parseFailures,gapEvents,appliedHostNum,packetsSent,lastUserNum,serverAckedUserNum,channelState,inputHeld):
+        case let .sshRtt(rttMs):
             writeInt(&buf, Int32(21))
+            FfiConverterDouble.write(rttMs, into: &buf)
+            
+        
+        case let .moshDiagnostics(datagramsReceived,parseFailures,gapEvents,appliedHostNum,packetsSent,lastUserNum,serverAckedUserNum,channelState,inputHeld):
+            writeInt(&buf, Int32(22))
             FfiConverterUInt64.write(datagramsReceived, into: &buf)
             FfiConverterUInt64.write(parseFailures, into: &buf)
             FfiConverterUInt64.write(gapEvents, into: &buf)
@@ -24762,14 +24945,14 @@ public struct FfiConverterTypeSessionEventKind: FfiConverterRustBuffer {
             
         
         case let .inputDiscarded(stream,bytes,why):
-            writeInt(&buf, Int32(22))
+            writeInt(&buf, Int32(23))
             FfiConverterUInt64.write(stream, into: &buf)
             FfiConverterUInt64.write(bytes, into: &buf)
             FfiConverterTypeDiscardedValue.write(why, into: &buf)
             
         
         case let .resumeChecked(awayMs,waitedMs,outcome,throughTmux,held):
-            writeInt(&buf, Int32(23))
+            writeInt(&buf, Int32(24))
             FfiConverterUInt64.write(awayMs, into: &buf)
             FfiConverterUInt64.write(waitedMs, into: &buf)
             FfiConverterTypeResumeOutcomeValue.write(outcome, into: &buf)
@@ -24778,22 +24961,22 @@ public struct FfiConverterTypeSessionEventKind: FfiConverterRustBuffer {
             
         
         case .closed:
-            writeInt(&buf, Int32(24))
+            writeInt(&buf, Int32(25))
         
         
         case let .flushed(token):
-            writeInt(&buf, Int32(25))
+            writeInt(&buf, Int32(26))
             FfiConverterUInt64.write(token, into: &buf)
             
         
         case let .herdrAnswer(token,answer):
-            writeInt(&buf, Int32(26))
+            writeInt(&buf, Int32(27))
             FfiConverterUInt64.write(token, into: &buf)
             FfiConverterTypeHerdrAnswerValue.write(answer, into: &buf)
             
         
         case let .delivered(token,delivered):
-            writeInt(&buf, Int32(27))
+            writeInt(&buf, Int32(28))
             FfiConverterUInt64.write(token, into: &buf)
             FfiConverterBool.write(delivered, into: &buf)
             
@@ -29673,6 +29856,30 @@ fileprivate struct FfiConverterOptionTypePageEvent: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeQuietFailureValue: FfiConverterRustBuffer {
+    typealias SwiftType = QuietFailureValue?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeQuietFailureValue.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeQuietFailureValue.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeRemoteFileKind: FfiConverterRustBuffer {
     typealias SwiftType = RemoteFileKind?
 
@@ -33218,6 +33425,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_moshpit_ffi_checksum_method_coresessions_paste() != 55320) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_moshpit_ffi_checksum_method_coresessions_probe_rtt() != 11299) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_moshpit_ffi_checksum_method_coresessions_promote_interactive() != 1766) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_moshpit_ffi_checksum_method_coresessions_reconnect() != 25331) {

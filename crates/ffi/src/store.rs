@@ -2183,7 +2183,7 @@ mod tests {
         assert!(store_defaults_readable(host.clone(), ReadinessMode::System));
 
         let shortcuts = ShortcutStoreHandle::new(host.clone(), ReadinessMode::Always);
-        assert_eq!(shortcuts.toolbar().len(), 8);
+        assert_eq!(shortcuts.toolbar().len(), 11);
         let two_step = shortcuts
             .shortcuts()
             .into_iter()

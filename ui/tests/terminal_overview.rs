@@ -673,3 +673,147 @@ fn a_panes_snapshot_replaces_the_fragments_its_terminal_had() {
     );
     channel.close();
 }
+
+#[test]
+fn radar_badge_opens_agents_scope_and_jumps_to_remote_host() {
+    let (mut app, channel, heard, _) = open_screen("tmux", "%2");
+    let mut ch = chrome("tmux", "%2");
+    ch["otherAttention"] = json!(true);
+    ch["otherAttentionCount"] = json!(1);
+    ch["otherWorking"] = json!(2);
+    post(&mut app.0, &channel, &ch.to_string());
+
+    let remote_conn = "conn-beta";
+    let sw = json!({
+        "op": "switcher",
+        "tree": work("tmux", "%2"),
+        "hintSeen": true,
+        "remoteAgents": [
+            {
+                "connection": remote_conn,
+                "host": "build-box",
+                "pane": "%9",
+                "title": "api refactor",
+                "agent": "codex",
+                "state": "attention",
+                "path": "/home/dev/src/api",
+                "windowIndex": 3,
+                "session": "main",
+                "summary": "Allow bash: cargo test"
+            }
+        ]
+    });
+    post(&mut app.0, &channel, &sw.to_string());
+
+    app.0.wait_for("id:terminal-radar-badge").unwrap();
+    app.0.press("id:terminal-radar-badge").unwrap();
+    app.0.wait_for("id:terminal-overview").unwrap();
+    app.0.wait_for("id:overview-agents-view").unwrap();
+    app.0
+        .wait_for(&format!("id:overview-remote-agent-{remote_conn}-%9"))
+        .unwrap();
+    assert!(
+        app.0.screen().shows("Allow bash: cargo test"),
+        "{:?}",
+        app.0.screen().texts()
+    );
+
+    // Tapping a remote agent closes the overview and emits jump-agent.
+    app.0
+        .press(&format!("id:overview-remote-agent-{remote_conn}-%9"))
+        .unwrap();
+    assert_eq!(
+        next_of(&heard, "jump-agent"),
+        json!({"ev": "jump-agent", "connection": remote_conn, "pane": "%9"})
+    );
+    channel.close();
+}
+
+#[test]
+fn scope_tabs_switch_between_window_agents_and_session() {
+    let (mut app, channel, heard, _) = open_screen("tmux", "%2");
+    open_page(&mut app, &channel);
+    app.0.wait_for("id:terminal-overview-scope").unwrap();
+    // Window scope still offers the `+ New Pane` slot card.
+    app.0.wait_for("id:overview-new-pane").unwrap();
+
+    // Switching to Agents reactively shows async picture summaries and Idle state.
+    app.0.press("id:terminal-overview-scope-agents").unwrap();
+    app.0.wait_for("id:overview-agents-view").unwrap();
+    post(
+        &mut app.0,
+        &channel,
+        &json!({
+            "op": "pictures",
+            "panes": {
+                "%7": ["* recap: Built release bundle cleanly", "❯"]
+            }
+        })
+        .to_string(),
+    );
+    app.0.wait_for("id:overview-pane-summary-%7").unwrap();
+    assert!(
+        app.0
+            .screen()
+            .shows("* recap: Built release bundle cleanly"),
+        "{:?}",
+        app.0.screen().texts()
+    );
+
+    // Session scope omits giant empty `+ New Pane` placeholder cards and uses header `+`.
+    app.0.press("id:terminal-overview-scope-session").unwrap();
+    app.0.wait_for("id:overview-session-view").unwrap();
+    app.0.wait_for("id:overview-pane-%1").unwrap();
+    app.0.wait_for("id:overview-pane-%2").unwrap();
+    assert!(!app.0.screen().matches("id:overview-new-pane").unwrap());
+    app.0.press("id:overview-session-new-pane-@1").unwrap();
+    assert_eq!(
+        next_of(&heard, "new-pane"),
+        json!({"ev": "new-pane", "window": "@1"})
+    );
+    channel.close();
+}
+
+#[test]
+fn ping_pong_return_bar_renders_and_emits_return_or_dismiss() {
+    let (mut app, channel, heard, _) = open_screen("tmux", "%2");
+    let mut ch = chrome("tmux", "%2");
+    ch["returnTarget"] = json!({
+        "connection": "conn-origin",
+        "host": "mac-dev",
+        "pane": "%1",
+        "label": "claude"
+    });
+    post(&mut app.0, &channel, &ch.to_string());
+
+    app.0.wait_for("id:terminal-return-bar").unwrap();
+    let shelf = bounds(&app, "terminal-return-shelf");
+    let feather = bounds(&app, "terminal-edge-feather");
+    assert_eq!(shelf[0], 0.0, "shelf must span full width: {shelf:?}");
+    assert!(
+        shelf[2] >= 300.0,
+        "shelf must span screen width without leaking edges: {shelf:?}"
+    );
+    assert!(
+        feather[1] >= shelf[1] + shelf[3] - 0.5,
+        "edge feather ({feather:?}) must sit below return shelf ({shelf:?})"
+    );
+    assert!(
+        app.0.screen().shows("Return: claude · @mac-dev"),
+        "{:?}",
+        app.0.screen().texts()
+    );
+    app.0.press("id:terminal-return-bar").unwrap();
+    assert_eq!(
+        next_of(&heard, "return-previous"),
+        json!({"ev": "return-previous"})
+    );
+
+    app.0.wait_for("id:terminal-return-dismiss").unwrap();
+    app.0.press("id:terminal-return-dismiss").unwrap();
+    assert_eq!(
+        next_of(&heard, "return-dismiss"),
+        json!({"ev": "return-dismiss"})
+    );
+    channel.close();
+}

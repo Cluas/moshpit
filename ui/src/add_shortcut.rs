@@ -219,6 +219,10 @@ pub fn describe_in(english: &str, locale: &str) -> String {
         "Beginning of line" => crate::tl!("Beginning of line", locale),
         "End of line" => crate::tl!("End of line", locale),
         "Delete word" => crate::tl!("Delete word", locale),
+        "Slash" => crate::tl!("Slash", locale),
+        "Pipe" => crate::tl!("Pipe", locale),
+        "Dash" => crate::tl!("Dash", locale),
+        "Tilde" => crate::tl!("Tilde", locale),
         other => other.to_owned(),
     }
 }
@@ -428,6 +432,12 @@ struct State {
     /// Moves when the page fills a field itself (a quick key): the fields
     /// start again from the draft.
     fields: Signal<u64>,
+    /// Moves when the chip label is auto-suggested from a typed payload, so
+    /// only the chip label input remounts (keeping focus in the payload).
+    label_rev: Signal<u64>,
+    /// Whether the user has manually edited the chip label (or opened an
+    /// existing shortcut that already had one).
+    manual_label: Signal<bool>,
 }
 
 impl State {
@@ -448,15 +458,21 @@ pub fn AddShortcutScreen(props: ScreenProps) -> impl IntoElement {
         draft: signal(None),
         editor: signal(None),
         fields: signal(0),
+        label_rev: signal(0),
+        manual_label: signal(false),
     };
     channel::hear(
         channel.as_ref(),
         Screen::AddShortcut,
         Message::parse,
         move |Message::Shortcut(editor)| {
+            state
+                .manual_label
+                .set(editor.editing || !editor.draft.chip_label.is_empty());
             state.draft.set(Some(editor.draft.clone()));
             state.editor.set(Some(editor));
             state.fields.update(|f| *f += 1);
+            state.label_rev.update(|f| *f += 1);
         },
     );
     let scrolled = nav_bar::ScrollEdge::new();
@@ -585,6 +601,27 @@ fn capped(text: &str) -> String {
     text.chars().take(MAX_CHARS).collect()
 }
 
+/// Suggests a concise chip label from a text or command payload (e.g.
+/// `"git status"` → `"gs"`, `"htop"` → `"htop"`), capped at six characters.
+pub fn suggest_chip_label(payload: &str) -> String {
+    let words: Vec<&str> = payload.split_whitespace().collect();
+    if words.is_empty() {
+        return String::new();
+    }
+    if words.len() >= 2 {
+        let initials: String = words
+            .iter()
+            .filter(|w| w.chars().next().is_some_and(char::is_alphanumeric))
+            .take(3)
+            .filter_map(|w| w.chars().next())
+            .collect();
+        if !initials.is_empty() {
+            return capped(&initials);
+        }
+    }
+    capped(&words[0].chars().take(4).collect::<String>())
+}
+
 /// A footnote under a section's card, on the row's inset.
 fn note(words: String) -> AnyElement {
     view()
@@ -653,7 +690,7 @@ fn preview_section(state: State) -> AnyElement {
         .gap(px(8.0))
         .child(shown)
         .child(note(t!(
-            "Live preview of your input below. Saved shortcuts land in the Custom group of the Shortcuts toolbar."
+            "Live preview of your input below. Saved shortcuts appear under Yours."
         )))
         .into_element()
 }
@@ -689,51 +726,76 @@ fn type_section(state: State, change: Change) -> AnyElement {
 
 // --- Quick keys -------------------------------------------------------------------
 
-/// QUICK KEYS: the presets' groups, each its chips, wrapping (a chip is as
-/// wide as its words, at every text size: none is cut short).
+/// QUICK KEYS: a collapsible preset drawer with category filter chips so the
+/// 41 presets stay out of the way until needed and show one focused group at a
+/// time when expanded.
 fn quick_keys_section(state: State, change: Change) -> AnyElement {
-    let groups = view()
-        .w_full()
-        .gap(px(12.0))
-        .px(px(PADDING_X))
-        .py(px(12.0))
-        .children(PRESETS.iter().map(|(title, presets)| {
-            let change = change.clone();
-            view()
-                .gap(px(8.0))
-                .child(
-                    TextToken::Caption
-                        .apply(text(group_name(title)))
-                        .text_color(move || token("muted-foreground")),
-                )
-                .child(
-                    view()
-                        .flex_row()
-                        .flex_wrap()
-                        .gap(px(8.0))
-                        .children(presets.iter().map(move |preset| {
-                            let change = change.clone();
-                            // Worded while the page draws, in its language
-                            // (B234).
-                            let summary = describe(preset.summary);
-                            chip(preset.label)
-                                .mono()
-                                .on_press(move || {
-                                    change(&|d: &mut Draft| d.apply_described(preset, &summary));
-                                    state.fields.update(|f| *f += 1);
-                                })
-                                .test_id(&format!("shortcut-preset-{}", preset.label))
-                                .into_element()
-                        })),
-                )
-        }));
-    section()
-        .header(t!("QUICK KEYS"))
-        .footer(t!(
-            "Tap a preset to fill the trigger — tmux prefixes, control chords, special & navigation keys, F-keys. Then tweak the chip label / color below."
-        ))
-        .item(groups.into_element(), Inset::Content)
-        .into_element()
+    let expanded = signal(false);
+    let active_group = signal(0_usize);
+    dynamic(move || {
+        let open = expanded.get();
+        let selected = active_group.get();
+        let change = change.clone();
+        untracked(move || {
+            let mut card = section()
+                .header(t!("QUICK KEYS"))
+                .row(
+                    row(t!("Browse presets"))
+                        .subtitle(t!("tmux, control, special, arrows and F-keys"))
+                        .disclosure(move || open)
+                        .on_press(move || expanded.update(|o| *o = !*o))
+                        .test_id("shortcut-quick-keys-toggle"),
+                );
+            if open {
+                let tabs = view()
+                    .w_full()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(8.0))
+                    .px(px(PADDING_X))
+                    .py(px(PADDING_Y))
+                    .children(PRESETS.iter().enumerate().map(|(index, (title, _))| {
+                        chip(group_name(title))
+                            .variant(ChipVariant::Toggle)
+                            .selected(move || index == selected)
+                            .on_press(move || active_group.set(index))
+                            .test_id(&format!("shortcut-preset-group-{title}"))
+                            .into_element()
+                    }));
+                let (_, presets) = PRESETS[selected.min(PRESETS.len() - 1)];
+                let keys = view()
+                    .w_full()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(8.0))
+                    .px(px(PADDING_X))
+                    .py(px(12.0))
+                    .children(presets.iter().map(move |preset| {
+                        let change = change.clone();
+                        // Worded while the page draws, in its language (B234).
+                        let summary = describe(preset.summary);
+                        chip(preset.label)
+                            .mono()
+                            .on_press(move || {
+                                state.manual_label.set(true);
+                                change(&|d: &mut Draft| d.apply_described(preset, &summary));
+                                state.fields.update(|f| *f += 1);
+                                state.label_rev.update(|f| *f += 1);
+                            })
+                            .test_id(&format!("shortcut-preset-{}", preset.label))
+                            .into_element()
+                    }));
+                card = card
+                    .item(tabs.into_element(), Inset::Content)
+                    .item(keys.into_element(), Inset::Content)
+                    .footer(t!(
+                        "Tap a preset to fill the trigger — tmux prefixes, control chords, special & navigation keys, F-keys. Then tweak the chip label / color below."
+                    ));
+            }
+            card.into_element()
+        })
+    })
+    .into_element()
 }
 
 // --- Trigger ------------------------------------------------------------------------
@@ -823,52 +885,100 @@ fn modifier_name(id: &str, symbol: &str) -> String {
 /// The payload's least height: a few lines of text.
 const PAYLOAD_MIN_HEIGHT: f32 = 64.0;
 
-/// ACTION: the payload (what a text types, the command, a combo's escape
-/// sequence), Append Return and Repeat on hold.
+/// ACTION: dynamically tailored by `Draft::kind`.
+/// - `keyCombo`: hides `Append Return` and tucks the raw escape-sequence
+///   payload behind a collapsible disclosure row (auto-opened if populated).
+/// - `command`: shows the command payload and `Repeat on hold`; hides `Append
+///   Return` since Command always appends Return.
+/// - `text`: shows payload, `Append Return`, and `Repeat on hold`.
 fn action_section(state: State, change: Change) -> AnyElement {
-    let set = |f: fn(&mut Draft, bool)| {
+    let kind = computed(move || state.read(|d| d.kind.clone()));
+    let escape_open = signal(false);
+    let has_payload = computed(move || state.read(|d| !d.payload.is_empty()));
+    dynamic(move || {
+        let current_kind = kind.get();
+        let is_combo = current_kind == "keyCombo";
+        let is_command = current_kind == "command";
+        let show_escape = is_combo && (escape_open.get() || has_payload.get());
         let change = change.clone();
-        move |on: bool| change(&move |d: &mut Draft| f(d, on))
-    };
-    let payload = remount(move || state.fields.get(), {
-        let change = change.clone();
-        move || {
-            let change = change.clone();
-            field(
-                t!("Payload"),
-                Payload {
-                    start: state.read(|d| d.payload.clone()),
-                    on_change: Rc::new(move |text: String| {
-                        change(&|d: &mut Draft| d.payload = text.clone())
-                    }),
-                },
-            )
-            .layout(FieldLayout::Stacked)
-            .test_id("shortcut-payload-field")
-            .into_element()
-        }
-    });
-    section()
-        .header(t!("ACTION"))
-        .footer(t!(
-            "In Key Combo mode the payload is the escape sequence sent to the PTY, honoring the transport transcription rules."
-        ))
-        .item(payload, Inset::Content)
-        .row(switch_row(
-            t!("Append Return"),
-            t!("Automatically appends ⏎ to submit"),
-            move || state.read(|d| d.append_return),
-            set(|d, on| d.append_return = on),
-            "shortcut-append-return",
-        ))
-        .row(switch_row(
-            t!("Repeat on hold"),
-            t!("Repeats at 30/s after a 0.4s hold"),
-            move || state.read(|d| d.repeat_on_hold),
-            set(|d, on| d.repeat_on_hold = on),
-            "shortcut-repeat",
-        ))
-        .into_element()
+        untracked(move || {
+            let set = |f: fn(&mut Draft, bool)| {
+                let change = change.clone();
+                move |on: bool| change(&move |d: &mut Draft| f(d, on))
+            };
+            let payload_label = if is_command {
+                t!("Command")
+            } else {
+                t!("Payload")
+            };
+            let payload_field = || {
+                remount(move || state.fields.get(), {
+                    let change = change.clone();
+                    let label = payload_label.clone();
+                    move || {
+                        let change = change.clone();
+                        field(
+                            label.clone(),
+                            Payload {
+                                start: state.read(|d| d.payload.clone()),
+                                on_change: Rc::new(move |text: String| {
+                                    let auto_fill =
+                                        !is_combo && !state.manual_label.get_untracked();
+                                    let suggested = auto_fill.then(|| suggest_chip_label(&text));
+                                    change(&|d: &mut Draft| {
+                                        d.payload = text.clone();
+                                        if let Some(ref label) = suggested {
+                                            d.chip_label = label.clone();
+                                        }
+                                    });
+                                    if suggested.is_some() {
+                                        state.label_rev.update(|f| *f += 1);
+                                    }
+                                }),
+                            },
+                        )
+                        .layout(FieldLayout::Stacked)
+                        .test_id("shortcut-payload-field")
+                        .into_element()
+                    }
+                })
+            };
+            let mut card = section().header(t!("ACTION"));
+            if is_combo {
+                card = card.row(
+                    row(t!("Custom escape sequence"))
+                        .disclosure(move || show_escape)
+                        .on_press(move || escape_open.update(|o| *o = !*o))
+                        .test_id("shortcut-escape-toggle"),
+                );
+                if show_escape {
+                    card = card.item(payload_field(), Inset::Content).footer(t!(
+                        "In Key Combo mode the payload is the escape sequence sent to the PTY, honoring the transport transcription rules."
+                    ));
+                }
+            } else {
+                card = card.item(payload_field(), Inset::Content);
+            }
+            if !is_combo && !is_command {
+                card = card.row(switch_row(
+                    t!("Append Return"),
+                    t!("Automatically appends ⏎ to submit"),
+                    move || state.read(|d| d.append_return),
+                    set(|d, on| d.append_return = on),
+                    "shortcut-append-return",
+                ));
+            }
+            card = card.row(switch_row(
+                t!("Repeat on hold"),
+                t!("Repeats at 30/s after a 0.4s hold"),
+                move || state.read(|d| d.repeat_on_hold),
+                set(|d, on| d.repeat_on_hold = on),
+                "shortcut-repeat",
+            ));
+            card.into_element()
+        })
+    })
+    .into_element()
 }
 
 /// A switch row: `title` over `subtitle`, on while `on()`.
@@ -950,44 +1060,51 @@ fn color_of(id: &'static str) -> (String, &'static str) {
 /// DISPLAY: the chip's label (six characters at most), the description,
 /// the color.
 fn display_section(state: State, change: Change) -> AnyElement {
-    let fields = remount(move || state.fields.get(), {
-        let change = change.clone();
+    let label_field = remount(move || state.label_rev.get(), {
+        let label_change = change.clone();
         move || {
-            let (label_change, summary_change) = (change.clone(), change.clone());
-            view()
-                .w_full()
-                .child(
-                    field(
-                        t!("Chip Label"),
-                        text_input()
-                            .mono()
-                            .placeholder("⌘B")
-                            .max_length(MAX_CHARS as u32)
-                            .default_value(move || state.read(|d| d.chip_label.clone()))
-                            .on_change(move |text| {
-                                let text = capped(&text);
-                                label_change(&|d: &mut Draft| d.chip_label = text.clone());
-                            }),
-                    )
-                    .description(t!("At most 6 characters."))
-                    .test_id("shortcut-chip-label"),
-                )
-                .child(separator(Inset::Content.points()))
-                .child(
-                    field(
-                        t!("Description"),
-                        text_input()
-                            .placeholder(t!("multiplexer prefix"))
-                            .default_value(move || state.read(|d| d.summary.clone()))
-                            .on_change(move |text| {
-                                summary_change(&|d: &mut Draft| d.summary = text.clone());
-                            }),
-                    )
-                    .test_id("shortcut-description"),
-                )
-                .into_element()
+            let label_change = label_change.clone();
+            field(
+                t!("Chip Label"),
+                text_input()
+                    .mono()
+                    .placeholder("⌘B")
+                    .max_length(MAX_CHARS as u32)
+                    .default_value(move || state.read(|d| d.chip_label.clone()))
+                    .on_change(move |text| {
+                        state.manual_label.set(!text.is_empty());
+                        let text = capped(&text);
+                        label_change(&|d: &mut Draft| d.chip_label = text.clone());
+                    }),
+            )
+            .description(t!("At most 6 characters."))
+            .test_id("shortcut-chip-label")
+            .into_element()
         }
     });
+    let summary_field = remount(move || state.fields.get(), {
+        let summary_change = change.clone();
+        move || {
+            let summary_change = summary_change.clone();
+            field(
+                t!("Description"),
+                text_input()
+                    .placeholder(t!("multiplexer prefix"))
+                    .default_value(move || state.read(|d| d.summary.clone()))
+                    .on_change(move |text| {
+                        summary_change(&|d: &mut Draft| d.summary = text.clone());
+                    }),
+            )
+            .test_id("shortcut-description")
+            .into_element()
+        }
+    });
+    let fields = view()
+        .w_full()
+        .child(label_field)
+        .child(separator(Inset::Content.points()))
+        .child(summary_field)
+        .into_element();
     let colors = view()
         .w_full()
         .flex_row()
@@ -1293,5 +1410,13 @@ mod tests {
     fn six_characters_at_most() {
         assert_eq!(capped("abcdefgh"), "abcdef");
         assert_eq!(capped("⌃⇧⌘B"), "⌃⇧⌘B");
+    }
+
+    #[test]
+    fn suggested_chip_labels_are_short_and_readable() {
+        assert_eq!(suggest_chip_label("git status"), "gs");
+        assert_eq!(suggest_chip_label("cargo test --lib"), "ct");
+        assert_eq!(suggest_chip_label("htop"), "htop");
+        assert_eq!(suggest_chip_label("   "), "");
     }
 }

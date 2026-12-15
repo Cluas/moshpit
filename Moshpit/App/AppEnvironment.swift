@@ -68,7 +68,14 @@ extension View {
     /// demo seams, which inject `AppSettings` alone; those keep stock behavior.
     @ViewBuilder
     fileprivate func reinjecting(_ env: AppEnvironment?) -> some View {
-        if let env { appEnvironment(env) } else { self }
+        let appearanceStyle = (env?.settings ?? AppSettings.shared).appearance.interfaceStyle
+        if let env {
+            appEnvironment(env)
+                .background(WindowAppearance(style: appearanceStyle))
+        } else {
+            self
+                .background(WindowAppearance(style: appearanceStyle))
+        }
     }
 
     // MARK: Presentation wrappers — same signatures as the stock modifiers.

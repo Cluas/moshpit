@@ -19,7 +19,7 @@
 . open %0
 . open %1
 . view %1 veil
-. view %1 extend 2.000
+. view %1 extend 5.500
 . pane %1 \x1b[0m\x1b[H\x1b[K\x1b[2;1H\x1b[J\x1b[3J\x1b[Hhistory 1\x0d\x0ahistory 2\x1b[0m\x1b[9999;1H\x0a\x0a
 . view %1 cover?
 . view %1 veil

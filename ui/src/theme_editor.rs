@@ -47,9 +47,9 @@ use crate::{
         control::switch,
         field::{field, text_input},
         menu::MenuEntry,
-        page::page,
+        page::{BETWEEN, BOTTOM, TOP},
         row::{Row, row as list_row},
-        section::{Inset, SectionVariant, section},
+        section::{Inset, section},
         swatch::color_well,
         tokens::{number, token},
     },
@@ -311,13 +311,62 @@ pub fn ThemeEditorScreen(props: ScreenProps) -> impl IntoElement {
         move || {
             // The field starts with the name the host posted.
             let start = name.get_untracked().unwrap_or_default();
-            page(
-                bar,
-                scrolled,
-                "theme-editor-list",
-                groups(draft, overriding, start, tell.clone()),
-            )
-            .into_element()
+            // Height of the sticky live preview pinned under the nav bar, so
+            // the scrolling form always clears it with zero overlap.
+            let preview_h = signal(176.0_f32);
+            let list = scrolled
+                .follow(scroll().absolute().inset_0().test_id("theme-editor-list"))
+                .child(
+                    view()
+                        .w_full()
+                        .px(move || px(nav_bar::margin()))
+                        .items_center()
+                        .child(view().h(move || px(nav_bar::bar_space(bar).0 + preview_h.get())))
+                        .child(
+                            view()
+                                .w_full()
+                                .max_w(px(number("content-max-width")))
+                                .pt(px(TOP))
+                                .gap(px(BETWEEN))
+                                .children(groups(draft, overriding, start, tell.clone())),
+                        )
+                        .child(view().h(move || px(BOTTOM + safe_area().bottom.0))),
+                );
+            let sticky = view()
+                .absolute()
+                .top(move || nav_bar::bar_space(bar))
+                .left(px(0.0))
+                .right(px(0.0))
+                .bg(move || token("background"))
+                .px(move || px(nav_bar::margin()))
+                .pt(px(8.0))
+                .pb(px(12.0))
+                .items_center()
+                .border_b(px(1.0 / pixel_ratio().max(1.0)))
+                .border_color(move || {
+                    if scrolled.under() {
+                        token("border")
+                    } else {
+                        AdaptiveColor::TRANSPARENT
+                    }
+                })
+                .on_layout(move |b: &Bounds<Points>| {
+                    if (preview_h.get_untracked() - b.size.height.0).abs() > 0.5 {
+                        preview_h.set(b.size.height.0);
+                    }
+                })
+                .child(
+                    view()
+                        .w_full()
+                        .max_w(px(number("content-max-width")))
+                        .child(preview(draft)),
+                );
+            view()
+                .absolute()
+                .inset_0()
+                .child(list)
+                .child(sticky)
+                .into_element()
         }
     };
     view()
@@ -481,10 +530,6 @@ fn groups(
         .into_element()
     };
     vec![
-        section()
-            .variant(SectionVariant::Plain)
-            .item(preview(draft), Inset::Content)
-            .into_element(),
         section().item(name, Inset::Content).into_element(),
         section()
             .header(t!("Terminal"))
@@ -541,18 +586,49 @@ const PREVIEW_DROP: f32 = 0.5;
 
 /// The preview's border, a hairline, inside its box.
 const BORDER: f32 = 1.0;
-/// The preview's padding (`space-4`).
-const PREVIEW_PADDING: f32 = 16.0;
+/// The preview's horizontal padding (`space-4`) and vertical padding.
+const PREVIEW_PADDING_X: f32 = 14.0;
+const PREVIEW_PADDING_Y: f32 = 12.0;
 
 /// The size of the preview's text (`.system(size: 12, design:
 /// .monospaced)`: a fixed size, which Dynamic Type leaves alone).
 const PREVIEW_TEXT: f32 = 12.0;
 
+/// A row of 8 live color chips for ANSI 0–7 or Bright 0–7, laid over the
+/// theme's background so every one of the 16 palette slots gives immediate
+/// visual feedback while editing.
+fn palette_strip(draft: Signal<Option<Draft>>, bright: bool) -> AnyElement {
+    view()
+        .w_full()
+        .flex_row()
+        .gap(px(4.0))
+        .accessibility_elements_hidden(true)
+        .children((0..8).map(|i| {
+            let slot = if bright {
+                Slot::Bright(i)
+            } else {
+                Slot::Ansi(i)
+            };
+            let paint = color_of(draft, slot);
+            view()
+                .flex_1()
+                .h(px(8.0))
+                .rounded(px(number("radius-xs")))
+                .border_curve(BorderCurve::Continuous)
+                .bg(move || AdaptiveColor::from(paint()))
+                .border(px(0.5))
+                .border_color(move || token("border"))
+                .into_element()
+        }))
+        .into_element()
+}
+
 /// The live preview (`ThemeLivePreview`): a fake session in the draft's
 /// colors, its lines chosen for the colors that decide whether a theme is
 /// usable (prompt green, path blue, a diff's red and green, a warning's
-/// yellow, dim text in bright black). Its words are a terminal's, the same
-/// in every language (the app's catalog keeps them verbatim).
+/// yellow, dim text in bright black), followed by all 16 ANSI + Bright color
+/// chips so no editable slot is edited blind. Its words are a terminal's,
+/// the same in every language (the app's catalog keeps them verbatim).
 fn preview(draft: Signal<Option<Draft>>) -> AnyElement {
     let color = move |slot: Slot| color_of(draft, slot)();
     let fg = move || color(Slot::Foreground);
@@ -581,9 +657,9 @@ fn preview(draft: Signal<Option<Draft>>) -> AnyElement {
     // of the box: the padding gives it its point.
     view()
         .w_full()
-        .py(px(PREVIEW_PADDING - BORDER))
-        .px(px(PREVIEW_PADDING - BORDER))
-        .gap(px(3.0))
+        .py(px(PREVIEW_PADDING_Y - BORDER))
+        .px(px(PREVIEW_PADDING_X - BORDER))
+        .gap(px(2.5))
         .items_start()
         .rounded(px(number("radius-lg")))
         .border_curve(BorderCurve::Continuous)
@@ -622,6 +698,15 @@ fn preview(draft: Signal<Option<Draft>>) -> AnyElement {
             ("❯ ", Box::new(green)),
             ("█", Box::new(move || color(Slot::Cursor))),
         ]))
+        .child(
+            view()
+                .w_full()
+                .pt(px(6.0))
+                .gap(px(4.0))
+                .test_id("theme-editor-palette-strip")
+                .child(palette_strip(draft, false))
+                .child(palette_strip(draft, true)),
+        )
         .into_element()
 }
 

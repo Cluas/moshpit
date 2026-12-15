@@ -115,6 +115,8 @@ final class AddKeyModel {
     private weak var surface: NSHSurface?
     /// The private key's editor while the page shows one.
     fileprivate weak var pemEditor: KeyPEMEditor?
+    /// Live fingerprint preview computation for pasted unencrypted keys.
+    private var previewTask: Task<Void, Never>?
 
     /// The key Import Again brings back into its own record (B781): its
     /// name and comment are kept, not asked for.
@@ -176,6 +178,12 @@ final class AddKeyModel {
         case .method(let id):
             guard let method = Self.method(id) else { return false }
             self.method = method
+            if method == .importKey {
+                scheduleFingerprintPreview()
+            } else {
+                previewTask?.cancel()
+                generatedFingerprint = nil
+            }
         case .name(let text):
             name = text
         case .comment(let text):
@@ -209,6 +217,42 @@ final class AddKeyModel {
         guard text != importPEM else { return }
         importPEM = text
         post()
+        scheduleFingerprintPreview()
+    }
+
+    /// Computes a live SHA256 fingerprint preview off the main thread when an
+    /// unencrypted private key is pasted or imported.
+    private func scheduleFingerprintPreview() {
+        previewTask?.cancel()
+        let pem = importPEM
+        guard method == .importKey, !pem.isEmpty, !SSHKeyFactory.isEncrypted(pem) else {
+            if generatedFingerprint != nil {
+                generatedFingerprint = nil
+                post()
+            }
+            return
+        }
+        previewTask = Task { [weak self] in
+            let fp = await Task.detached(priority: .utility) { () -> String? in
+                guard let blob = try? SSHKeyFactory.publicKeyBlob(of: pem) else { return nil }
+                return SSHKeyFactory.fingerprint(of: blob)
+            }.value
+            guard !Task.isCancelled, let self, self.importPEM == pem else { return }
+            if self.generatedFingerprint != fp {
+                self.generatedFingerprint = fp
+                self.post()
+            }
+        }
+    }
+
+    /// A default display name derived from an imported key filename
+    /// (stripping common key suffixes such as `.pem`, `.key`, `.pub`).
+    nonisolated static func suggestedName(for url: URL) -> String {
+        let ext = url.pathExtension.lowercased()
+        let base = ["pem", "key", "pub", "ppk"].contains(ext)
+            ? url.deletingPathExtension().lastPathComponent
+            : url.lastPathComponent
+        return base.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// The passphrase changed in its field.
@@ -225,7 +269,7 @@ final class AddKeyModel {
         do {
             let url = try result.get()
             guard url.startAccessingSecurityScopedResource() else {
-                throw SSHKeyFactory.KeyError.unsupported("couldn't access the selected file")
+                throw SSHKeyFactory.KeyError.fileAccessDenied
             }
             defer { url.stopAccessingSecurityScopedResource() }
             let text = try SSHKeyFactory.decodeImportedText(try Data(contentsOf: url))
@@ -233,6 +277,14 @@ final class AddKeyModel {
             case .privateKey:
                 importPEM = text
                 pemEditor?.show(text)
+                if refilling == nil, name.isEmpty {
+                    let suggested = Self.suggestedName(for: url)
+                    if !suggested.isEmpty {
+                        name = suggested
+                        fields += 1
+                    }
+                }
+                scheduleFingerprintPreview()
             case .publicKey:
                 importPublicLine = text
                 fields += 1

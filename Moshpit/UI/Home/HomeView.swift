@@ -27,7 +27,10 @@ struct HomeView: View {
     @State private var showAddConnection = false
     #endif
     @State private var editingConnection: ServerConnection?
-    @State private var deletingConnection: ServerConnection?
+    /// Host Setup opened directly from a live Home card or resumed once a
+    /// Settings "connect first" host finishes handshaking.
+    @State private var hostSetupTarget: HostSetupTarget?
+    @State private var pendingHostSetupId: UUID?
     /// The "Jump hosts (N)" row's list.
     @State private var showJumpHosts = false
     /// Cards whose disconnect teardown is in flight — drives the per-card
@@ -42,29 +45,34 @@ struct HomeView: View {
     /// Sessions whose handshakes are in flight — a QUEUE, not a single slot:
     /// connecting a second host used to overwrite the first, leaving its
     /// host-key TOFU prompt unobserved → that handshake deadlocked silently.
-    /// Prompts and errors surface one at a time, oldest first.
     @State private var connecting: [SessionHub.ActiveSession] = []
-    @State private var showConnectError = false
     /// The modal card a connection card asked Home to draw — a rename, a
     /// name for something about to be created, a notice. The card presenter
     /// is an overlay sized to the view it hangs off, so it has to hang off
     /// the whole screen: a List row would clip it to the row.
     @State private var cardModal: ConnectionCard.Modal?
     @State private var cardModalText = ""
+    /// Saved connection IDs already handled synchronously by `handleConnectionSaved`
+    /// so `.onChange(of: store.connections)` doesn't double-trigger reconnects.
+    @State private var handledSaveIds: Set<UUID> = []
+    /// Deferred terminal push after closing the Add/Edit sheet cleanly so `NavigationStack`
+    /// never pushes under a still-dismissing modal presentation.
+    @State private var pendingOpenAfterForm: UUID? = nil
+
     /// The NSH list's model (``HomeNSHPage``), kept here so a page made
     /// again starts from it.
     @State private var nshModel = HomeNSHModel()
     /// The NSH list could not run: the page says so.
     @State private var nshFailed = false
 
-    private var theme: TerminalTheme {
-        themes.theme(id: settings.themeId)
+    private struct HostSetupTarget: Identifiable {
+        let id = UUID()
+        let connection: ServerConnection
+        let testPane: String?
     }
 
-    // A session's questions (host key, passphrase, sign-in) are the app's
-    // to present, over whatever is frontmost (B632, PromptPresenter.swift).
-    private var erroredSession: SessionHub.ActiveSession? {
-        connecting.first { $0.viewModel.errorMessage?.isEmpty == false }
+    private var theme: TerminalTheme {
+        themes.theme(id: settings.themeId)
     }
 
     /// Connection `id`'s session while it is connected: what its Host Setup
@@ -74,6 +82,35 @@ struct HomeView: View {
               let session = hub.session(for: connection),
               case .connected = session.viewModel.status else { return nil }
         return session
+    }
+
+    /// Dismisses every sheet presented over Home before a deep link navigates.
+    private func dismissAllSheets() {
+        showSettings = false
+        showAddConnection = false
+        editingConnection = nil
+        showJumpHosts = false
+        hostSetupTarget = nil
+    }
+
+    /// Lands on `id` from a deep link: closes obstructing sheets and respects
+    /// the missing-secret guard before opening the terminal.
+    private func landOnConnection(_ id: UUID) {
+        dismissAllSheets()
+        if let connection = store.connections.first(where: { $0.id == id }), needsSecret(connection) {
+            editingConnection = connection
+        } else {
+            open(id)
+        }
+    }
+
+    /// Opens Host Setup for `id` when its session is live.
+    private func openHostSetup(_ id: UUID) {
+        guard let connection = store.connections.first(where: { $0.id == id }),
+              let session = liveSession(id) else { return }
+        let testPane = session.tmuxControl?.snapshot.activePaneId
+            ?? session.tmuxControl?.snapshot.panes.keys.sorted().first
+        hostSetupTarget = HostSetupTarget(connection: connection, testPane: testPane)
     }
 
     /// The saved connections for Settings › Set up a host, in Home's order,
@@ -111,10 +148,15 @@ struct HomeView: View {
             // refresh drifted scripts, mint/repair this device's pairing. Asks
             // (once) before ever touching a host that has no hooks.
             HostCare.shared.tend(connection)
-            // Keep failed sessions queued so the error alert (which reads
-            // erroredSession) has its message; its OK button dequeues them.
-            if session.viewModel.errorMessage == nil {
-                connecting.removeAll { $0.id == session.id }
+            // Always dequeue once start() settles: a failed session stays in
+            // `hub.sessions` as `Link::Dead` so Home's card displays its
+            // non-destructive inline recovery path instead of tearing it down.
+            connecting.removeAll { $0.id == session.id }
+            if pendingHostSetupId == connection.id {
+                pendingHostSetupId = nil
+                if case .connected = session.viewModel.status {
+                    openHostSetup(connection.id)
+                }
             }
         }
     }
@@ -128,6 +170,7 @@ struct HomeView: View {
         // never reports the value it starts with — the tap opened Home.
         // The island's "+N more" (B661): Home itself, at "Needs you".
         .onChange(of: router.needsYouRequest) { _, _ in
+            dismissAllSheets()
             path = []
             nshModel.revealNeedsYou()
         }
@@ -137,33 +180,40 @@ struct HomeView: View {
             // current value is a no-op for NavigationStack (this closure won't
             // re-run), which is exactly why TerminalScreen owns the pane
             // selection itself instead of relying on a fresh push here.
-            // Deep link jumps straight into the terminal; TerminalScreen.task
-            // still owns prepare/start + the host-key prompt for that path
-            // (idempotent — re-entry from a card tap won't re-handshake).
+            // Deep link closes obstructing sheets, checks missing-secret guard,
+            // and jumps straight into the terminal.
             Log.island.info("land: home opens terminal path=\(path.count, privacy: .public)")
-            open(id)
+            landOnConnection(id)
         }
-        .alert("Connection Error", isPresented: $showConnectError) {
-            Button("OK") {
-                showConnectError = false
-                // Drop the dead session so its card returns to the offline
-                // state (tappable to retry); the next queued error (if any)
-                // surfaces via onChange.
-                if let failed = erroredSession {
-                    failed.viewModel.errorMessage = nil
-                    let id = failed.id
-                    connecting.removeAll { $0.id == id }
-                    Task { await hub.disconnect(id) }
+        // A connection saved while its session runs or while retired/circuit-open:
+        // adopt non-dial updates, and trigger immediate reconnect on external dial-spec changes.
+        .onChange(of: store.connections) { oldSaved, saved in
+            let oldById = Dictionary(uniqueKeysWithValues: oldSaved.map { ($0.id, $0) })
+            for connection in saved {
+                let id = connection.id
+                let alreadyHandled = handledSaveIds.remove(id) != nil
+                let prev = oldById[id]
+                let fingerprint = connection.specFingerprint(in: saved)
+                let dialChanged = prev.map {
+                    $0.specFingerprint(in: oldSaved) != fingerprint
+                } ?? false
+                let selfManaged = hub.consumeSelfManagedSpecChange(for: id, fingerprint: fingerprint)
+                if selfManaged {
+                    if dialChanged {
+                        AutoConnectCoordinator.shared.onSpecChanged(for: id)
+                    }
+                } else if !alreadyHandled && dialChanged {
+                    AutoConnectCoordinator.shared.onSpecChanged(for: id)
+                    if let active = hub.sessions[id] {
+                        if active.connection.specFingerprint(in: saved) != fingerprint {
+                            triggerReconnectAfterSpecChange(for: connection, in: saved)
+                        }
+                    } else {
+                        triggerReconnectAfterSpecChange(for: connection, in: saved)
+                    }
+                } else if hub.sessions[id] != nil {
+                    hub.adopt(connection)
                 }
-            }
-        } message: {
-            Text(erroredSession?.viewModel.errorMessage ?? "")
-        }
-        // A connection saved while its session runs: the session's next
-        // connect uses what was saved (B329).
-        .onChange(of: store.connections) { _, saved in
-            for connection in saved where hub.sessions[connection.id] != nil {
-                hub.adopt(connection)
             }
             // A tap that came before the saved connections could be read
             // (B706: a launch before the first unlock, its stores reloaded
@@ -172,11 +222,8 @@ struct HomeView: View {
             // lands now that its connection is known.
             if let id = Self.landing(router.paneRequest, saved: saved) {
                 Log.island.info("land: the tapped connection is known now; home opens its terminal")
-                open(id)
+                landOnConnection(id)
             }
-        }
-        .onChange(of: erroredSession?.viewModel.errorMessage) { _, message in
-            showConnectError = message?.isEmpty == false
         }
         .alert(cardModal.map(\.title) ?? Text(verbatim: ""),
                isPresented: Binding(get: { cardModal != nil }, set: { if !$0 { cardModal = nil } }),
@@ -187,30 +234,27 @@ struct HomeView: View {
         }
         .appSheet(isPresented: $showSettings) {
             SettingsScreen(hosts: settingsHosts, session: liveSession, onConnect: { id in
-                // Connect from Set up a host: Settings closes, the terminal opens.
+                // Connect-then-setup from Settings: remember this one-shot
+                // target so Host Setup opens automatically once connected.
                 showSettings = false
-                open(id)
+                if let connection = store.connections.first(where: { $0.id == id }) {
+                    if needsSecret(connection) {
+                        editingConnection = connection
+                    } else {
+                        pendingHostSetupId = id
+                        connect(connection)
+                    }
+                }
             })
         }
-        .appSheet(isPresented: $showAddConnection) {
+        .appSheet(isPresented: $showAddConnection, onDismiss: { openPendingAfterForm() }) {
             connectionForm(existing: nil)
         }
-        .appSheet(item: $editingConnection) { connection in
+        .appSheet(item: $editingConnection, onDismiss: { openPendingAfterForm() }) { connection in
             connectionForm(existing: connection)
         }
-        .confirmationDialog(
-            "Delete \(deletingConnection?.displayName ?? String(localized: "connection"))?",
-            isPresented: Binding(get: { deletingConnection != nil },
-                                 set: { if !$0 { deletingConnection = nil } }),
-            titleVisibility: .visible,
-            presenting: deletingConnection
-        ) { connection in
-            Button("Delete", role: .destructive) { delete(connection) }
-            Button("Cancel", role: .cancel) { deletingConnection = nil }
-        } message: { connection in
-            // The connections that go through it fail until another is
-            // picked (F1): never a direct dial instead.
-            Text(verbatim: ConnectionDeleteWords.message(for: connection, in: store.connections))
+        .appSheet(item: $hostSetupTarget) { target in
+            HostSetupPage(connection: target.connection, testPane: target.testPane)
         }
         .appSheet(isPresented: $showJumpHosts) {
             JumpHostsSheet(store: store, form: { connectionForm(existing: $0) },
@@ -222,7 +266,124 @@ struct HomeView: View {
     private func connectionForm(existing: ServerConnection?) -> some View {
         ConnectionFormNSHPage(store: store, keychain: keychain, existing: existing,
                               secretMissing: existing.map { store.secretMissing.contains($0.id) } ?? false,
+                              onSavedAndConnect: { savedId in open(savedId) },
+                              onSavedDetail: { oldFingerprint, savedId, credentialChanged, connectAfter in
+                                  handleConnectionSaved(oldFingerprint: oldFingerprint,
+                                                        savedId: savedId,
+                                                        credentialChanged: credentialChanged,
+                                                        connectAfter: connectAfter)
+                              },
                               onDelete: { delete($0) }, releaseSecret: releaseSecret)
+    }
+
+    private func openPendingAfterForm() {
+        guard let id = pendingOpenAfterForm else { return }
+        pendingOpenAfterForm = nil
+        open(id)
+    }
+
+    private func handleConnectionSaved(oldFingerprint: String?,
+                                       savedId: UUID,
+                                       credentialChanged: Bool,
+                                       connectAfter: Bool) {
+        let all = store.connections
+        guard let updated = all.first(where: { $0.id == savedId }) else { return }
+        let newFingerprint = updated.specFingerprint(in: all)
+        let dialChanged = (oldFingerprint != nil && oldFingerprint != newFingerprint) || credentialChanged
+
+        handledSaveIds.insert(savedId)
+        for downstream in all where downstream.viaConnectionId == savedId {
+            handledSaveIds.insert(downstream.id)
+        }
+
+        if connectAfter {
+            AutoConnectCoordinator.shared.markActive(savedId)
+            AutoConnectCoordinator.shared.onSpecChanged(for: savedId)
+            let formPresented = showAddConnection || editingConnection != nil
+            if formPresented {
+                pendingOpenAfterForm = savedId
+                if hub.sessions[savedId] != nil && (dialChanged || oldFingerprint == nil) {
+                    replaceAndConnect(updated, openTerminal: false)
+                }
+                showAddConnection = false
+                editingConnection = nil
+            } else if hub.sessions[savedId] != nil && (dialChanged || oldFingerprint == nil) {
+                replaceAndConnect(updated, openTerminal: true)
+            } else {
+                open(savedId)
+            }
+            return
+        }
+
+        guard dialChanged else { return }
+        AutoConnectCoordinator.shared.onSpecChanged(for: savedId)
+
+        if updated.jumpHostOnly != true {
+            triggerReconnectAfterSpecChange(for: updated, in: all)
+        }
+        for downstream in all where downstream.viaConnectionId == savedId && downstream.jumpHostOnly != true {
+            AutoConnectCoordinator.shared.onSpecChanged(for: downstream.id)
+            triggerReconnectAfterSpecChange(for: downstream, in: all)
+        }
+    }
+
+    private func triggerReconnectAfterSpecChange(for connection: ServerConnection,
+                                                 in allConnections: [ServerConnection]) {
+        guard connection.jumpHostOnly != true, !needsSecret(connection) else { return }
+        if let existing = hub.sessions[connection.id] {
+            let wasInteractive = !existing.quietAuto || hub.visibleSession === existing
+            if wasInteractive {
+                replaceAndConnect(connection, openTerminal: false)
+            } else {
+                let id = connection.id
+                let store = store
+                let keys = keyStore
+                let keychain = keychain
+                let hub = hub
+                let settings = settings
+                let themes = themes
+                let monitor = monitor
+                Task {
+                    await hub.disconnect(id)
+                    let latest = store.saved(id) ?? connection
+                    AutoConnectCoordinator.shared.reconnectAfterEdit(
+                        latest, connections: store.connections, store: store, keys: keys,
+                        keychain: keychain, hub: hub, settings: settings, themes: themes, monitor: monitor)
+                }
+            }
+        } else {
+            AutoConnectCoordinator.shared.reconnectAfterEdit(
+                connection, connections: allConnections, store: store, keys: keyStore,
+                keychain: keychain, hub: hub, settings: settings, themes: themes, monitor: monitor)
+        }
+    }
+
+    private func replaceAndConnect(_ connection: ServerConnection, openTerminal: Bool) {
+        guard !ConnectionDeletion.isUnderWay(connection.id) else { return }
+        let id = connection.id
+        disconnectingIds.insert(id)
+        Task {
+            monitor.untrack(connectionId: id, keepWaitingCards: true)
+            let session = await hub.replace(connection)
+            disconnectingIds.remove(id)
+            guard !connecting.contains(where: { $0.id == session.id }) else { return }
+            connecting.append(session)
+            if openTerminal {
+                open(id)
+            }
+            await hub.start(session, theme: theme, fontSize: settings.fontSize, fontName: settings.fontName,
+                            cursorShape: settings.cursorShape, cursorColorId: settings.cursorColorId,
+                            cursorBlink: settings.cursorBlink)
+            monitor.trackWhenReady(connection: connection, session: session)
+            HostCare.shared.tend(connection)
+            connecting.removeAll { $0.id == session.id }
+            if pendingHostSetupId == id {
+                pendingHostSetupId = nil
+                if case .connected = session.viewModel.status {
+                    openHostSetup(id)
+                }
+            }
+        }
     }
 
     /// Connection `id` can't sign in from this device: its own password or
@@ -267,6 +428,7 @@ struct HomeView: View {
     /// relay keeps being asked to mint. A pairing the phone can't forget
     /// stops the delete before anything is removed, and Home says so.
     private func delete(_ connection: ServerConnection) {
+        AutoConnectCoordinator.shared.purge(for: connection.id)
         Task {
             do {
                 try await ConnectionDeletion.delete(
@@ -284,7 +446,6 @@ struct HomeView: View {
                     title: "Couldn't delete the connection",
                     message: String(localized: "Its push pairing couldn't be removed from this phone, so the connection was kept. The diagnostics log has the reason."))))
             }
-            deletingConnection = nil
         }
     }
 
@@ -480,6 +641,36 @@ struct HomeView: View {
         #if DEBUG
         .task { await connectSeeded() }
         #endif
+        .task {
+            guard !suppressAutoConnect else { return }
+            RustCore.shared.onNetworkChanged = {
+                guard !suppressAutoConnect else { return }
+                AutoConnectCoordinator.shared.onNetworkChanged(
+                    connections: store.connections, store: store, keys: keyStore,
+                    keychain: keychain, hub: hub, settings: settings,
+                    themes: themes, monitor: monitor)
+            }
+            scheduleWarmAutoConnect()
+        }
+        .onChange(of: store.connections) { _, _ in scheduleWarmAutoConnect() }
+        .onChange(of: AutoConnectCoordinator.shared.revision) { _, _ in scheduleWarmAutoConnect() }
+    }
+
+    private var suppressAutoConnect: Bool {
+        #if DEBUG
+        if HomeSeed.store != nil || !HomeSeed.autoConnect.isEmpty || CaptureScreen.requested != nil {
+            return true
+        }
+        #endif
+        return false
+    }
+
+    private func scheduleWarmAutoConnect() {
+        guard !suppressAutoConnect else { return }
+        AutoConnectCoordinator.shared.scheduleIfNeeded(
+            connections: store.connections, store: store, keys: keyStore,
+            keychain: keychain, hub: hub, settings: settings,
+            themes: themes, monitor: monitor)
     }
 
     #if DEBUG
@@ -510,7 +701,16 @@ struct HomeView: View {
                 if needsSecret(connection) {
                     editingConnection = connection
                 } else {
-                    connect(connection)
+                    AutoConnectCoordinator.shared.markActive(connection.id)
+                    hub.promoteToInteractive(connection.id)
+                    if connection.multiplexer == .none {
+                        // Plain single-shell host has no workspace list: enter terminal directly.
+                        open(connection.id)
+                    } else {
+                        // tmux / herdr host: connect in-place on Home so its workspaces and
+                        // agent list expand under the host header.
+                        connect(connection)
+                    }
                 }
             },
             enter: { id in
@@ -522,9 +722,25 @@ struct HomeView: View {
             },
             sessions: { id in openSessions(id) },
             edit: { id in editingConnection = find(id) },
-            delete: { id in deletingConnection = find(id) },
+            delete: { id in if let connection = find(id) { delete(connection) } },
             disconnect: { id in if let connection = find(id) { disconnect(connection) } },
             retryAttach: { id in if let connection = find(id) { retryAttach(connection) } },
+            hostSetup: { id in openHostSetup(id) },
+            openPlainShell: { id in if let connection = find(id) { openPlainShell(connection) } },
+            dismissDead: { id in dismissDead(id) },
+            openIosSettings: {
+                if let url = URL(string: UIApplication.openSettingsURLString) {
+                    UIApplication.shared.open(url)
+                }
+            },
+            refreshAll: { refreshAllLive() },
+            consentGrant: { id in
+                if let connection = find(id) { HostCare.shared.grantConsent(connection) }
+            },
+            consentDismiss: { _ in HostCare.shared.dismissConsent() },
+            consentDecline: { id in
+                if let connection = find(id) { HostCare.shared.decline(connection) }
+            },
             present: { modal in
                 cardModalText = modal.initialText
                 cardModal = modal
@@ -590,6 +806,7 @@ struct HomeView: View {
     private func disconnect(_ connection: ServerConnection) {
         guard !disconnectingIds.contains(connection.id) else { return }
         disconnectingIds.insert(connection.id)
+        AutoConnectCoordinator.shared.markPaused(connection.id)
         Haptics.tap()
         Task {
             // The agents there are still waiting: their cards stay up.
@@ -611,6 +828,61 @@ struct HomeView: View {
             await hub.disconnect(connection.id)
             disconnectingIds.remove(connection.id)
             connect(connection)
+        }
+    }
+
+    /// Escape hatch when a tmux attach stalls: tears down the stalled session
+    /// and starts a one-off plain-shell session without mutating the saved
+    /// connection's multiplexer preference.
+    private func openPlainShell(_ connection: ServerConnection) {
+        guard !disconnectingIds.contains(connection.id) else { return }
+        disconnectingIds.insert(connection.id)
+        Haptics.tap()
+        Task {
+            monitor.untrack(connectionId: connection.id, keepWaitingCards: true)
+            var plain = connection
+            plain.multiplexer = .none
+            let session = await hub.replace(plain)
+            disconnectingIds.remove(connection.id)
+            connecting.append(session)
+            await hub.start(session, theme: theme, fontSize: settings.fontSize, fontName: settings.fontName,
+                            cursorShape: settings.cursorShape, cursorColorId: settings.cursorColorId,
+                            cursorBlink: settings.cursorBlink)
+            connecting.removeAll { $0.id == session.id }
+            if case .connected = session.viewModel.status {
+                open(connection.id)
+            }
+        }
+    }
+
+    /// Clears a dead/failed card back to SAVED on explicit user request without
+    /// writing a permanent pause (pull-to-refresh or network changes wake it again).
+    private func dismissDead(_ id: UUID) {
+        AutoConnectCoordinator.shared.markDormantForCurrentGen(id)
+        Haptics.tap()
+        Task {
+            monitor.untrack(connectionId: id, keepWaitingCards: true)
+            await hub.disconnect(id)
+        }
+    }
+
+    /// Pull-to-refresh on Home: refreshes every live multiplexer control plane
+    /// and re-probes any dormant auto-connect hosts.
+    private func refreshAllLive() {
+        Haptics.tap()
+        if !suppressAutoConnect {
+            AutoConnectCoordinator.shared.refreshDormant(
+                connections: store.connections, store: store, keys: keyStore,
+                keychain: keychain, hub: hub, settings: settings,
+                themes: themes, monitor: monitor)
+        }
+        for connection in store.connections {
+            guard let session = liveSession(connection.id) else { continue }
+            if let tmux = session.tmuxControl, !tmux.isRefreshing {
+                tmux.refresh()
+            } else if let herdr = session.herdrControl, !herdr.isRefreshing {
+                herdr.refresh()
+            }
         }
     }
 

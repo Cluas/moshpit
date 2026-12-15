@@ -5,9 +5,7 @@
 //! platform's host. The core's texts are typed ([`Note`]); here each is the
 //! app's catalog text in the screen's language (`locale`), as the iOS app
 //! wrote them with `String(localized:)`. Text a host or the platform said
-//! is shown as it came, and the step labels the app never localized
-//! ("Installing hooks for …", "Removing hooks…", "Unpairing…") stay
-//! English.
+//! is shown as it came.
 
 use moshpit_hostcare::note::TRUST_CODEX;
 use moshpit_hostcare::{AgentView, AssistPlan, Note, Phase, Proof, RelayFailure, SetupView};
@@ -24,10 +22,12 @@ pub fn say(note: &Note, locale: &str) -> String {
     match note {
         Note::Said(text) => text.clone(),
         Note::LookingAtHost => tl!("Looking at the host…", locale),
-        Note::InstallingHooks { .. }
-        | Note::RemovingHooks
-        | Note::Unpairing
-        | Note::RemovingEverything => note.english(),
+        Note::InstallingHooks { agent } => {
+            tl!("Installing hooks for %@…", locale, arg1 = agent)
+        }
+        Note::RemovingHooks => tl!("Removing hooks…", locale),
+        Note::Unpairing => tl!("Unpairing…", locale),
+        Note::RemovingEverything => tl!("Removing Moshpit from this host…", locale),
         Note::MintingSendToken => tl!("Minting a send token at the relay…", locale),
         Note::InstallingOn { host } => tl!("Installing on %@…", locale, arg1 = host),
         Note::EnterRelay => tl!("Enter the address of your push relay first.", locale),
@@ -346,6 +346,12 @@ mod tests {
     fn every_note_reads_in_the_catalogs_english_and_another_language() {
         let notes = [
             Note::LookingAtHost,
+            Note::InstallingHooks {
+                agent: "Codex".into(),
+            },
+            Note::RemovingHooks,
+            Note::Unpairing,
+            Note::RemovingEverything,
             Note::MintingSendToken,
             Note::InstallingOn { host: "m1".into() },
             Note::EnterRelay,
@@ -384,16 +390,6 @@ mod tests {
     #[test]
     fn what_a_host_said_is_shown_as_it_came() {
         assert_eq!(say(&Note::Said("boom".into()), "de"), "boom");
-        assert_eq!(
-            say(
-                &Note::InstallingHooks {
-                    agent: "Codex".into()
-                },
-                "zh-Hans"
-            ),
-            "Installing hooks for Codex\u{2026}",
-            "a label the app never localized"
-        );
     }
 
     #[test]

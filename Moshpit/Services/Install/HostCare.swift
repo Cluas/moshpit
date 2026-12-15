@@ -163,6 +163,70 @@ final class HostCare {
         core.dismissConsent()
     }
 
+    /// Names of coding agents currently detected on `connectionId`'s live
+    /// control plane (from active stamps or pane foreground commands), for
+    /// displaying dynamic agent names in Home's inline notification consent.
+    func detectedAgentNames(for connectionId: UUID) -> [String] {
+        guard let session = hub?.sessions[connectionId] else { return [] }
+        let control: (any MultiplexerControlling)? = session.tmuxControl ?? session.herdrControl
+        guard let control else { return [] }
+        var names: Set<String> = []
+        for hook in control.agentHooks.values {
+            if let raw = hook.agent?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+                names.insert(Self.displayAgentName(raw))
+            }
+        }
+        for pane in control.snapshot.panes.values {
+            let cmd = pane.command.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if let display = Self.knownAgentDisplayName(cmd) {
+                names.insert(display)
+            }
+        }
+        return names.sorted()
+    }
+
+    /// `{"op": "consent", "consent": …}` for Home's inline consent card.
+    var homeConsentMessage: String {
+        guard let care = needsConsent else {
+            return #"{"op":"consent","consent":null}"#
+        }
+        let agents = UUID(uuidString: care.id).map { detectedAgentNames(for: $0) } ?? []
+        let payload: [String: Any] = [
+            "op": "consent",
+            "consent": [
+                "connection": care.id,
+                "label": care.label,
+                "agents": agents,
+            ],
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else {
+            return #"{"op":"consent","consent":null}"#
+        }
+        return json
+    }
+
+    private static func knownAgentDisplayName(_ command: String) -> String? {
+        if command.contains("claude") { return "Claude Code" }
+        // Claude Code's native binary reports a bare semver like "2.1.322".
+        let parts = command.split(separator: ".")
+        if parts.count == 3, parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isASCII) && $0.allSatisfy(\.isNumber) }) {
+            return "Claude Code"
+        }
+        switch command {
+        case "codex": return "Codex"
+        case "aider": return "Aider"
+        case "gemini": return "Gemini"
+        case "opencode": return "OpenCode"
+        case "agy": return "Antigravity"
+        default: return nil
+        }
+    }
+
+    private static func displayAgentName(_ raw: String) -> String {
+        knownAgentDisplayName(raw.lowercased()) ?? raw
+    }
+
     static func conn(_ connection: ServerConnection) -> CareConnection {
         CareConnection(id: connection.id.uuidString, label: connection.displayName)
     }

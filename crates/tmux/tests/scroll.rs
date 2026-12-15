@@ -106,14 +106,23 @@ fn the_wheel_goes_where_the_drag_began() {
     };
     rig.with(|c, _| c.aim_wheel(4, 2));
     rig.with(|c, now| c.scroll_lines(3, now));
-    assert_eq!(sent(&rig), format!("send-keys -t %0 -H {}", hex(wheel_bytes(3, 5, 3))));
+    assert_eq!(
+        sent(&rig),
+        format!("send-keys -t %0 -H {}", hex(wheel_bytes(3, 5, 3)))
+    );
     // A drag's coast goes on where it began.
     rig.with(|c, now| c.scroll_lines(1, now));
-    assert_eq!(sent(&rig), format!("send-keys -t %0 -H {}", hex(wheel_bytes(1, 5, 3))));
+    assert_eq!(
+        sent(&rig),
+        format!("send-keys -t %0 -H {}", hex(wheel_bytes(1, 5, 3)))
+    );
     // Past the pane: its last cell.
     rig.with(|c, _| c.aim_wheel(500, -3));
     rig.with(|c, now| c.scroll_lines(-1, now));
-    assert_eq!(sent(&rig), format!("send-keys -t %0 -H {}", hex(wheel_bytes(-1, 70, 1))));
+    assert_eq!(
+        sent(&rig),
+        format!("send-keys -t %0 -H {}", hex(wheel_bytes(-1, 70, 1)))
+    );
     // The cell, as the mosh-painted client's wheel takes it too: 1-based,
     // kept within the grid; the middle unaimed.
     assert_eq!(wheel_cell(None, 80, 24), (40, 12));
@@ -508,4 +517,99 @@ fn copy_scroll_moves_the_panes_copy_mode_by_rows() {
             "send-keys -X -N 200 -t %0 scroll-up",
         ]
     );
+}
+
+/// A program starting in an already-open shell pane emits DECSET for
+/// alt-screen (`1049h`) and mouse tracking (`1002h` / `1003h`) in `%output`
+/// (even split across chunks or combined with `;`). Waiting on a cursor
+/// resync leaves `pane_flags` stale and routes swipes to `.local`; watching
+/// live `%output` flips the route to `Wheel` at once and reverts on DECRST.
+#[test]
+fn live_output_entering_alt_screen_and_mouse_routes_immediately_to_wheel() {
+    let mut rig = attached(false);
+    assert_eq!(
+        rig.controller.scroll_route().unwrap(),
+        ("%0".to_owned(), ScrollRoute::Local)
+    );
+
+    // Split across three `%output` chunks, just as ssh/tmux delivers them.
+    rig.push("%output %0 \\033[?104\n");
+    rig.push("%output %0 9h\\033[?100\n");
+    rig.push("%output %0 2h\\033[?1003h\\033[?1006h\n");
+
+    let flags = rig.controller.active_input_flags();
+    assert!(flags.alt_screen, "live 1049h sets alt_screen: {flags:?}");
+    assert!(
+        flags.wants_mouse,
+        "live 1002h/1003h sets wants_mouse: {flags:?}"
+    );
+    assert_eq!(
+        rig.controller.scroll_route().unwrap(),
+        ("%0".to_owned(), ScrollRoute::Wheel)
+    );
+
+    let before = rig.commands.len();
+    let outcome = rig.with(|c, now| c.scroll_pixels(32.0, 16.0, now));
+    assert_eq!(outcome, PixelScroll::Consumed(32.0));
+    assert!(
+        rig.since(before)
+            .iter()
+            .any(|c| c.starts_with("send-keys -t %0 -H 1b 5b 3c 36 34")),
+        "expected SGR wheel events, got: {:?}",
+        rig.since(before)
+    );
+
+    // Turning off one mouse mode (1002l) leaves 1003 active.
+    rig.push("%output %0 \\033[?1002l\n");
+    assert!(rig.controller.active_input_flags().wants_mouse);
+
+    // Leaving both mouse tracking and alt-screen restores Local.
+    rig.push("%output %0 \\033[?1003;1049l\n");
+    let flags = rig.controller.active_input_flags();
+    assert!(!flags.alt_screen);
+    assert!(!flags.wants_mouse);
+    assert_eq!(
+        rig.controller.scroll_route().unwrap(),
+        ("%0".to_owned(), ScrollRoute::Local)
+    );
+
+    // Combined DECSET in a single sequence enables both together.
+    rig.push("%output %0 \\033[?1049;1002;1006h\n");
+    let flags = rig.controller.active_input_flags();
+    assert!(flags.alt_screen);
+    assert!(flags.wants_mouse);
+    assert_eq!(
+        rig.controller.scroll_route().unwrap(),
+        ("%0".to_owned(), ScrollRoute::Wheel)
+    );
+}
+
+/// Full-screen coding agents (`agy`, `codex`) share Claude Code's primary-screen
+/// mouse and hold-ticks rules even before `1049h` is observed or when they
+/// redraw their own screen.
+#[test]
+fn agy_with_mouse_gets_the_wheel_even_while_repainting_and_holds_ticks_when_unknown() {
+    for cmd in ["agy", "codex"] {
+        let mut rig = attached_running(cmd, false, "0 0 1 0");
+        assert!(
+            rig.controller.active_input_flags().scrolls_itself,
+            "{cmd} should set scrolls_itself when wants_mouse=1"
+        );
+        rig.push("%output %0 \\015spinner\n");
+        assert_eq!(
+            rig.controller.scroll_route().unwrap(),
+            ("%0".to_owned(), ScrollRoute::Wheel),
+            "{cmd} stays on Wheel even while repainting"
+        );
+
+        let unknown = attached_running(cmd, false, "0 0");
+        assert!(
+            unknown.controller.active_input_flags().holds_ticks,
+            "{cmd} should hold ticks while pane_flags are unknown"
+        );
+        assert_eq!(
+            unknown.controller.scroll_route().unwrap(),
+            ("%0".to_owned(), ScrollRoute::Drop)
+        );
+    }
 }

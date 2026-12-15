@@ -567,3 +567,78 @@ fn failed_preferred_attach_chain_keeps_pairing() {
         ]
     );
 }
+
+#[test]
+fn extended_output_parses_standard_extra_fields_escapes_and_split_utf8() {
+    let mut rec = Recorder::booted();
+    rec.feed(b"%extended-output %0 0 : hello world\n");
+    rec.feed(b"%extended-output %1 12 : \\033[31mred\\033[0m\\007\n");
+    rec.feed(b"%extended-output %2 42 flag1 flag2 : payload\n");
+    // Preserve leading spaces and colons inside the payload itself.
+    rec.feed(b"%extended-output %3 0 :   a : b\n");
+    // Empty payloads (`: ` and trailing `:`).
+    rec.feed(b"%extended-output %4 0 : \n");
+    rec.feed(b"%extended-output %4 0 :\n");
+
+    // Multi-byte UTF-8 CJK bytes split mid-sequence across two %extended-output frames.
+    let mut split1 = b"%extended-output %5 0 : ".to_vec();
+    let utf8_bytes = "中文输入".as_bytes();
+    split1.extend_from_slice(&utf8_bytes[..4]); // "中" + first byte of "文"
+    split1.push(b'\n');
+    let mut split2 = b"%extended-output %5 0 : ".to_vec();
+    split2.extend_from_slice(&utf8_bytes[4..]);
+    split2.push(b'\n');
+    rec.feed(&split1);
+    rec.feed(&split2);
+
+    assert_eq!(
+        rec.events,
+        [
+            output("%0", b"hello world"),
+            output("%1", b"\x1b[31mred\x1b[0m\x07"),
+            output("%2", b"payload"),
+            output("%3", b"  a : b"),
+            output("%4", b""),
+            output("%4", b""),
+            output("%5", &utf8_bytes[..4]),
+            output("%5", &utf8_bytes[4..]),
+        ]
+    );
+    let reassembled: Vec<u8> = rec.events[6..8]
+        .iter()
+        .flat_map(|e| match e {
+            Event::PaneOutput { data, .. } => data.clone(),
+            _ => Vec::new(),
+        })
+        .collect();
+    assert_eq!(String::from_utf8(reassembled).unwrap(), "中文输入");
+}
+
+#[test]
+fn extended_output_recovers_glued_begin_and_flags_malformed_headers() {
+    let mut rec = Recorder::booted();
+    rec.feed(b"%begin 1700000000 100 1\n%end 1700000000 100 1\n");
+    rec.feed(
+        b"%extended-output %0 0 : before%begin 1700000001 103 1\nglued\n%end 1700000001 103 1\n",
+    );
+    rec.feed(b"%extended-output %0 0 no-colon\n");
+    rec.feed(b"%extended-output %0 : missing-age : val\n");
+
+    assert_eq!(
+        rec.events,
+        [
+            ours(1700000000, 100, false, &[]),
+            Event::ProtocolError(moshpit_tmux::control::ControlError::MalformedLine(
+                "recovered %begin glued to truncated %output".into()
+            )),
+            output("%0", b"before"),
+            ours(1700000001, 103, false, &["glued"]),
+            Event::ProtocolError(moshpit_tmux::control::ControlError::MalformedLine(
+                "%extended-output %0 0 no-colon".into()
+            )),
+            Event::ProtocolError(moshpit_tmux::control::ControlError::MalformedLine(
+                "%extended-output %0 : missing-age : val".into()
+            )),
+        ]
+    );
+}
