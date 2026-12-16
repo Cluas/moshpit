@@ -79,11 +79,6 @@ fn radar_badge(ctx: Ctx) -> AnyElement {
         untracked(move || {
             let is_attention = attention > 0;
             let count = if is_attention { attention } else { working };
-            let status = if is_attention {
-                Status::Attention
-            } else {
-                Status::Working
-            };
             let bg_tok = if is_attention {
                 "warning-soft"
             } else {
@@ -128,7 +123,13 @@ fn radar_badge(ctx: Ctx) -> AnyElement {
                     ctx.overview_scope.set(super::overview::Scope::Agents);
                     ctx.overview.set(true);
                 })
-                .child(status_dot(status))
+                .child(if is_attention {
+                    icon("bell.badge.fill")
+                        .size(IconSize::Sm)
+                        .tone(Tone::Warning)
+                } else {
+                    icon("sparkles").size(IconSize::Sm).tone(Tone::Primary)
+                })
                 .child(
                     line(
                         count.to_string(),

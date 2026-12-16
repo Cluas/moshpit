@@ -194,13 +194,17 @@ extension CoreTerminalView: UIGestureRecognizerDelegate, UIEditMenuInteractionDe
                     startCoast()
                 } else {
                     surfaceDelegate?.surfaceScrollDidEnd(self)
+                    schedulePathPass(after: 0.15)
                 }
             case nil:
                 break
             }
             gestures.axis = nil
         default:
-            if gestures.axis == .vertical { surfaceDelegate?.surfaceScrollDidEnd(self) }
+            if gestures.axis == .vertical {
+                surfaceDelegate?.surfaceScrollDidEnd(self)
+                schedulePathPass(after: 0.15)
+            }
             if gestures.axis == .horizontal { _ = endSwipe(g, cancelled: true) }
             gestures.axis = nil
         }
@@ -239,6 +243,7 @@ extension CoreTerminalView: UIGestureRecognizerDelegate, UIEditMenuInteractionDe
         link.invalidate()
         gestures.coast = nil
         surfaceDelegate?.surfaceScrollDidEnd(self)
+        schedulePathPass(after: 0.15)
     }
 
     /// A touch on a coast stops it; that touch is no tap (B521).
@@ -355,8 +360,10 @@ extension CoreTerminalView: UIGestureRecognizerDelegate, UIEditMenuInteractionDe
                     if let path = await links.resolveImmediately(candidate) {
                         guard !Task.isCancelled else { return }
                         Log.input.notice("core term: resolved path tap")
+                        Haptics.select()
                         self.surfaceDelegate?.surface(self, openLink: RemotePathLink.url(for: path))
                     } else if !Task.isCancelled {
+                        Haptics.tap(.light)
                         self.surfaceDelegate?.surface(self, click: tappedCell.col, row: tappedCell.row)
                     }
                 }

@@ -109,6 +109,7 @@ pub(crate) fn shortcut_bar(ctx: Ctx) -> AnyElement {
         .w_full()
         .flex_shrink_0()
         .bg(bar_fill)
+        .pt(px(2.0))
         // The home indicator's inset only while the keyboard is down: up,
         // the keyboard covers it (the column's margin is its height).
         .pb(move || {
@@ -137,7 +138,7 @@ pub(crate) fn shortcut_bar(ctx: Ctx) -> AnyElement {
                 .right(px(0.0))
                 .h(move || px(1.0 / pixel_ratio().max(1.0)))
                 .pointer_events(PointerEvents::None)
-                .bg(move || token("border")),
+                .bg(move || token("border-strong")),
         )
         .into_element()
 }

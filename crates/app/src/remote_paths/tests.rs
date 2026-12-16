@@ -134,14 +134,25 @@ fn the_probe_resolves_searches_below_the_working_directory_and_filters_folders()
             "repo/episodes/ep/build/concept/v2/02_poses.png",
             "repo/old/b.png",
             "repo/new/b.png",
-            // B743: one level past 1.0.8's six.
+            // 7 levels down (within SEARCH_DEPTH=8) vs 9 levels down (past SEARCH_DEPTH=8),
+            // plus pruned build/venv directories.
             "repo/a/b/c/d/e/f/07_deep.png",
+            "repo/a/b/c/d/e/f/g/h/09_deep.png",
+            "repo/target/debug/ignored_target.png",
+            "repo/.venv/lib/ignored_venv.png",
+            "repo/venv/lib/ignored_venv2.png",
+            "repo/__pycache__/ignored_pyc.png",
+            "repo/.next/static/ignored_next.png",
         ];
         for file in files {
             let path = root.join(file);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, [0x89]).unwrap();
         }
+        std::fs::create_dir_all(root.join("repo/.store/drafts/ep/footage")).unwrap();
+        std::fs::create_dir_all(root.join("repo/empty_single")).unwrap();
+        std::fs::create_dir_all(root.join("repo/crates/app")).unwrap();
+        std::fs::write(root.join("repo/crates/app/lib.rs"), b"pub fn x() {}\n").unwrap();
         // The old one an hour older than the new one.
         let status = Command::new("/usr/bin/touch")
             .args(["-t", "202001010000"])
@@ -165,6 +176,15 @@ fn the_probe_resolves_searches_below_the_working_directory_and_filters_folders()
             ("02_poses.png", false),
             ("b.png", false),
             ("07_deep.png", false),
+            ("09_deep.png", false),
+            ("ignored_target.png", false),
+            ("ignored_venv.png", false),
+            ("ignored_venv2.png", false),
+            ("ignored_pyc.png", false),
+            ("ignored_next.png", false),
+            (".store/drafts/ep/footage/", true),
+            ("empty_single/", true),
+            ("crates/app/", true),
         ]);
         let probe = |cwd: &str| {
             parse_probe(
@@ -213,11 +233,36 @@ fn the_probe_resolves_searches_below_the_working_directory_and_filters_folders()
             "the newest match wins ({sh})"
         );
         assert_eq!(
-            hits.get(&11),
-            None,
-            "seven levels down is past the search: up to six, as 1.0.8 ({sh})"
+            hits.get(&11).cloned(),
+            hit(format!("{cwd_s}/a/b/c/d/e/f/07_deep.png"), false),
+            "seven levels down is within SEARCH_DEPTH=8 ({sh})"
         );
-        assert_eq!(SEARCH_DEPTH, 6);
+        assert_eq!(
+            hits.get(&12),
+            None,
+            "nine levels down is past SEARCH_DEPTH=8 ({sh})"
+        );
+        assert_eq!(hits.get(&13), None, "target is pruned ({sh})");
+        assert_eq!(hits.get(&14), None, ".venv is pruned ({sh})");
+        assert_eq!(hits.get(&15), None, "venv is pruned ({sh})");
+        assert_eq!(hits.get(&16), None, "__pycache__ is pruned ({sh})");
+        assert_eq!(hits.get(&17), None, ".next is pruned ({sh})");
+        assert_eq!(
+            hits.get(&18).cloned(),
+            hit(format!("{cwd_s}/.store/drafts/ep/footage"), true),
+            "explicit multi-level trailing-slash empty folder is clickable ({sh})"
+        );
+        assert_eq!(
+            hits.get(&19),
+            None,
+            "single-level empty folder without slash-multi-level stays skipped ({sh})"
+        );
+        assert_eq!(
+            hits.get(&20),
+            None,
+            "non-empty code folder without previewable files stays skipped ({sh})"
+        );
+        assert_eq!(SEARCH_DEPTH, 8);
 
         let from_home = probe(root.to_str().unwrap());
         assert_eq!(from_home.get(&1), None, "a pane in $HOME is never searched");

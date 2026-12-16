@@ -98,10 +98,19 @@ final class RemotePathLinks {
         case .pending?:
             return nil
         case .miss(let at, let count)?:
-            guard now().timeIntervalSince(at) >= missDelay(forCount: count) else { return nil }
+            let delay = missDelay(forCount: count)
+            let elapsed = now().timeIntervalSince(at)
+            if elapsed < delay {
+                askForAPass(after: max(0.05, delay - elapsed))
+                return nil
+            }
             priorMisses = count
         case .unanswered(let retryAt)?:
-            guard now() >= retryAt else { return nil }
+            let remaining = retryAt.timeIntervalSince(now())
+            if remaining > 0 {
+                askForAPass(after: max(0.05, remaining))
+                return nil
+            }
             priorMisses = 0
         case nil:
             priorMisses = 0
@@ -151,7 +160,7 @@ final class RemotePathLinks {
             cwdFetchedAt = now()
             if fresh != cwd {
                 cwd = fresh
-                entries.removeAll()
+                retainAbsoluteHitsAcrossDirectoryChange()
                 directoryChanged = true
             }
         }
@@ -218,11 +227,10 @@ final class RemotePathLinks {
                 let fresh = await workingDirectory()
                 cwdFetchedAt = now()
                 if fresh != cwd {
-                    // Every relative answer (and every pending key) belonged
-                    // to the old directory. The pass `onResolved` triggers
-                    // re-asks for whatever is still on screen.
+                    // Relative answers belong to the old directory; keep confirmed
+                    // absolute (`/`, `~/`) hits intact to avoid full-screen flicker.
                     cwd = fresh
-                    entries.removeAll()
+                    retainAbsoluteHitsAcrossDirectoryChange()
                     changed = true
                 }
             }
@@ -296,7 +304,19 @@ final class RemotePathLinks {
         }
     }
 
+    private func retainAbsoluteHitsAcrossDirectoryChange() {
+        entries = entries.filter { key, entry in
+            guard key.hasPrefix("A\u{0}"), case .hit = entry else { return false }
+            return true
+        }
+    }
+
+    private static func isAbsolute(_ candidate: TerminalPathScanner.Candidate) -> Bool {
+        candidate.token.hasPrefix("/") || candidate.token.hasPrefix("~/")
+    }
+
     private static func key(cwd: String?, _ candidate: TerminalPathScanner.Candidate) -> String {
-        (cwd ?? "") + "\u{0}" + (candidate.directoryOnly ? "D" : "F") + candidate.token
+        let scope = isAbsolute(candidate) ? "A" : "R\u{0}\(cwd ?? "")"
+        return scope + "\u{0}" + (candidate.directoryOnly ? "D" : "F") + candidate.token
     }
 }

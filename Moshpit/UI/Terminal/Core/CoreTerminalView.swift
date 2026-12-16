@@ -152,6 +152,8 @@ final class CoreTerminalView: UIView {
     }
     /// The next path pass, debounced.
     var pathPass: DispatchWorkItem?
+    /// When the current pending path pass window started (caps continuous-output starvation).
+    var pathPassFirstScheduledAt: Date?
     /// A frame the pass takes for its own links starts no pass.
     var pathPassFraming = false
     /// The terminal's own answers are on their way out

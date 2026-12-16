@@ -643,4 +643,85 @@ struct RemotePathLinksTests {
         #expect(notified)
         #expect(fake.calls.count == 2)
     }
+
+    @Test("a later miss re-arms the retry pass when an earlier repass fires before its window ends")
+    func laterMissReschedulesPassAfterEarlierRepass() async throws {
+        let fake = FakeProbe()
+        var failUnanswered = false
+        let links = RemotePathLinks(
+            workingDirectory: { "/r" },
+            probe: { cwd, batch in
+                if failUnanswered || batch.contains(where: { $0.token == "out/unanswered.png" }) {
+                    return nil
+                }
+                return fake.run(cwd, batch)
+            },
+            retryAfterMiss: 0.9,
+            retryAfterNoAnswer: 0.25
+        )
+        let targetB = candidate("out/b.png")
+        let targetA = candidate("out/unanswered.png")
+
+        // 1. B misses first -> schedules pass for ~0.9s.
+        _ = links.resolvedPath(for: targetB)
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(fake.calls == [["out/b.png"]])
+
+        // 2. A fails with no answer -> pulls repassDue forward to ~0.25s.
+        failUnanswered = true
+        _ = links.resolvedPath(for: targetA)
+        let earlyPass = await asksForAPass(links, within: .seconds(2))
+        #expect(earlyPass)
+
+        // 3. When the early pass checks B (still in its 0.9s cooldown), B must
+        //    re-arm its own remaining timer so B resolves once the file lands.
+        failUnanswered = false
+        fake.table = ["out/b.png": .init(path: "/r/out/b.png", isDirectory: false)]
+        let stillCooling = links.resolvedPath(for: targetB)
+        #expect(stillCooling == nil)
+        let laterPass = await asksForAPass(links, within: .seconds(3))
+        #expect(laterPass)
+        let reQueued = links.resolvedPath(for: targetB)
+        #expect(reQueued == nil)
+        await settle(links)
+        let resolvedB = links.resolvedPath(for: targetB)
+        #expect(resolvedB == "/r/out/b.png")
+    }
+
+    @Test("changing working directory preserves confirmed absolute hits without re-probing")
+    func workingDirectoryChangePreservesAbsoluteHits() async throws {
+        var cwd = "/r1"
+        let fake = FakeProbe()
+        fake.table = [
+            "/Users/dev/clip.mp4": .init(path: "/Users/dev/clip.mp4", isDirectory: false),
+            "out/a.png": .init(path: "/r1/out/a.png", isDirectory: false),
+        ]
+        let links = RemotePathLinks(workingDirectory: { cwd }, probe: { fake.run($0, $1) })
+        let absTarget = candidate("/Users/dev/clip.mp4")
+        let relTarget = candidate("out/a.png")
+
+        _ = links.resolvedPath(for: absTarget)
+        _ = links.resolvedPath(for: relTarget)
+        await settle(links)
+        let firstAbs = links.resolvedPath(for: absTarget)
+        #expect(firstAbs == "/Users/dev/clip.mp4")
+        #expect(fake.calls.count == 1)
+
+        cwd = "/r2"
+        fake.table = [
+            "out/b.png": .init(path: "/r2/out/b.png", isDirectory: false),
+        ]
+        links.invalidateWorkingDirectory()
+        let relB = candidate("out/b.png")
+        _ = links.resolvedPath(for: relB)
+        await settle(links)
+
+        let keptAbs = links.resolvedPath(for: absTarget)
+        let staleRel = links.resolvedPath(for: relTarget)
+        #expect(keptAbs == "/Users/dev/clip.mp4")
+        #expect(staleRel == nil)
+        #expect(fake.calls.count == 2)
+        let lastBatch = fake.calls.last ?? []
+        #expect(!lastBatch.contains("/Users/dev/clip.mp4"))
+    }
 }

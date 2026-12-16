@@ -9,11 +9,15 @@ import UIKit
 /// their own cells and opens them on a tap (`moshpit-preview://`, to
 /// ``CoreTerminalHost/Coordinator/openLink(_:)``).
 ///
-/// The pass runs when SwiftTerm's does: 0.15 s after output goes quiet, at
-/// once when the host answers, when the pane comes on screen; only for a
-/// terminal on screen while the app is active — every new candidate costs
-/// the host a probe, and a tmux session's hidden panes keep printing.
+/// The pass runs when SwiftTerm's does: 0.15 s after output goes quiet
+/// (bounded by ``pathPassMaxWait`` so 80–120 ms spinner ticks never starve
+/// it), at once when the host answers, when scrollback stops, or when the
+/// pane comes on screen; only for a terminal on screen while the app is
+/// active — every new candidate costs the host a probe, and a tmux session's
+/// hidden panes keep printing.
 extension CoreTerminalView {
+    static let pathPassMaxWait: TimeInterval = 0.6
+
     /// The session gave (or took) the terminal's resolver.
     func pathLinksChanged() {
         guard let term else { return }
@@ -23,6 +27,7 @@ extension CoreTerminalView {
         if pathLinks == nil {
             pathPass?.cancel()
             pathPass = nil
+            pathPassFirstScheduledAt = nil
             takeFrame()
         } else {
             schedulePathPass(after: 0)
@@ -31,18 +36,34 @@ extension CoreTerminalView {
 
     func schedulePathPass(after delay: TimeInterval = 0.15) {
         guard pathLinks != nil else { return }
-        pathPass?.cancel()
+        let now = Date()
+        let effectiveDelay: TimeInterval
+        if delay <= 0 {
+            pathPass?.cancel()
+            pathPassFirstScheduledAt = nil
+            effectiveDelay = 0
+        } else if let first = pathPassFirstScheduledAt, pathPass != nil {
+            let elapsed = now.timeIntervalSince(first)
+            if elapsed >= Self.pathPassMaxWait { return }
+            pathPass?.cancel()
+            effectiveDelay = min(delay, max(0.01, Self.pathPassMaxWait - elapsed))
+        } else {
+            pathPass?.cancel()
+            pathPassFirstScheduledAt = now
+            effectiveDelay = delay
+        }
         let work = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated { self?.runPathPass() }
         }
         pathPass = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + effectiveDelay, execute: work)
     }
 
     /// The candidates on screen to the resolver (an unknown one is queued
     /// for the host), the confirmed ones to the core.
     func runPathPass() {
         pathPass = nil
+        pathPassFirstScheduledAt = nil
         guard let term, let links = pathLinks, window != nil,
               UIApplication.shared.applicationState != .background else { return }
         var table = ""
