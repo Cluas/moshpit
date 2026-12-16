@@ -73,9 +73,9 @@ private let green = AgentPalette.doneAdaptive
 /// The compact pill (B597): the companion (or the mark) leading; trailing,
 /// the headline's state — anyone needing you first, an amber "!" for one,
 /// the waiting hand and their count for several, never a bare number;
-/// else working its elapsed time, done a check, idle its dot
-/// (``AgentActivityAttributes.ContentState.compactSignal``). Minimal: the
-/// companion, else the count waiting, else the mark.
+/// else working its current action symbol (and working count when > 1), done
+/// a check, idle its dot (``AgentActivityAttributes.ContentState.compactSignal``).
+/// Minimal: the companion, else the count waiting, else the mark.
 struct MoshpitIslandLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: AgentActivityAttributes.self) { context in
@@ -512,13 +512,17 @@ private struct CompactTrailing: View {
             Image(systemName: "exclamationmark")
                 .font(.system(size: 13, weight: .heavy))
                 .foregroundStyle(amber)
-        case .working(let since):
-            Text(since, style: .timer)
-                .font(.system(size: 12, weight: .semibold))
-                .monospacedDigit()
-                .foregroundStyle(teal)
-                .frame(maxWidth: 48)
-                .multilineTextAlignment(.trailing)
+        case .working(let action, let count):
+            HStack(spacing: 3) {
+                Image(systemName: action.symbolName)
+                    .font(.system(size: 12, weight: .semibold))
+                if count > 1 {
+                    Text("\(count)")
+                        .font(.system(size: 12, weight: .bold))
+                        .monospacedDigit()
+                }
+            }
+            .foregroundStyle(teal)
         case .done:
             Image(systemName: "checkmark")
                 .font(.system(size: 12, weight: .bold))

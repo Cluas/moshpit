@@ -3,15 +3,10 @@ import Testing
 import UIKit
 @testable import Moshpit
 
-/// B498: a confirmation an NSH page's long-press menu asks hangs from the
-/// row the menu came from — never from the page, which from iOS 26 put an
-/// iPhone's popover near the top of the screen, over the toolbar, pointing
-/// at nothing ("Kill pane 2?" on Canary 130).
-@Suite("NSH confirmations hang from their row")
+/// Floating Signal Room confirmation sheet tests and row menu anchoring checks.
+@Suite("NSH confirmations render Signal Room floating sheets")
 @MainActor
 struct NSHConfirmationTests {
-    /// A surface in a window with one row, as the NSH Home lays a pane row
-    /// out: identified, lower down the page.
     private func page() -> (UIWindow, UIView, UIView) {
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         let surface = UIView(frame: window.bounds)
@@ -23,7 +18,7 @@ struct NSHConfirmationTests {
         return (window, surface, row)
     }
 
-    @Test("the menu's row is the one a confirmation points at")
+    @Test("the menu remembers the row it opened on")
     func menuRemembersItsRow() {
         let (window, surface, row) = page()
         defer { window.isHidden = true }
@@ -40,7 +35,7 @@ struct NSHConfirmationTests {
         #expect(menus.openedView == nil, "a row no longer on screen is no anchor")
     }
 
-    @Test("B499: a swipe tray's action names its row, and that row is the one a confirmation points at")
+    @Test("B499: a swipe tray's action updates menus.openedView to its row")
     func trayActionNamesItsRow() {
         let (window, surface, row) = page()
         defer { window.isHidden = true }
@@ -53,54 +48,74 @@ struct NSHConfirmationTests {
         #expect(menus.openedView === row)
         menus.anchor(to: ["ev": "kill-window", "connection": "C", "window": "w1:t1", "row": "home-window-C-w1:t1"])
         #expect(menus.openedView === other)
-        // No row (a menu's own action), or one not on the page: unchanged.
         menus.anchor(to: ["ev": "kill-pane", "connection": "C", "pane": "w1:p2"])
         #expect(menus.openedView === other)
         menus.anchor(to: ["ev": "kill-pane", "row": "home-pane-C-gone"])
         #expect(menus.openedView === other)
-        #expect(NSHConfirmation.placement(source: menus.openedView, page: surface, idiom: .phone)
-                == .row(other.bounds))
     }
 
-    @Test("with its row on screen it hangs from the row, on a phone and an iPad alike")
-    func hangsFromTheRow() {
-        let (window, surface, row) = page()
-        defer { window.isHidden = true }
-        for idiom in [UIUserInterfaceIdiom.phone, .pad] {
-            #expect(NSHConfirmation.placement(source: row, page: surface, idiom: idiom) == .row(row.bounds))
-        }
-        let alert = NSHConfirmation.sheet(title: "Kill pane 2?", message: nil,
-                                          actions: [.init(title: "Kill Pane", destructive: true) {}],
-                                          cancelTitle: "Cancel", cancel: {})
-        NSHConfirmation.hang(alert, .row(row.bounds), source: row, page: surface)
-        let popover = alert.popoverPresentationController
-        #expect(popover == nil || popover?.sourceView === row)
-        #expect(popover == nil || popover?.sourceRect == row.bounds)
+    @Test("floating sheet builds overFullScreen card with context, destructive action, and Cancel")
+    func sheetShapeAndCallbacks() {
+        var killed = 0
+        var cancelled = 0
+        let controller = NSHConfirmation.makeController(
+            title: "Kill “xyx”?",
+            message: "What runs in this pane stops immediately.",
+            context: "claude · ~/code/xyx",
+            symbol: "xmark.circle.fill",
+            actions: [.init(title: "Kill Pane", symbol: "xmark.circle.fill", destructive: true) {
+                killed += 1
+            }],
+            cancelTitle: "Cancel",
+            cancel: { cancelled += 1 })
+        _ = controller.view
+
+        let titleText = controller.titleLabel.text
+        let contextText = controller.contextLabel?.text
+        let messageText = controller.messageLabel?.text
+        let actionLabels = controller.actionButtons.map { $0.accessibilityLabel }
+        let cancelLabel = controller.cancelButton.accessibilityLabel
+
+        #expect(controller.modalPresentationStyle == .overFullScreen)
+        #expect(titleText == "Kill “xyx”?")
+        #expect(contextText == "claude · ~/code/xyx")
+        #expect(messageText == "What runs in this pane stops immediately.")
+        #expect(actionLabels == ["Kill Pane"])
+        #expect(cancelLabel == "Cancel")
+        #expect(controller.isDestructiveHeader == true)
+
+        controller.triggerAction(at: 0)
+        // Double trigger is ignored once completed.
+        controller.triggerCancel()
+        #expect(killed == 1)
+        #expect(cancelled == 0)
     }
 
-    @Test("with no row a phone's sheet comes from the bottom, an iPad's from the page's bottom middle")
-    func noRowNoRandomSpot() {
-        let (window, surface, row) = page()
-        defer { window.isHidden = true }
-        row.removeFromSuperview()
-        #expect(NSHConfirmation.placement(source: row, page: surface, idiom: .phone) == .bottom)
-        #expect(NSHConfirmation.placement(source: nil, page: surface, idiom: .phone) == .bottom)
-        #expect(NSHConfirmation.placement(source: nil, page: surface, idiom: .pad)
-                == .pageBottom(CGRect(x: 195, y: 844, width: 0, height: 0)))
-    }
+    @Test("cancelling floating sheet runs cancel handler once")
+    func cancelRunsOnce() {
+        var killed = 0
+        var cancelled = 0
+        let controller = NSHConfirmation.makeController(
+            title: "Switch host",
+            symbol: "arrow.left.arrow.right",
+            isDestructiveHeader: false,
+            actions: [
+                .init(title: "work", subtitle: "dev@192.0.2.1", badge: "Needs you", badgeIsAttention: true) {
+                    killed += 1
+                },
+                .init(title: "All hosts", symbol: "house") {},
+            ],
+            cancelTitle: "Cancel",
+            cancel: { cancelled += 1 })
+        _ = controller.view
 
-    @Test("the sheet: the destructive action, then Cancel, which also runs for a tap outside")
-    func sheetShape() {
-        var killed = 0, cancelled = 0
-        let alert = NSHConfirmation.sheet(
-            title: "Kill pane 2?", message: nil,
-            actions: [.init(title: "Kill Pane", destructive: true) { killed += 1 }],
-            cancelTitle: "Cancel", cancel: { cancelled += 1 })
-        #expect(alert.preferredStyle == .actionSheet)
-        #expect(alert.title == "Kill pane 2?")
-        #expect(alert.actions.map(\.title) == ["Kill Pane", "Cancel"])
-        #expect(alert.actions.map(\.style) == [.destructive, .cancel])
-        _ = killed
-        _ = cancelled
+        let actionLabels = controller.actionButtons.map { $0.accessibilityLabel }
+        #expect(controller.isDestructiveHeader == false)
+        #expect(actionLabels == ["work", "All hosts"])
+
+        controller.triggerCancel()
+        controller.triggerAction(at: 0)
+        #expect(killed == 0)
+        #expect(cancelled == 1)
     }
 }

@@ -8,12 +8,11 @@
 
 mod common;
 
-use common::{emit, hear, next, post, quiet, start, start_observing, wait_dialog, zh_hans};
+use common::{emit, hear, next, post, quiet, start, start_observing, zh_hans};
 use moshpit_ui::{
     host_setup::{Agent, Facts, HostSetup, Message, Phase, Proof, ProofState, Status, Tool},
     screen::{Params, Screen},
 };
-use nsh_testing::DialogAnswer;
 use serde_json::json;
 
 fn tools(missing: &[&str]) -> Vec<Tool> {
@@ -530,7 +529,6 @@ fn a_host_that_couldnt_be_read_offers_only_retry() {
 #[test]
 fn installing_for_an_agent_the_host_doesnt_have_asks_first_in_the_alert() {
     let (mut app, channel) = start(Screen::HostSetup, Params::default(), "hostsetup");
-    app.answer_dialogs_myself();
     let told = hear(&channel);
     let why = "Moshpit found neither ~/.gemini nor a gemini command here. Its hooks will run once it's installed.";
     let gemini = Agent {
@@ -546,20 +544,17 @@ fn installing_for_an_agent_the_host_doesnt_have_asks_first_in_the_alert() {
         ..fresh()
     };
     post_setup(&mut app, &channel, asking.clone());
-    assert!(wait_dialog(&mut app), "it didn't ask");
-    let dialog = app.pending_dialog().cloned().unwrap();
-    assert!(!dialog.sheet);
-    assert_eq!(
-        dialog.title.as_deref(),
-        Some("Gemini CLI isn't on this host")
-    );
-    assert_eq!(dialog.message.as_deref(), Some(why));
-    app.answer_dialog(DialogAnswer::Press("Install Anyway".into()))
-        .unwrap();
+    app.wait_for("id:confirm-sheet").expect("it didn't ask");
+    assert!(app.screen().shows("Gemini CLI isn't on this host"));
+    assert!(app.screen().shows(why));
+    app.press("id:confirm-sheet-action-install").unwrap();
     assert_eq!(next(&told), json!({"ev": "install-hooks-anyway"}));
     // The same question posted again while it stands is asked once.
     post_setup(&mut app, &channel, asking.clone());
-    assert!(app.pending_dialog().is_none(), "asked twice");
+    assert!(
+        !app.screen().matches("id:confirm-sheet").unwrap_or(false),
+        "asked twice"
+    );
     // Answered, then asked again: Cancel says no.
     post_setup(
         &mut app,
@@ -570,9 +565,9 @@ fn installing_for_an_agent_the_host_doesnt_have_asks_first_in_the_alert() {
         },
     );
     post_setup(&mut app, &channel, asking);
-    assert!(wait_dialog(&mut app), "it didn't ask again");
-    app.answer_dialog(DialogAnswer::Press("Cancel".into()))
-        .unwrap();
+    app.wait_for("id:confirm-sheet")
+        .expect("it didn't ask again");
+    app.press("id:confirm-sheet-cancel").unwrap();
     assert_eq!(next(&told), json!({"ev": "dismiss"}));
     quiet(&told);
     channel.close();
@@ -581,47 +576,30 @@ fn installing_for_an_agent_the_host_doesnt_have_asks_first_in_the_alert() {
 #[test]
 fn removing_moshpit_from_the_host_asks_first_and_says_what_goes() {
     let (mut app, channel) = start(Screen::HostSetup, Params::default(), "hostsetup");
-    app.answer_dialogs_myself();
     let told = hear(&channel);
     post_setup(&mut app, &channel, installed());
     app.wait_for("id:hostsetup-remove-everything").unwrap();
     assert!(app.screen().shows("Remove Moshpit from this host"));
     // No: nothing is told.
     app.press("id:hostsetup-remove-everything").unwrap();
-    assert!(wait_dialog(&mut app), "it didn't ask");
-    let dialog = app.pending_dialog().cloned().unwrap();
-    assert!(!dialog.sheet, "the system's alert, not a sheet");
-    assert_eq!(
-        dialog.title.as_deref(),
-        Some("Remove Moshpit from this host?")
+    app.wait_for("id:confirm-sheet").expect("it didn't ask");
+    assert!(app.screen().shows("Remove Moshpit from this host?"));
+    assert!(app.screen().shows(
+        "Moshpit's hooks come out of every agent's config, and this phone's pairing is removed. If no other phone is paired with this host, ~/.moshpit goes too. Everything else in the agents' configs stays."
+    ));
+    assert!(
+        app.screen()
+            .matches("id:confirm-sheet-action-remove")
+            .unwrap()
     );
-    assert_eq!(
-        dialog.message.as_deref(),
-        Some(
-            "Moshpit's hooks come out of every agent's config, and this phone's pairing is removed. If no other phone is paired with this host, ~/.moshpit goes too. Everything else in the agents' configs stays."
-        )
-    );
-    let mut buttons: Vec<(String, String)> = dialog
-        .buttons
-        .iter()
-        .map(|b| (b.text.clone(), format!("{:?}", b.style)))
-        .collect();
-    buttons.sort();
-    assert_eq!(
-        buttons,
-        [
-            ("Cancel".to_owned(), "Cancel".to_owned()),
-            ("Remove".to_owned(), "Destructive".to_owned())
-        ]
-    );
-    app.answer_dialog(DialogAnswer::Press("Cancel".into()))
-        .unwrap();
+    assert!(app.screen().matches("id:confirm-sheet-cancel").unwrap());
+    app.press("id:confirm-sheet-cancel").unwrap();
     quiet(&told);
     // Yes: the host is told.
     app.press("id:hostsetup-remove-everything").unwrap();
-    assert!(wait_dialog(&mut app), "it didn't ask again");
-    app.answer_dialog(DialogAnswer::Press("Remove".into()))
-        .unwrap();
+    app.wait_for("id:confirm-sheet")
+        .expect("it didn't ask again");
+    app.press("id:confirm-sheet-action-remove").unwrap();
     assert_eq!(next(&told), json!({"ev": "remove-everything"}));
     // While a step runs it waits, and asks nothing.
     post_setup(

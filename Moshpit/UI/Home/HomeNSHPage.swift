@@ -183,7 +183,9 @@ struct HomeNSHPage: View {
             NSHConfirmation.present(
                 title: String(localized: "Delete \(connection.displayName)?"),
                 message: ConnectionDeleteWords.message(for: connection, in: store.connections),
-                actions: [.init(title: String(localized: "Delete"), destructive: true) {
+                context: "\(connection.username)@\(connection.host)",
+                symbol: "trash.fill",
+                actions: [.init(title: String(localized: "Delete"), symbol: "trash.fill", destructive: true) {
                     actions.delete(id)
                 }],
                 from: menus.openedView, over: menus.surfaceView,
@@ -319,6 +321,9 @@ struct HomeKillTarget: Identifiable {
     let id = UUID()
     let label: String
     let confirmTitle: String
+    var message: String? = nil
+    var context: String? = nil
+    var symbol: String = "xmark.circle.fill"
     let perform: () -> Void
 }
 

@@ -56,7 +56,7 @@ use crate::{
     home::model::{Control, Mux as HomeMux, Signal as AgentSignal, folder_name, pane_title},
     nav_bar,
     ui::{
-        alert::alert_dialog,
+        confirm::{ConfirmAction, ConfirmSheet},
         empty::{EmptyVariant, empty},
         icon::{IconSize, Tone, icon},
         mark::agent_identity_mark,
@@ -372,41 +372,26 @@ pub(crate) fn act_on_pane(
         "rename" => rename(ctx, prompts, overview.mux, card),
         "kill" => {
             let herdr = overview.mux == HomeMux::Herdr;
-            let (question, button) = if herdr {
+            let (title, button) = if herdr {
                 (
-                    t!(
-                        "Close pane “%1$@” in %2$@? What runs in it stops.",
-                        arg1 = cell.name.clone(),
-                        arg2 = card.place.clone()
-                    ),
+                    t!("Close “%@”?", arg1 = cell.name.clone()),
                     t!("Close pane"),
                 )
             } else {
-                (
-                    t!(
-                        "Kill pane “%1$@” in %2$@? What runs in it stops.",
-                        arg1 = cell.name.clone(),
-                        arg2 = card.place.clone()
-                    ),
-                    t!("Kill pane"),
-                )
+                (t!("Kill “%@”?", arg1 = cell.name.clone()), t!("Kill pane"))
             };
-            let answer = alert_dialog()
-                .title(question)
-                .action_sheet()
-                .destructive("kill", button)
-                .cancel("cancel", t!("Cancel"))
-                .show();
+            let sheet = ConfirmSheet::new(title, t!("Cancel"))
+                .context(card.place.clone())
+                .message(t!("What runs in this pane stops immediately."))
+                .symbol("xmark.circle.fill")
+                .action(ConfirmAction::destructive("kill", button));
             let ctx = ctx.clone();
             let pane = cell.pane.clone();
-            drop(spawn(async move {
-                if answer
-                    .await
-                    .is_ok_and(|r| r.action.as_deref() == Some("kill"))
-                {
-                    ctx.ask(Intent::KillPane(pane));
+            ctx.confirm.ask(sheet, move |choice| {
+                if choice.as_deref() == Some("kill") {
+                    ctx.ask(Intent::KillPane(pane.clone()));
                 }
-            }));
+            });
         }
         _ => {}
     }

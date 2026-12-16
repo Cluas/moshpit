@@ -770,12 +770,8 @@ struct TerminalScreen: View {
                 WhisperModelNSHPage()
             }
         }
-        .confirmationDialog(
-            String(localized: "Switch host"),
-            isPresented: $showHostSwitcher,
-            titleVisibility: .visible
-        ) {
-            hostSwitcherDialogButtons
+        .onChange(of: showHostSwitcher) { _, open in
+            if open { presentHostSwitcherSheet() }
         }
         .onChange(of: active?.remotePreview?.phase) { _, phase in
             switch phase {
@@ -914,27 +910,61 @@ struct TerminalScreen: View {
         Text(String(localized: "Moshpit installs its hook scripts in ~/.moshpit and registers them in Claude Code's settings, so agents can reach you when they need you. Everything can be removed from Host Setup."))
     }
 
-    @ViewBuilder
-    private var hostSwitcherDialogButtons: some View {
+    private func presentHostSwitcherSheet() {
+        var actions: [NSHConfirmation.Action] = []
         if let prev = router.previousFocus, prev != currentFocusLocation {
-            Button("↩ \(prev.label) · \(prev.hostName)") {
-                Haptics.select()
-                returnBannerVisible = false
-                returnBannerTask?.cancel()
-                router.pingPong(from: currentFocusLocation)
+            actions.append(.init(
+                title: prev.label,
+                subtitle: prev.hostName,
+                symbol: "arrow.uturn.left",
+                badge: String(localized: "Previous")) {
+                    showHostSwitcher = false
+                    Haptics.select()
+                    returnBannerVisible = false
+                    returnBannerTask?.cancel()
+                    router.pingPong(from: currentFocusLocation)
+                })
+        }
+        for entry in quickSwitchHosts {
+            let session = hub.sessions[entry.connection.id]
+            let isLive = session != nil
+            let badge: String? = if entry.attentionPaneId != nil {
+                String(localized: "Needs you")
+            } else if isLive {
+                String(localized: "Live")
+            } else {
+                nil
             }
+            actions.append(.init(
+                title: entry.connection.displayName,
+                subtitle: "\(entry.connection.username)@\(entry.connection.host)",
+                symbol: isLive ? "terminal.fill" : "server.rack",
+                badge: badge,
+                badgeIsAttention: entry.attentionPaneId != nil) {
+                    showHostSwitcher = false
+                    Haptics.select()
+                    router.recordOrigin(currentFocusLocation, beforeJumpingTo: entry.connection.id, paneId: entry.attentionPaneId)
+                    router.request(connectionId: entry.connection.id, paneId: entry.attentionPaneId)
+                })
         }
-        ForEach(quickSwitchHosts, id: \.connection.id) { entry in
-            Button(entry.label) {
-                Haptics.select()
-                router.recordOrigin(currentFocusLocation, beforeJumpingTo: entry.connection.id, paneId: entry.attentionPaneId)
-                router.request(connectionId: entry.connection.id, paneId: entry.attentionPaneId)
-            }
+        actions.append(.init(
+            title: String(localized: "All hosts"),
+            symbol: "house") {
+                showHostSwitcher = false
+                leave()
+            })
+
+        let shown = NSHConfirmation.present(
+            title: String(localized: "Switch host"),
+            context: "\(connection.displayName) · \(connection.username)@\(connection.host)",
+            symbol: "arrow.left.arrow.right",
+            isDestructiveHeader: false,
+            actions: actions,
+            from: nil, over: nil,
+            cancel: { showHostSwitcher = false })
+        if !shown {
+            showHostSwitcher = false
         }
-        Button(String(localized: "All hosts")) {
-            leave()
-        }
-        Button(String(localized: "Cancel"), role: .cancel) {}
     }
 
     /// The alert's buttons (P0-3: non-destructive recovery). Errors no longer

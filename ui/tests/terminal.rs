@@ -139,29 +139,23 @@ fn the_bar_shows_the_plan_and_its_crumbs_open_their_sheets() {
 }
 
 #[test]
-fn the_pill_asks_before_it_switches_and_hangs_the_question_from_itself() {
+fn the_pill_asks_before_it_switches() {
     let (mut app, channel, _) = open(Params::default());
-    app.answer_dialogs_myself();
     let heard = hear(&channel);
     show(&mut app, &channel, &chrome());
     app.wait_for("id:terminal-transport-switch").unwrap();
     app.press("id:terminal-transport-switch").unwrap();
-    assert_eq!(
-        next_intent(&heard),
-        json!({"ev": "dialog-anchor", "name": "pill"})
+    app.wait_for("id:confirm-sheet")
+        .expect("the sheet never asked");
+    assert!(app.screen().shows("Switch to Mosh?"));
+    assert!(app.screen().shows("Reconnects this session over Mosh."));
+    assert!(
+        app.screen()
+            .matches("id:confirm-sheet-action-switch")
+            .unwrap()
     );
-    assert!(common::wait_dialog(&mut app), "the sheet never asked");
-    let dialog = app.pending_dialog().cloned().expect("the sheet asks");
-    assert!(dialog.sheet);
-    assert_eq!(dialog.title.as_deref(), Some("Switch to Mosh?"));
-    assert_eq!(
-        dialog.message.as_deref(),
-        Some("Reconnects this session over Mosh.")
-    );
-    let texts: Vec<_> = dialog.buttons.iter().map(|b| b.text.clone()).collect();
-    assert_eq!(texts, ["Switch", "Cancel"]);
-    app.answer_dialog(nsh_testing::DialogAnswer::Press("Cancel".into()))
-        .unwrap();
+    assert!(app.screen().matches("id:confirm-sheet-cancel").unwrap());
+    app.press("id:confirm-sheet-cancel").unwrap();
     no_intent(&heard);
     // Over mosh it offers SSH; Switch switches.
     show(
@@ -170,16 +164,10 @@ fn the_pill_asks_before_it_switches_and_hangs_the_question_from_itself() {
         &with(chrome(), json!({"mosh": true, "pill": "mosh"})),
     );
     app.press("id:terminal-transport-switch").unwrap();
-    assert_eq!(next_intent(&heard)["ev"], "dialog-anchor");
-    assert!(common::wait_dialog(&mut app), "the sheet never asked");
-    assert_eq!(
-        app.pending_dialog()
-            .and_then(|d| d.title.clone())
-            .as_deref(),
-        Some("Switch to SSH?")
-    );
-    app.answer_dialog(nsh_testing::DialogAnswer::Press("Switch".into()))
-        .unwrap();
+    app.wait_for("id:confirm-sheet")
+        .expect("the sheet never asked");
+    assert!(app.screen().shows("Switch to SSH?"));
+    app.press("id:confirm-sheet-action-switch").unwrap();
     assert_eq!(next_intent(&heard), json!({"ev": "switch-transport"}));
     no_intent(&heard);
     channel.close();
@@ -188,37 +176,34 @@ fn the_pill_asks_before_it_switches_and_hangs_the_question_from_itself() {
 #[test]
 fn behind_a_jump_host_the_pill_asks_how_mosh_udp_gets_there() {
     let (mut app, channel, _) = open(Params::default());
-    app.answer_dialogs_myself();
     let heard = hear(&channel);
     show(&mut app, &channel, &with(chrome(), json!({"jump": true})));
     app.wait_for("id:terminal-transport-switch").unwrap();
     app.press("id:terminal-transport-switch").unwrap();
-    assert_eq!(next_intent(&heard)["ev"], "dialog-anchor");
-    assert!(common::wait_dialog(&mut app), "the alert never asked");
-    let dialog = app.pending_dialog().cloned().expect("the alert asks");
-    assert_eq!(dialog.title.as_deref(), Some("Use mosh over UDP?"));
-    let texts: Vec<_> = dialog.buttons.iter().map(|b| b.text.clone()).collect();
-    assert_eq!(
-        texts,
-        [
-            "UDP straight to the host",
-            "UDP forwarded by the jump host",
-            "Cancel"
-        ]
+    app.wait_for("id:confirm-sheet")
+        .expect("the sheet never asked");
+    assert!(app.screen().shows("Use mosh over UDP?"));
+    assert!(app.screen().shows("UDP straight to the host"));
+    assert!(app.screen().shows("UDP forwarded by the jump host"));
+    assert!(
+        app.screen()
+            .matches("id:confirm-sheet-action-direct")
+            .unwrap()
     );
-    app.answer_dialog(nsh_testing::DialogAnswer::Press(
-        "UDP straight to the host".into(),
-    ))
-    .unwrap();
+    assert!(
+        app.screen()
+            .matches("id:confirm-sheet-action-viaJump")
+            .unwrap()
+    );
+    assert!(app.screen().matches("id:confirm-sheet-cancel").unwrap());
+    app.press("id:confirm-sheet-action-direct").unwrap();
     let intent = next_intent(&heard);
     assert_eq!(intent["ev"], "jump-route");
     assert_eq!(intent["route"], "direct");
     // Cancel picks nothing.
     app.press("id:terminal-transport-switch").unwrap();
-    assert_eq!(next_intent(&heard)["ev"], "dialog-anchor");
-    assert!(common::wait_dialog(&mut app));
-    app.answer_dialog(nsh_testing::DialogAnswer::Press("Cancel".into()))
-        .unwrap();
+    app.wait_for("id:confirm-sheet").unwrap();
+    app.press("id:confirm-sheet-cancel").unwrap();
     no_intent(&heard);
     channel.close();
 }
@@ -227,7 +212,6 @@ fn behind_a_jump_host_the_pill_asks_how_mosh_udp_gets_there() {
 #[test]
 fn the_jump_host_notice_offers_udp_in_place() {
     let (mut app, channel, _) = open(Params::default());
-    app.answer_dialogs_myself();
     let heard = hear(&channel);
     show(
         &mut app,
@@ -236,12 +220,9 @@ fn the_jump_host_notice_offers_udp_in_place() {
     );
     app.wait_for("id:terminal-jump-notice-udp").unwrap();
     app.press("id:terminal-jump-notice-udp").unwrap();
-    assert_eq!(next_intent(&heard)["ev"], "dialog-anchor");
-    assert!(common::wait_dialog(&mut app), "the alert never asked");
-    app.answer_dialog(nsh_testing::DialogAnswer::Press(
-        "UDP forwarded by the jump host".into(),
-    ))
-    .unwrap();
+    app.wait_for("id:confirm-sheet")
+        .expect("the sheet never asked");
+    app.press("id:confirm-sheet-action-viaJump").unwrap();
     let intent = next_intent(&heard);
     assert_eq!(intent["ev"], "jump-route");
     assert_eq!(intent["route"], "viaJump");
@@ -254,7 +235,6 @@ fn the_jump_host_notice_offers_udp_in_place() {
 #[test]
 fn over_a_jump_route_the_banner_names_the_end_to_check_and_asks_how_long_to_use_ssh() {
     let (mut app, channel, _) = open(Params::default());
-    app.answer_dialogs_myself();
     let heard = hear(&channel);
     let banner = |route: &str| {
         with(
@@ -277,21 +257,18 @@ fn over_a_jump_route_the_banner_names_the_end_to_check_and_asks_how_long_to_use_
     .unwrap_or_else(|e| panic!("{e}: {:?}", app.screen().texts()));
 
     app.press("id:mosh-returnpath-switch-ssh").unwrap();
-    assert_eq!(next_intent(&heard)["ev"], "dialog-anchor");
-    assert!(common::wait_dialog(&mut app), "the sheet never asked");
-    let dialog = app.pending_dialog().cloned().expect("the sheet asks");
-    assert_eq!(dialog.title.as_deref(), Some("Use SSH?"));
-    let texts: Vec<_> = dialog.buttons.iter().map(|b| b.text.clone()).collect();
-    assert_eq!(texts, ["This time only", "From now on", "Cancel"]);
-    app.answer_dialog(nsh_testing::DialogAnswer::Press("This time only".into()))
-        .unwrap();
+    app.wait_for("id:confirm-sheet")
+        .expect("the sheet never asked");
+    assert!(app.screen().shows("Use SSH?"));
+    assert!(app.screen().shows("This time only"));
+    assert!(app.screen().shows("From now on"));
+    app.press("id:confirm-sheet-action-once").unwrap();
     assert_eq!(next_intent(&heard), json!({"ev": "banner-action"}));
 
     app.press("id:mosh-returnpath-switch-ssh").unwrap();
-    assert_eq!(next_intent(&heard)["ev"], "dialog-anchor");
-    assert!(common::wait_dialog(&mut app), "the sheet never asked");
-    app.answer_dialog(nsh_testing::DialogAnswer::Press("From now on".into()))
-        .unwrap();
+    app.wait_for("id:confirm-sheet")
+        .expect("the sheet never asked");
+    app.press("id:confirm-sheet-action-always").unwrap();
     assert_eq!(next_intent(&heard), json!({"ev": "switch-transport"}));
 
     // Not through a jump host: the banner's action stays the plain one.

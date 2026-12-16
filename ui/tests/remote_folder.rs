@@ -187,16 +187,14 @@ fn a_menu_renames_after_asking_and_deletes_after_the_sheet() {
         &channel,
         r#"{"op":"act","action":"delete","path":"/srv/work/logs"}"#,
     );
-    assert!(wait_dialog(&mut app), "the sheet never asked");
-    let dialog = app.pending_dialog().cloned().expect("the sheet asks");
-    assert!(dialog.sheet);
-    assert_eq!(dialog.title.as_deref(), Some("Delete logs?"));
-    assert_eq!(
-        dialog.message.as_deref(),
-        Some("“logs” and everything in it will be deleted from the host.")
+    app.wait_for("id:confirm-sheet")
+        .expect("the sheet never asked");
+    assert!(app.screen().shows("Delete logs?"));
+    assert!(
+        app.screen()
+            .shows("“logs” and everything in it will be deleted from the host.")
     );
-    app.answer_dialog(DialogAnswer::Press("Delete".into()))
-        .unwrap();
+    app.press("id:confirm-sheet-action-delete").unwrap();
     assert_eq!(
         next(&heard),
         json!({"ev": "delete", "path": "/srv/work/logs"})

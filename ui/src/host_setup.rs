@@ -78,8 +78,8 @@ use crate::{
     nav_bar::{self, BarMetrics},
     screen::Screen,
     ui::{
-        alert::{AlertDialogOptions, alert_dialog},
         button::{Variant, button},
+        confirm::{ConfirmAction, ConfirmController, ConfirmSheet},
         control::{option, select},
         empty::{empty, loaded},
         icon::Tone,
@@ -365,12 +365,14 @@ pub fn HostSetupScreen(props: ScreenProps) -> impl IntoElement {
             pending.set(None);
         }
     });
+    let confirm_sheet = ConfirmController::new();
     let steps = Steps {
         state,
         pending,
         tell: tell.clone(),
+        confirm: confirm_sheet,
     };
-    ask_before_installing(state, tell.clone());
+    ask_before_installing(state, tell.clone(), confirm_sheet);
     let body = {
         let steps = steps.clone();
         move || {
@@ -417,6 +419,7 @@ pub fn HostSetupScreen(props: ScreenProps) -> impl IntoElement {
             on_back: Box::new(|| {}),
             scrolled,
         }))
+        .child(confirm_sheet.overlay())
 }
 
 /// What tells the host `event` (`{"ev": …}`), if the page has a channel.
@@ -431,7 +434,7 @@ fn tell_host(channel: Option<Arc<Channel>>) -> Tell {
 /// The core's question before installing status scripts for an agent the
 /// host doesn't have (`confirm`), asked once in the system's alert: Install
 /// Anyway tells `install-hooks-anyway`, anything else `dismiss`.
-fn ask_before_installing(state: State, tell: Tell) {
+fn ask_before_installing(state: State, tell: Tell, confirm_sheet: ConfirmController) {
     let asked = stored(None::<String>);
     effect(move || {
         let question = read(state, |s| s.confirm.clone());
@@ -445,19 +448,15 @@ fn ask_before_installing(state: State, tell: Tell) {
         asked.replace(Some(why.clone()));
         let name =
             state.with_untracked(|s| s.as_ref().map(|s| s.agent.name.clone()).unwrap_or_default());
-        let answer = alert_dialog()
-            .title(t!("%@ isn't on this host", arg1 = name))
-            .description(why)
-            .action("install", t!("Install Anyway"))
-            .cancel("cancel", t!("Cancel"))
-            .show();
+        let sheet = ConfirmSheet::new(t!("%@ isn't on this host", arg1 = name), t!("Cancel"))
+            .message(why)
+            .symbol("terminal")
+            .action(ConfirmAction::new("install", t!("Install Anyway")));
         let tell = tell.clone();
-        drop(spawn(async move {
-            let yes = answer
-                .await
-                .is_ok_and(|r| r.action.as_deref() == Some("install"));
+        confirm_sheet.ask(sheet, move |choice| {
+            let yes = choice.as_deref() == Some("install");
             tell(json!({"ev": if yes { "install-hooks-anyway" } else { "dismiss" }}));
-        }));
+        });
     });
 }
 
@@ -625,6 +624,7 @@ struct Steps {
     state: State,
     pending: Signal<Option<&'static str>>,
     tell: Tell,
+    confirm: ConfirmController,
 }
 
 impl Steps {
@@ -643,6 +643,7 @@ impl Steps {
             state,
             pending,
             tell,
+            ..
         } = self.clone();
         let running = Rc::new(move || {
             let active = if ev == "setup-all" {
@@ -986,23 +987,24 @@ fn push_section(steps: Steps, paired: bool) -> AnyElement {
 /// Remove Moshpit from this host (B375): a destructive row that asks
 /// first, in the system's alert, saying what goes.
 fn remove_section(steps: Steps) -> AnyElement {
-    let Steps { state, tell, .. } = steps;
+    let Steps {
+        state,
+        tell,
+        confirm,
+        ..
+    } = steps;
     section()
         .row(
             row(t!("Remove Moshpit from this host"))
                 .tone(RowTone::Destructive)
                 .disabled(move || working(state))
                 .on_press(move || {
-                    let answer = remove_question().show();
                     let tell = tell.clone();
-                    drop(spawn(async move {
-                        if answer
-                            .await
-                            .is_ok_and(|r| r.action.as_deref() == Some("remove"))
-                        {
+                    confirm.ask(remove_question(), move |choice| {
+                        if choice.as_deref() == Some("remove") {
                             tell(json!({"ev": "remove-everything"}));
                         }
-                    }));
+                    });
                 })
                 .test_id("hostsetup-remove-everything"),
         )
@@ -1011,14 +1013,13 @@ fn remove_section(steps: Steps) -> AnyElement {
 
 /// What Remove Moshpit from this host asks first: what goes, and what
 /// stays.
-pub fn remove_question() -> AlertDialogOptions {
-    alert_dialog()
-        .title(t!("Remove Moshpit from this host?"))
-        .description(t!(
+pub fn remove_question() -> ConfirmSheet {
+    ConfirmSheet::new(t!("Remove Moshpit from this host?"), t!("Cancel"))
+        .message(t!(
             "Moshpit's hooks come out of every agent's config, and this phone's pairing is removed. If no other phone is paired with this host, ~/.moshpit goes too. Everything else in the agents' configs stays."
         ))
-        .destructive("remove", t!("Remove"))
-        .cancel("cancel", t!("Cancel"))
+        .symbol("trash.fill")
+        .action(ConfirmAction::destructive("remove", t!("Remove")))
 }
 
 // --- Tests ---------------------------------------------------------------------------------

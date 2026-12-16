@@ -529,6 +529,8 @@ pub(crate) struct Ctx {
     pub pictures: Signal<HashMap<String, Vec<String>>>,
     /// The pictures of the panes either side, for the swipe's strip.
     pub swipe_pictures: Signal<HashMap<String, Vec<String>>>,
+    /// Shared floating confirmation sheet overlay controller.
+    pub confirm: crate::ui::confirm::ConfirmController,
 }
 
 impl Ctx {
@@ -650,6 +652,7 @@ pub fn TerminalScreen(props: ScreenProps) -> impl IntoElement {
         overview_scope: signal(overview::Scope::default()),
         pictures: signal(HashMap::new()),
         swipe_pictures: signal(HashMap::new()),
+        confirm: crate::ui::confirm::ConfirmController::new(),
     };
     let prompts = prompt::Prompts::default();
     shortcuts::bind(&ctx, &keys);
@@ -659,6 +662,7 @@ pub fn TerminalScreen(props: ScreenProps) -> impl IntoElement {
     let panes = overview::model(&ctx);
     overview::tell_open(&ctx);
     overview::ask_pictures(&ctx, panes);
+    let confirm = ctx.confirm;
     {
         let ctx = ctx.clone();
         let prompts = prompts.clone();
@@ -781,6 +785,7 @@ pub fn TerminalScreen(props: ScreenProps) -> impl IntoElement {
         .child(diagnostics::popover(ctx.clone()))
         // Over everything while it is open.
         .child(overview::overview(ctx, panes, prompts))
+        .child(confirm.overlay())
 }
 
 /// What tells the host `intent`, if the page has a channel.

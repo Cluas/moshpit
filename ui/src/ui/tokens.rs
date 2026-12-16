@@ -181,6 +181,7 @@ fn fixed() -> Vec<(&'static str, Rgba, Rgba)> {
             alpha(0xFBBF24, 0.16),
         ),
         ("destructive", rgb(0xD93A3F), rgb(0xE5484D)),
+        ("destructive-foreground", rgb(WHITE), rgb(WHITE)),
         ("destructive-text", rgb(0xBC262C), rgb(0xFF7B7B)),
         (
             "destructive-soft",
@@ -965,6 +966,7 @@ mod tests {
             "agent-amber",
             "agent-amber-soft",
             "destructive",
+            "destructive-foreground",
             "destructive-text",
             "destructive-soft",
             "terminal-bg",

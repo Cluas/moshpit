@@ -28,8 +28,8 @@ use crate::{
     connection_form::JumpRoute,
     face::Design,
     ui::{
-        alert::alert_dialog,
         button::{CAPSULE_PRESSED, IconButtonSize, IconVariant, icon_button},
+        confirm::{ConfirmAction, ConfirmSheet},
         icon::{IconSize, Tone, icon},
         motion::Duration as Motion,
         status::{Status, status_dot},
@@ -490,59 +490,51 @@ fn pill(ctx: Ctx) -> AnyElement {
 /// `answered` runs once the sheet is answered (the jump-host notice goes
 /// then: gone sooner, it would take the pending answer with it).
 pub(crate) fn pick_udp_route(ctx: &Ctx, answered: impl FnOnce() + 'static) {
-    ctx.ask(Intent::DialogAnchor("pill"));
-    let answer = alert_dialog()
-        .title(t!("Use mosh over UDP?"))
-        .description(t!(
+    let sheet = ConfirmSheet::new(t!("Use mosh over UDP?"), t!("Cancel"))
+        .message(t!(
             "Pick how mosh's UDP gets to this host. You can change it later in the connection's settings, under MOSH."
         ))
-        .action_sheet()
-        .action(JumpRoute::Direct.id(), JumpRoute::Direct.title())
-        .action(JumpRoute::ViaJump.id(), JumpRoute::ViaJump.title())
-        .cancel("cancel", t!("Cancel"))
-        .show();
+        .symbol("antenna.radiowaves.left.and.right")
+        .action(
+            ConfirmAction::new(JumpRoute::Direct.id(), JumpRoute::Direct.title()).symbol("bolt"),
+        )
+        .action(
+            ConfirmAction::new(JumpRoute::ViaJump.id(), JumpRoute::ViaJump.title())
+                .symbol("arrow.triangle.branch"),
+        );
     let ctx = ctx.clone();
-    drop(spawn(async move {
-        let picked = answer
-            .await
-            .ok()
-            .and_then(|r| r.action)
-            .and_then(|id| JumpRoute::named(&id));
-        if let Some(route) = picked {
+    let answered = std::cell::RefCell::new(Some(answered));
+    ctx.confirm.ask(sheet, move |choice| {
+        if let Some(route) = choice.as_deref().and_then(JumpRoute::named) {
             ctx.ask(Intent::JumpRoute(route));
         }
-        answered();
-    }));
+        if let Some(done) = answered.borrow_mut().take() {
+            done();
+        }
+    });
 }
 
 /// The banner's "Use SSH" through a jump host, mosh's UDP on a route of
 /// its own: this time only (the banner's action, a one-shot reconnect), or
 /// from now on (the route goes back to SSH, as the pill's switch does).
 pub(crate) fn confirm_ssh_for_now_or_good(ctx: &Ctx) {
-    ctx.ask(Intent::DialogAnchor("pill"));
-    let answer = alert_dialog()
-        .title(t!("Use SSH?"))
-        .description(t!(
+    let sheet = ConfirmSheet::new(t!("Use SSH?"), t!("Cancel"))
+        .message(t!(
             "Reconnects this session over SSH, through the jump host."
         ))
-        .action_sheet()
-        .action("once", t!("This time only"))
-        .action("always", t!("From now on"))
-        .cancel("cancel", t!("Cancel"))
-        .show();
+        .symbol("arrow.left.arrow.right")
+        .action(ConfirmAction::new("once", t!("This time only")).symbol("clock"))
+        .action(ConfirmAction::new("always", t!("From now on")).symbol("checkmark.circle"));
     let ctx = ctx.clone();
-    drop(spawn(async move {
-        match answer.await.ok().and_then(|r| r.action).as_deref() {
+    ctx.confirm
+        .ask(sheet, move |choice| match choice.as_deref() {
             Some("once") => ctx.ask(Intent::BannerAction),
             Some("always") => ctx.ask(Intent::Transport),
             _ => {}
-        }
-    }));
+        });
 }
 
-/// The pill's question (`confirmationDialog`): switch to the other
-/// transport? A tap alone never reconnects. On the iPad the host hangs the
-/// sheet's popover from the pill.
+/// The pill's question: switch to the other transport? A tap alone never reconnects.
 pub(crate) fn confirm_switch(ctx: &Ctx) {
     // Behind a jump host there is nothing to switch to: say why, and leave
     // the saved protocol alone.
@@ -555,23 +547,16 @@ pub(crate) fn confirm_switch(ctx: &Ctx) {
     } else {
         "Mosh"
     };
-    ctx.ask(Intent::DialogAnchor("pill"));
-    let answer = alert_dialog()
-        .title(t!("Switch to %@?", arg1 = target))
-        .description(t!("Reconnects this session over %@.", arg1 = target))
-        .action_sheet()
-        .action("switch", t!("Switch"))
-        .cancel("cancel", t!("Cancel"))
-        .show();
+    let sheet = ConfirmSheet::new(t!("Switch to %@?", arg1 = target), t!("Cancel"))
+        .message(t!("Reconnects this session over %@.", arg1 = target))
+        .symbol("arrow.left.arrow.right")
+        .action(ConfirmAction::new("switch", t!("Switch")).symbol("arrow.triangle.2.circlepath"));
     let ctx = ctx.clone();
-    drop(spawn(async move {
-        if answer
-            .await
-            .is_ok_and(|r| r.action.as_deref() == Some("switch"))
-        {
+    ctx.confirm.ask(sheet, move |choice| {
+        if choice.as_deref() == Some("switch") {
             ctx.ask(Intent::Transport);
         }
-    }));
+    });
 }
 
 // --- The breadcrumb ------------------------------------------------------------

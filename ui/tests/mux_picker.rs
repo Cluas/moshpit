@@ -9,7 +9,7 @@ mod common;
 
 use common::{hear, next, post, quiet, start, zh_hans};
 use moshpit_ui::screen::{Params, Screen};
-use nsh_testing::{DialogAnswer, Headless};
+use nsh_testing::Headless;
 use serde_json::{Value, json};
 
 fn windows(mux: &str) -> Value {
@@ -27,8 +27,7 @@ fn windows(mux: &str) -> Value {
 }
 
 fn open(params: Params) -> (common::App, std::sync::Arc<moshpit_ui::channel::Channel>) {
-    let (mut app, channel) = start(Screen::MuxPicker, params, "mux-picker");
-    app.answer_dialogs_myself();
+    let (app, channel) = start(Screen::MuxPicker, params, "mux-picker");
     (app, channel)
 }
 
@@ -286,25 +285,30 @@ fn a_kill_asks_on_the_action_sheet_first() {
         &channel,
         &json!({"op": "act", "action": "kill", "id": "@1"}),
     );
-    assert!(common::wait_dialog(&mut app), "the sheet never asked");
-    let dialog = app.pending_dialog().cloned().expect("the sheet asks");
-    assert!(dialog.sheet);
-    assert_eq!(
-        dialog.title.as_deref(),
-        Some("Close tab 1: agents? Every pane in it dies.")
+    app.wait_for("id:confirm-sheet")
+        .expect("the sheet never asked");
+    assert!(app.screen().shows("Close “1: agents”?"));
+    assert!(app.screen().shows("2 panes"));
+    assert!(
+        app.screen()
+            .shows("Everything running inside this tab stops immediately.")
     );
-    let texts: Vec<_> = dialog.buttons.iter().map(|b| b.text.clone()).collect();
-    assert_eq!(texts, ["Close Tab", "Cancel"]);
-    app.answer_dialog(DialogAnswer::Press("Cancel".into()))
-        .unwrap();
+    assert!(app.screen().shows("Close Tab"));
+    assert!(
+        app.screen()
+            .matches("id:confirm-sheet-action-kill")
+            .unwrap()
+    );
+    assert!(app.screen().matches("id:confirm-sheet-cancel").unwrap());
+    app.press("id:confirm-sheet-cancel").unwrap();
     quiet(&heard);
     show(
         &mut app,
         &channel,
         &json!({"op": "act", "action": "kill", "id": "@1"}),
     );
-    app.answer_dialog(DialogAnswer::Press("Close Tab".into()))
-        .unwrap();
+    app.wait_for("id:confirm-sheet").unwrap();
+    app.press("id:confirm-sheet-action-kill").unwrap();
     assert_eq!(next(&heard), json!({"ev": "kill", "id": "@1"}));
 }
 
