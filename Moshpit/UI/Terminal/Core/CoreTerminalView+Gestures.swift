@@ -53,6 +53,8 @@ final class CoreTermGestureState {
     /// program with the mouse gets its wheel there, the coast after the
     /// lift too, until the next drag (B578).
     var wheelAim: (col: Int, row: Int)?
+    /// An in-flight tap-to-resolve path probe so repeated taps supersede it.
+    var pathResolveTask: Task<Void, Never>?
 }
 
 /// The coast's refresh, without the link keeping the view.
@@ -345,6 +347,21 @@ extension CoreTerminalView: UIGestureRecognizerDelegate, UIEditMenuInteractionDe
                 surfaceDelegate?.surface(self, openLink: link)
             }
         default:
+            if !tap.keyboard, let links = pathLinks, let candidate = pathCandidate(at: cell) {
+                gestures.pathResolveTask?.cancel()
+                let tappedCell = cell
+                gestures.pathResolveTask = Task { @MainActor [weak self, weak links] in
+                    guard let self, let links else { return }
+                    if let path = await links.resolveImmediately(candidate) {
+                        guard !Task.isCancelled else { return }
+                        Log.input.notice("core term: resolved path tap")
+                        self.surfaceDelegate?.surface(self, openLink: RemotePathLink.url(for: path))
+                    } else if !Task.isCancelled {
+                        self.surfaceDelegate?.surface(self, click: tappedCell.col, row: tappedCell.row)
+                    }
+                }
+                return
+            }
             if tap.keyboard, !isFirstResponder { _ = becomeFirstResponder() }
             surfaceDelegate?.surface(self, click: cell.col, row: cell.row)
         }

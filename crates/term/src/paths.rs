@@ -178,7 +178,7 @@ fn runs(cells: &[&str], rules: &Rules) -> Vec<Candidate> {
 /// at the accent and offered as "é/menu.png" and "/menu.png". Scripts
 /// written without spaces (CJK, Thai) still end the run: there prose runs
 /// straight into a path, and the heads and tails sort that out.
-fn is_path(cell: &str) -> bool {
+pub(crate) fn is_path(cell: &str) -> bool {
     let b = cell.as_bytes();
     if b.len() == 1 {
         return b[0].is_ascii_alphanumeric() || b"._@+-/~".contains(&b[0]);
@@ -198,7 +198,7 @@ fn is_spaced_letter(c: char) -> bool {
 }
 
 /// A wide (CJK) letter or digit: part of a name.
-fn is_wide_name(cell: &str) -> bool {
+pub(crate) fn is_wide_name(cell: &str) -> bool {
     !cell.is_ascii()
         && cell
             .chars()

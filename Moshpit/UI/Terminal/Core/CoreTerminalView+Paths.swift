@@ -57,16 +57,28 @@ extension CoreTerminalView {
         pathPassFraming = false
     }
 
+    /// The unconfirmed path candidate under `cell` (or nil when already linked
+    /// or not on a candidate).
+    func pathCandidate(at cell: (col: Int, row: Int)) -> TerminalPathScanner.Candidate? {
+        guard let term,
+              let line = mp_term_path_candidate_at(term, UInt16(clamping: cell.row), UInt16(clamping: cell.col))
+        else { return nil }
+        defer { mp_string_free(line) }
+        return Self.parseCandidateLine(Substring(String(cString: line)))
+    }
+
     /// The core's candidate lines ("F|D<tab>token"), the string freed.
     static func pathCandidates(_ lines: UnsafeMutablePointer<CChar>?) -> [TerminalPathScanner.Candidate] {
         guard let lines else { return [] }
         defer { mp_string_free(lines) }
-        return String(cString: lines).split(separator: "\n").compactMap { line in
-            let parts = line.split(separator: "\t", maxSplits: 1)
-            guard parts.count == 2, parts[0] == "F" || parts[0] == "D" else { return nil }
-            let token = String(parts[1])
-            return TerminalPathScanner.Candidate(token: token, offset: 0, length: token.count,
-                                                 directoryOnly: parts[0] == "D")
-        }
+        return String(cString: lines).split(separator: "\n").compactMap(parseCandidateLine)
+    }
+
+    private static func parseCandidateLine(_ line: Substring) -> TerminalPathScanner.Candidate? {
+        let parts = line.split(separator: "\t", maxSplits: 1)
+        guard parts.count == 2, parts[0] == "F" || parts[0] == "D" else { return nil }
+        let token = String(parts[1])
+        return TerminalPathScanner.Candidate(token: token, offset: 0, length: token.count,
+                                             directoryOnly: parts[0] == "D")
     }
 }

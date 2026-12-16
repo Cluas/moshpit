@@ -565,6 +565,82 @@ struct RemotePathLinksTests {
         clock += RemotePathLinks.missRetry + 1
         #expect(links.resolvedPath(for: candidate("out/a.png")) == nil)
         await settle(links)
-        #expect(links.resolvedPath(for: candidate("out/a.png")) == "/r/out/a.png")
+        let resolved = links.resolvedPath(for: candidate("out/a.png"))
+        #expect(resolved == "/r/out/a.png")
+    }
+
+    @Test("miss retries follow graduated 4s -> 12s -> 30s backoff")
+    func missUsesGraduatedBackoff() async throws {
+        var clock = Date(timeIntervalSince1970: 1000)
+        let fake = FakeProbe()
+        let links = RemotePathLinks(workingDirectory: { "/r" }, probe: { fake.run($0, $1) },
+                                    now: { clock })
+        let target = candidate("out/a.png")
+        _ = links.resolvedPath(for: target)
+        try await Task.sleep(for: .milliseconds(450))
+        #expect(fake.calls.count == 1)
+
+        // Still inside 4s first retry window.
+        clock += 3
+        let beforeFirst = links.resolvedPath(for: target)
+        #expect(beforeFirst == nil)
+        try await Task.sleep(for: .milliseconds(450))
+        #expect(fake.calls.count == 1)
+
+        // Past 4s -> 2nd probe runs.
+        clock += 2
+        _ = links.resolvedPath(for: target)
+        try await Task.sleep(for: .milliseconds(450))
+        #expect(fake.calls.count == 2)
+
+        // Inside 12s second retry window.
+        clock += 10
+        _ = links.resolvedPath(for: target)
+        try await Task.sleep(for: .milliseconds(450))
+        #expect(fake.calls.count == 2)
+
+        // Past 12s -> 3rd probe runs.
+        clock += 3
+        _ = links.resolvedPath(for: target)
+        try await Task.sleep(for: .milliseconds(450))
+        #expect(fake.calls.count == 3)
+
+        // Inside 30s third retry window.
+        clock += 20
+        _ = links.resolvedPath(for: target)
+        try await Task.sleep(for: .milliseconds(450))
+        #expect(fake.calls.count == 3)
+
+        // Past 30s -> 4th probe succeeds.
+        fake.table = ["out/a.png": .init(path: "/r/out/a.png", isDirectory: false)]
+        clock += 11
+        _ = links.resolvedPath(for: target)
+        try await Task.sleep(for: .milliseconds(450))
+        let resolved = links.resolvedPath(for: target)
+        #expect(fake.calls.count == 4)
+        #expect(resolved == "/r/out/a.png")
+    }
+
+    @Test("tapping an unconfirmed candidate bypasses cooldown and notifies")
+    func resolveImmediatelyBypassesMissCooldown() async throws {
+        var clock = Date(timeIntervalSince1970: 1000)
+        let fake = FakeProbe()
+        let links = RemotePathLinks(workingDirectory: { "/r" }, probe: { fake.run($0, $1) },
+                                    now: { clock })
+        let target = candidate("out/a.png")
+        _ = links.resolvedPath(for: target)
+        try await Task.sleep(for: .milliseconds(450))
+        #expect(fake.calls.count == 1)
+
+        var notified = false
+        links.onResolved = { notified = true }
+        fake.table = ["out/a.png": .init(path: "/r/out/a.png", isDirectory: false)]
+        clock += 1
+        let path = await links.resolveImmediately(target)
+        let cached = links.resolvedPath(for: target)
+        #expect(path == "/r/out/a.png")
+        #expect(cached == "/r/out/a.png")
+        #expect(notified)
+        #expect(fake.calls.count == 2)
     }
 }

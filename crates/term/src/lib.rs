@@ -1830,7 +1830,8 @@ impl Terminal {
                     || frame_row
                         .cells
                         .iter()
-                        .any(|c| c.ch == '/' as u32 || c.ch == '.' as u32))
+                        .any(|c| c.ch == '/' as u32 || c.ch == '.' as u32)
+                    || self.may_hold_path_tail(row))
             {
                 for (a, b) in self.path_link_cols(row) {
                     for c in a..=b.min(cols as usize - 1) {
@@ -3064,6 +3065,189 @@ impl Terminal {
         }
     }
 
+    /// Whether row `row` may continue a path hard-wrapped on `row - 1`
+    /// (no soft wrap on `row - 1`, and `row - 1` contains a path separator or break).
+    fn may_hold_path_tail(&self, row: StableRowIndex) -> bool {
+        row > self.first_row()
+            && self
+                .with_line(row - 1, |l| {
+                    !l.last_cell_was_wrapped()
+                        && l.visible_cells()
+                            .any(|c| matches!(c.str(), "/" | "-" | "_"))
+                })
+                .unwrap_or(false)
+    }
+
+    /// Checks whether `next_row` may continue a path that hard-wrapped at the
+    /// end of `head`, returning its leading indent width and soft-wrapped line.
+    fn path_join_candidate(
+        &self,
+        head: &select::LogicalLine,
+        next_row: StableRowIndex,
+    ) -> Option<(usize, select::LogicalLine)> {
+        let rules = self.path_rules.as_ref()?;
+        let prev_last = head.last_row()?;
+        if next_row != prev_last + 1 || self.wraps(prev_last) {
+            return None;
+        }
+        let cells = head.cells();
+        let end = cells.iter().rposition(|s| !s.trim().is_empty())? + 1;
+        let mut start = end;
+        while start > 0
+            && (paths::is_path(cells[start - 1]) || paths::is_wide_name(cells[start - 1]))
+        {
+            start -= 1;
+        }
+        if start == end {
+            return None;
+        }
+        let head_tail: String = cells[start..end].concat();
+        if !head_tail.contains('/')
+            || head_tail
+                .get(..7)
+                .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+            || head_tail
+                .get(..8)
+                .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+            || rules.previewable(&head_tail)
+        {
+            return None;
+        }
+        let (_, _, last_col) = head.cell(end - 1)?;
+        let last_col_end = last_col + 1;
+        let ends_with_sep = head_tail.ends_with(['/', '-', '_', '.']);
+
+        let next_line = self.logical_line_of(next_row)?;
+        let next_cells = next_line.cells();
+        let first_idx = (0..next_cells.len()).find(|&idx| {
+            next_line
+                .cell(idx)
+                .is_some_and(|(r, _, _)| r == next_row && !next_cells[idx].trim().is_empty())
+        })?;
+        let indent_cols = next_line.cell(first_idx)?.1;
+        if indent_cols > 8 {
+            return None;
+        }
+        let mut k = first_idx;
+        while k < next_cells.len()
+            && (paths::is_path(next_cells[k]) || paths::is_wide_name(next_cells[k]))
+        {
+            k += 1;
+        }
+        if k == first_idx {
+            return None;
+        }
+        let cont_head: String = next_cells[first_idx..k].concat();
+        if cont_head.starts_with('/')
+            || cont_head.starts_with("~/")
+            || cont_head.starts_with("./")
+            || cont_head.starts_with("../")
+            || cont_head
+                .get(..7)
+                .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+            || cont_head
+                .get(..8)
+                .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+        {
+            return None;
+        }
+        let followed_by_space = k >= next_cells.len() || next_cells[k].trim().is_empty();
+        if cont_head == "-"
+            || (followed_by_space
+                && (cont_head == "*"
+                    || cont_head
+                        .strip_suffix('.')
+                        .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))))
+        {
+            return None;
+        }
+
+        let cols = self.size().0 as usize;
+        let wrapped_by_width = last_col_end >= cols.saturating_sub(14)
+            || (ends_with_sep
+                && last_col_end + cont_head.chars().count() >= cols.saturating_sub(12).min(72));
+        wrapped_by_width.then_some((indent_cols, next_line))
+    }
+
+    /// Commits hard-wrapped path joins only when every joined seam is bridged
+    /// by a previewable file, a trailing-slash directory, or a host-confirmed
+    /// path link (preventing hyphenated prose breaks from merging).
+    fn path_seams_valid(
+        &self,
+        line: &select::LogicalLine,
+        seams: &[StableRowIndex],
+        rules: &paths::Rules,
+    ) -> bool {
+        let cells = line.cells();
+        let urls = links::detect(&line.text);
+        let candidates = paths::scan(&cells, rules);
+        seams.iter().all(|&seam_row| {
+            candidates.iter().any(|c| {
+                !self.linked_already(line, &urls, c.cells.start)
+                    && line
+                        .cell(c.cells.start)
+                        .is_some_and(|(r, _, _)| r < seam_row)
+                    && c.cells
+                        .end
+                        .checked_sub(1)
+                        .and_then(|last| line.cell(last))
+                        .is_some_and(|(r, _, _)| r >= seam_row)
+                    && (rules.previewable(&c.token)
+                        || c.token.ends_with('/')
+                        || self
+                            .path_links
+                            .contains_key(&(c.directory_only, c.token.clone())))
+            })
+        })
+    }
+
+    /// The logical line around stable row `row` for path scanning and link
+    /// resolution, joining both soft-wrapped rows and indented hard-wrapped
+    /// path continuations (up to `MAX_LINK_ROWS` either way).
+    fn path_logical_line_of(&self, row: StableRowIndex) -> Option<select::LogicalLine> {
+        let base = self.logical_line_of(row)?;
+        let Some(rules) = &self.path_rules else {
+            return Some(base);
+        };
+        let mut starts = vec![base];
+        for _ in 0..MAX_LINK_ROWS {
+            let first = starts.last().map_or(row, |l| l.rows.0);
+            if first <= self.first_row() {
+                break;
+            }
+            let Some(prev) = self.logical_line_of(first - 1) else {
+                break;
+            };
+            if prev.last_row().is_none_or(|last| self.wraps(last)) {
+                break;
+            }
+            starts.push(prev);
+        }
+
+        for head in starts.into_iter().rev() {
+            let mut best = head.clone();
+            let mut cur = head;
+            let mut seams = Vec::new();
+            for _ in 0..MAX_LINK_ROWS {
+                let Some(next_row) = cur.last_row().map(|r| r + 1) else {
+                    break;
+                };
+                let Some((indent, tail)) = self.path_join_candidate(&cur, next_row) else {
+                    break;
+                };
+                cur.append_continuation_line(&tail, indent);
+                seams.push(next_row);
+                if self.path_seams_valid(&cur, &seams, rules) {
+                    best = cur.clone();
+                }
+            }
+            if best.rows.0 <= row && row <= best.rows.1 {
+                return Some(best);
+            }
+        }
+        self.logical_line_of(row)
+    }
+
     /// The path candidates on screen, each once, in order, for the host to
     /// confirm: (token, folder only). Not one whose first cell is already a
     /// link (OSC 8, a URL), nor one inside a confirmed path before it (the
@@ -3077,7 +3261,7 @@ impl Terminal {
         let bottom = top + self.size().1 as StableRowIndex;
         let mut row = top;
         while row < bottom {
-            let Some(line) = self.logical_line_of(row) else {
+            let Some(line) = self.path_logical_line_of(row) else {
                 row += 1;
                 continue;
             };
@@ -3180,7 +3364,7 @@ impl Terminal {
     /// The columns of stable row `row` a confirmed path covers, as
     /// (first, last) runs.
     fn path_link_cols(&self, row: StableRowIndex) -> Vec<(usize, usize)> {
-        let Some(line) = self.logical_line_of(row) else {
+        let Some(line) = self.path_logical_line_of(row) else {
             return Vec::new();
         };
         let mut out = Vec::new();
@@ -3198,7 +3382,7 @@ impl Terminal {
 
     /// A confirmed path under stable row `r`, column `c`: its URI and runs.
     fn path_link_at(&self, r: StableRowIndex, c: usize) -> Option<(String, Vec<SpanRun>)> {
-        let line = self.logical_line_of(r)?;
+        let line = self.path_logical_line_of(r)?;
         for (cells, uri) in self.path_spans(&line) {
             let under = cells.clone().any(|k| {
                 line.cell(k)
@@ -3218,6 +3402,36 @@ impl Terminal {
                 }
             }
             return Some((uri, runs));
+        }
+        None
+    }
+
+    /// The unconfirmed path candidate under viewport `(row, col)`, if any.
+    /// Returns `None` when rules are off or the cell already carries a link.
+    pub fn path_candidate_at(&self, row: u16, col: u16) -> Option<(String, bool)> {
+        let rules = self.path_rules.as_ref()?;
+        let (cols, rows) = self.size();
+        if row >= rows || col >= cols || self.link_at(row, col).is_some() {
+            return None;
+        }
+        let (stable_row, cell_col) = self.point(row, col);
+        let line = self.path_logical_line_of(stable_row)?;
+        if !line.text.contains(['/', '.']) {
+            return None;
+        }
+        let cells = line.cells();
+        let urls = links::detect(&line.text);
+        for c in paths::scan(&cells, rules) {
+            if self.linked_already(&line, &urls, c.cells.start) {
+                continue;
+            }
+            let under = c.cells.clone().any(|k| {
+                line.cell(k)
+                    .is_some_and(|(r, a, b)| r == stable_row && (a..=b).contains(&cell_col))
+            });
+            if under {
+                return Some((c.token, c.directory_only));
+            }
         }
         None
     }
