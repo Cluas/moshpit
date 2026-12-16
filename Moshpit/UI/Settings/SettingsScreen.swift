@@ -119,13 +119,24 @@ struct SettingsScreen: View {
         }
         // Setup runs over a live session: a connection that isn't connected
         // is offered Connect, which opens it.
-        .alert(Text("\(asking?.name ?? "") isn't connected"),
-               isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
-               presenting: asking) { host in
-            Button("Connect") { onConnect(host.id) }
-            Button("Cancel", role: .cancel) {}
-        } message: { _ in
-            Text("Setup runs on the host over a live session. Connect first, then set it up here.")
+        .onChange(of: asking?.id) { _, _ in
+            guard let host = asking else { return }
+            NSHConfirmation.present(
+                title: String(localized: "\(host.name) isn't connected"),
+                message: String(localized: "Setup runs on the host over a live session. Connect first, then set it up here."),
+                symbol: "bolt.horizontal.circle.fill",
+                isDestructiveHeader: false,
+                actions: [
+                    .init(title: String(localized: "Connect"), symbol: "bolt.fill") {
+                        asking = nil
+                        onConnect(host.id)
+                    },
+                ],
+                cancelTitle: String(localized: "Cancel"),
+                from: nil,
+                over: nil) {
+                    asking = nil
+                }
         }
         .appSheet(isPresented: $showFeedback) { FeedbackNSHPage() }
     }

@@ -50,8 +50,9 @@ enum NSHConfirmation {
                         cancelTitle: String = String(localized: "Cancel"),
                         from source: UIView?,
                         over page: UIView?,
+                        in targetWindow: UIWindow? = nil,
                         cancel: @escaping () -> Void) -> Bool {
-        let window = source?.window ?? page?.window ?? activeKeyWindow()
+        let window = targetWindow ?? source?.window ?? page?.window ?? activeKeyWindow()
         guard let window else { return false }
         let sheet = makeController(
             title: title,
@@ -699,7 +700,7 @@ private final class SheetActionButton: UIButton {
 }
 
 /// Semantic colors matching `ui/src/ui/tokens.rs` across light and dark appearances.
-private enum SheetPalette {
+enum SheetPalette {
     static let scrim = UIColor(
         light: UIColor.black.withAlphaComponent(0.34),
         dark: UIColor.black.withAlphaComponent(0.52))
@@ -720,6 +721,26 @@ private enum SheetPalette {
     static let contextBackground = UIColor(
         light: UIColor(red: 0xEC / 255, green: 0xEB / 255, blue: 0xE6 / 255, alpha: 1),
         dark: UIColor(red: 0x1E / 255, green: 0x22 / 255, blue: 0x2A / 255, alpha: 1))
+    static let inputBackground = UIColor(
+        light: UIColor(red: 0xF3 / 255, green: 0xF2 / 255, blue: 0xEE / 255, alpha: 1),
+        dark: UIColor(red: 0x1E / 255, green: 0x22 / 255, blue: 0x2A / 255, alpha: 1))
+    static var accentSolid: UIColor {
+        UIColor(Ink.accent)
+    }
+    static func onAccent(_ accent: UIColor) -> UIColor {
+        var (r, g, b, a): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
+        accent.getRed(&r, green: &g, blue: &b, alpha: &a)
+        let clamp = { (v: CGFloat) in min(1, max(0, Double(v))) }
+        let bg = (clamp(r), clamp(g), clamp(b))
+        if InkContrast.contrast((1, 1, 1), bg) >= 4.5 { return .white }
+        let ink = (0x16 / 255.0, 0x17 / 255.0, 0x1B / 255.0)
+        if InkContrast.contrast(ink, bg) >= 4.5 {
+            return UIColor(red: ink.0, green: ink.1, blue: ink.2, alpha: 1)
+        }
+        return InkContrast.contrast((1, 1, 1), bg) > InkContrast.contrast((0, 0, 0), bg)
+            ? .white
+            : .black
+    }
     static let secondaryButton = UIColor(
         light: UIColor(red: 0xF1 / 255, green: 0xF0 / 255, blue: 0xEC / 255, alpha: 1),
         dark: UIColor(red: 0x20 / 255, green: 0x24 / 255, blue: 0x2E / 255, alpha: 1))

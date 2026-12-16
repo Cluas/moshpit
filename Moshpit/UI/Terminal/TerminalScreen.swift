@@ -709,20 +709,64 @@ struct TerminalScreen: View {
         // first hook install edits the user's agent config and that write needs
         // a yes. "Not Now" asks again next app run; "Don't Ask" never does —
         // the Host Setup sheet stays available for a change of mind.
-        .alert(
-            String(localized: "Enable agent notifications on \(connection.displayName)?"),
-            isPresented: consentAlertPresented
-        ) {
-            consentAlertButtons
-        } message: {
-            consentAlertMessage
+        .onChange(of: consentNeeded, initial: true) { _, needed in
+            guard needed else { return }
+            NSHConfirmation.present(
+                title: String(localized: "Enable agent notifications on \(connection.displayName)?"),
+                message: String(localized: "Moshpit installs its hook scripts in ~/.moshpit and registers them in Claude Code's settings, so agents can reach you when they need you. Everything can be removed from Host Setup."),
+                symbol: "bell.badge.fill",
+                isDestructiveHeader: false,
+                actions: [
+                    .init(title: String(localized: "Enable"), symbol: "checkmark.circle.fill") {
+                        autoCare.grantConsent(connection)
+                    },
+                    .init(title: String(localized: "Don't Ask Again"), symbol: "bell.slash", destructive: true) {
+                        autoCare.decline(connection)
+                    },
+                ],
+                cancelTitle: String(localized: "Not Now"),
+                from: nil,
+                over: nil) {
+                    autoCare.dismissConsent()
+                }
         }
-        .alert(active?.viewModel.endedByServer == true
-                   ? String(localized: "Session ended") : String(localized: "Connection Error"),
-               isPresented: $showError) {
-            errorActions
-        } message: {
-            Text(active?.viewModel.errorMessage ?? "")
+        .onChange(of: showError) { _, shown in
+            guard shown else { return }
+            let endedByServer = active?.viewModel.endedByServer == true
+            let clearError = {
+                showError = false
+                active?.viewModel.errorMessage = nil
+            }
+            var actions: [NSHConfirmation.Action] = [
+                .init(
+                    title: endedByServer ? String(localized: "Reconnect") : String(localized: "Retry"),
+                    symbol: "arrow.clockwise") {
+                        clearError()
+                        reconnect()
+                    },
+            ]
+            if endedByServer || !wasEverLive {
+                actions.append(.init(
+                    title: String(localized: "Back to Home"),
+                    symbol: "house",
+                    destructive: true) {
+                        clearError()
+                        leave()
+                    })
+            }
+            NSHConfirmation.present(
+                title: endedByServer
+                    ? String(localized: "Session ended")
+                    : String(localized: "Connection Error"),
+                message: active?.viewModel.errorMessage,
+                symbol: endedByServer ? "power.circle" : "exclamationmark.triangle.fill",
+                isDestructiveHeader: !endedByServer,
+                actions: actions,
+                cancelTitle: String(localized: "Stay here"),
+                from: nil,
+                over: nil) {
+                    clearError()
+                }
         }
         .appSheet(item: installTargetBinding) { target in
             if let active {
@@ -889,25 +933,8 @@ struct TerminalScreen: View {
         carried
     }
 
-    private var consentAlertPresented: Binding<Bool> {
-        Binding(
-            get: { autoCare.needsConsent?.id == connection.id.uuidString },
-            set: { if !$0 { autoCare.dismissConsent() } })
-    }
-
-    @ViewBuilder
-    private var consentAlertButtons: some View {
-        Button(String(localized: "Enable")) {
-            autoCare.grantConsent(connection)
-        }
-        Button(String(localized: "Not Now"), role: .cancel) { autoCare.dismissConsent() }
-        Button(String(localized: "Don't Ask Again"), role: .destructive) {
-            autoCare.decline(connection)
-        }
-    }
-
-    private var consentAlertMessage: Text {
-        Text(String(localized: "Moshpit installs its hook scripts in ~/.moshpit and registers them in Claude Code's settings, so agents can reach you when they need you. Everything can be removed from Host Setup."))
+    private var consentNeeded: Bool {
+        autoCare.needsConsent?.id == connection.id.uuidString
     }
 
     private func presentHostSwitcherSheet() {
@@ -967,46 +994,6 @@ struct TerminalScreen: View {
         }
     }
 
-    /// The alert's buttons (P0-3: non-destructive recovery). Errors no longer
-    /// kick the user straight back to Home on a single OK tap: offer Retry +
-    /// Stay here (dropping into the interactive offline veil) and only include
-    /// Back to Home on a never-connected first connect or server-ended session.
-    @ViewBuilder
-    private var errorActions: some View {
-        if active?.viewModel.endedByServer == true {
-            Button(String(localized: "Reconnect")) {
-                showError = false
-                active?.viewModel.errorMessage = nil
-                reconnect()
-            }
-            Button(String(localized: "Stay here"), role: .cancel) {
-                showError = false
-                active?.viewModel.errorMessage = nil
-            }
-            Button(String(localized: "Back to Home"), role: .destructive) {
-                showError = false
-                active?.viewModel.errorMessage = nil
-                leave()
-            }
-        } else {
-            Button(String(localized: "Retry")) {
-                showError = false
-                active?.viewModel.errorMessage = nil
-                reconnect()
-            }
-            Button(String(localized: "Stay here"), role: .cancel) {
-                showError = false
-                active?.viewModel.errorMessage = nil
-            }
-            if !wasEverLive {
-                Button(String(localized: "Back to Home"), role: .destructive) {
-                    showError = false
-                    active?.viewModel.errorMessage = nil
-                    leave()
-                }
-            }
-        }
-    }
 
     /// What ``watchInstall()`` runs for: a new session, a degrade come or
     /// gone, the command run or copied again starts it over.

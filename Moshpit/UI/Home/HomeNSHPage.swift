@@ -290,18 +290,24 @@ struct HomeNSHActions {
     static func rename(title: String, currentName: String,
                        apply: @escaping (String) -> Void) -> ConnectionCard.Modal {
         ConnectionCard.Modal(kind: .input(ConnectionCard.InputRequest(
-            title: "\(title)", placeholder: "Name",
-            initialText: currentName, confirmLabel: "Rename",
-            refuses: refusal, apply: apply)))
+            title: title,
+            placeholder: String(localized: "Name"),
+            initialText: currentName,
+            confirmLabel: String(localized: "Rename"),
+            symbol: "pencil",
+            refuses: refusal,
+            apply: apply)))
     }
 
     /// The name-before-create card: blank lets the multiplexer name it
     /// (`apply` gets nil).
     static func create(noun: String, apply: @escaping (String?) -> Void) -> ConnectionCard.Modal {
         ConnectionCard.Modal(kind: .input(ConnectionCard.InputRequest(
-            title: "New \(noun)",
-            message: Text("Leave blank for an automatic name."),
-            placeholder: "Name (optional)", confirmLabel: "Create",
+            title: String(localized: "New \(noun)"),
+            message: String(localized: "Leave blank for an automatic name."),
+            placeholder: String(localized: "Name (optional)"),
+            confirmLabel: String(localized: "Create"),
+            symbol: "plus.circle.fill",
             refuses: refusal,
             apply: { typed in
                 let trimmed = typed.trimmingCharacters(in: .whitespacesAndNewlines)

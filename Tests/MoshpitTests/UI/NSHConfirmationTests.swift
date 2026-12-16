@@ -119,3 +119,99 @@ struct NSHConfirmationTests {
         #expect(cancelled == 1)
     }
 }
+
+@Suite("Signal Room input sheets render high-contrast keyboard-docked prompts")
+@MainActor
+struct SignalInputSheetTests {
+    @Test("builds input card with prefilled text, secure/content options, and accessible buttons")
+    func shapeAndAccessibility() {
+        var confirmed: [String] = []
+        var cancelled = 0
+        let controller = NSHTextPrompt.makeController(
+            title: "Rename Workspace",
+            message: "Pick a clear workspace title.",
+            symbol: "pencil",
+            placeholder: "Name",
+            initialText: "google",
+            confirmTitle: "Rename",
+            cancelTitle: "Cancel",
+            isSecure: false,
+            contentType: .oneTimeCode,
+            fieldAccessibilityIdentifier: "nsh-prompt-field",
+            onConfirm: { confirmed.append($0) },
+            onCancel: { cancelled += 1 })
+        _ = controller.view
+
+        let titleText = controller.titleLabel.text
+        let messageText = controller.messageLabel?.text
+        let initialValue = controller.textField.text
+        let fieldId = controller.textField.accessibilityIdentifier
+        let contentType = controller.textField.textContentType
+        let confirmLabel = controller.confirmButton.accessibilityLabel
+        let cancelLabel = controller.cancelButton.accessibilityLabel
+
+        #expect(controller.modalPresentationStyle == .overFullScreen)
+        #expect(titleText == "Rename Workspace")
+        #expect(messageText == "Pick a clear workspace title.")
+        #expect(initialValue == "google")
+        #expect(fieldId == "nsh-prompt-field")
+        #expect(contentType == .oneTimeCode)
+        #expect(confirmLabel == "Rename")
+        #expect(cancelLabel == "Cancel")
+
+        controller.textField.text = "search"
+        controller.triggerConfirm()
+        controller.triggerCancel()
+        #expect(confirmed == ["search"])
+        #expect(cancelled == 0)
+    }
+
+    @Test("inline validation blocks invalid confirm and clears once valid")
+    func inlineValidationKeepsCardOpenUntilValid() {
+        var confirmed: [String] = []
+        let controller = NSHTextPrompt.makeController(
+            title: "Rename Session",
+            placeholder: "Name",
+            initialText: "bad:name",
+            confirmTitle: "Rename",
+            validate: { text in
+                text.contains(":") ? "Names cannot include ':'." : nil
+            },
+            onConfirm: { confirmed.append($0) },
+            onCancel: {})
+        _ = controller.view
+
+        controller.triggerConfirm()
+        let firstErrorHidden = controller.errorLabel.isHidden
+        let firstErrorText = controller.errorLabel.text
+        let completedAfterInvalid = controller.isCompleted
+        #expect(!firstErrorHidden)
+        #expect(firstErrorText == "Names cannot include ':'.")
+        #expect(!completedAfterInvalid)
+        #expect(confirmed.isEmpty)
+
+        controller.textField.text = "clean-name"
+        controller.triggerConfirm()
+        let completedAfterValid = controller.isCompleted
+        #expect(completedAfterValid)
+        #expect(confirmed == ["clean-name"])
+    }
+
+    @Test("solid accent button label maintains WCAG AA contrast across theme accents")
+    func accentButtonContrast() {
+        let accents: [(Double, Double, Double)] = [
+            (0x5E / 255.0, 0x5C / 255.0, 0xE6 / 255.0),
+            (0x6C / 255.0, 0x6B / 255.0, 0xEF / 255.0),
+            (0xF5 / 255.0, 0xE6 / 255.0, 0x63 / 255.0),
+            (0x1A / 255.0, 0x23 / 255.0, 0x7E / 255.0),
+        ]
+        for (r, g, b) in accents {
+            let bg = UIColor(red: r, green: g, blue: b, alpha: 1)
+            let fg = SheetPalette.onAccent(bg)
+            var (fr, fgC, fb, fa): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
+            fg.getRed(&fr, green: &fgC, blue: &fb, alpha: &fa)
+            let ratio = InkContrast.contrast((Double(fr), Double(fgC), Double(fb)), (r, g, b))
+            #expect(ratio >= 4.5)
+        }
+    }
+}

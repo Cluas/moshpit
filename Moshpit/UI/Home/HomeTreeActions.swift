@@ -309,7 +309,7 @@ struct HomeTreeDialogs: ViewModifier {
                 worktreeForceTarget = item
             case .failed(let message):
                 actions.present(ConnectionCard.Modal(kind: .notice(ConnectionCard.NoticeRequest(
-                    title: "Couldn't remove the worktree",
+                    title: String(localized: "Couldn't remove the worktree"),
                     message: message))))
             }
         }

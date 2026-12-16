@@ -47,11 +47,8 @@ struct HomeView: View {
     /// host-key TOFU prompt unobserved → that handshake deadlocked silently.
     @State private var connecting: [SessionHub.ActiveSession] = []
     /// The modal card a connection card asked Home to draw — a rename, a
-    /// name for something about to be created, a notice. The card presenter
-    /// is an overlay sized to the view it hangs off, so it has to hang off
-    /// the whole screen: a List row would clip it to the row.
+    /// name for something about to be created, a notice.
     @State private var cardModal: ConnectionCard.Modal?
-    @State private var cardModalText = ""
     /// Saved connection IDs already handled synchronously by `handleConnectionSaved`
     /// so `.onChange(of: store.connections)` doesn't double-trigger reconnects.
     @State private var handledSaveIds: Set<UUID> = []
@@ -225,12 +222,8 @@ struct HomeView: View {
                 landOnConnection(id)
             }
         }
-        .alert(cardModal.map(\.title) ?? Text(verbatim: ""),
-               isPresented: Binding(get: { cardModal != nil }, set: { if !$0 { cardModal = nil } }),
-               presenting: cardModal) { modal in
-            cardModalActions(modal)
-        } message: { modal in
-            modal.message
+        .onChange(of: cardModal?.id) { _, _ in
+            presentCardModalIfNeeded()
         }
         .appSheet(isPresented: $showSettings) {
             SettingsScreen(hosts: settingsHosts, session: liveSession, onConnect: { id in
@@ -443,54 +436,47 @@ struct HomeView: View {
             } catch {
                 Log.push.error("delete \(connection.displayName, privacy: .public) stopped: \(error.localizedDescription, privacy: .public)")
                 cardModal = ConnectionCard.Modal(kind: .notice(ConnectionCard.NoticeRequest(
-                    title: "Couldn't delete the connection",
+                    title: String(localized: "Couldn't delete the connection"),
                     message: String(localized: "Its push pairing couldn't be removed from this phone, so the connection was kept. The diagnostics log has the reason."))))
             }
         }
     }
 
-    /// The buttons (and the field) of the alert a row asked for: a rename
-    /// or a name-before-create, or a notice. A name the multiplexer would
-    /// not take as typed asks again, the reason as its message, the text
-    /// kept.
-    @ViewBuilder
-    private func cardModalActions(_ modal: ConnectionCard.Modal) -> some View {
+    /// Presents the pending Signal Room sheet for a rename, create, or notice
+    /// requested by a Home row. Validation errors render inline without closing.
+    private func presentCardModalIfNeeded() {
+        guard let modal = cardModal else { return }
         switch modal.kind {
         case .input(let input):
-            TextField(input.placeholder, text: $cardModalText)
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
-                .accessibilityIdentifier("card-input-field")
-                .onSubmit { submitCardInput(input) }
-            Button("Cancel", role: .cancel) { cardModal = nil }
-            // No preferred action: iOS 26 fills it with its own blue that
-            // the accent can't reach (the accent's words on a blue capsule),
-            // as NSHTextPrompt's alerts leave it; Return submits instead.
-            Button(input.confirmLabel) { submitCardInput(input) }
-        case .notice:
-            Button("OK") { cardModal = nil }
+            NSHTextPrompt.presentInput(
+                title: input.title,
+                message: input.message,
+                symbol: input.symbol,
+                placeholder: input.placeholder,
+                initialText: input.initialText,
+                confirmTitle: input.confirmLabel,
+                fieldAccessibilityIdentifier: "card-input-field",
+                validate: input.refuses,
+                onConfirm: { typed in
+                    cardModal = nil
+                    input.apply(typed)
+                },
+                onCancel: {
+                    cardModal = nil
+                })
+        case .notice(let notice):
+            NSHConfirmation.present(
+                title: notice.title,
+                message: notice.message,
+                symbol: "exclamationmark.triangle.fill",
+                isDestructiveHeader: true,
+                actions: [],
+                cancelTitle: String(localized: "OK"),
+                from: nil,
+                over: nil) {
+                    cardModal = nil
+                }
         }
-    }
-
-    /// The input alert's confirm (its button, or Return in its field): a
-    /// name the multiplexer would not take as typed asks again, the reason
-    /// as its message, the text kept.
-    private func submitCardInput(_ input: ConnectionCard.InputRequest) {
-        let typed = cardModalText
-        cardModal = nil
-        if let refusal = input.refuses?(typed) {
-            var again = input
-            again.message = Text(refusal)
-            again.initialText = typed
-            // Once this alert has gone: one alert at a time.
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(400))
-                cardModalText = typed
-                cardModal = ConnectionCard.Modal(kind: .input(again))
-            }
-            return
-        }
-        input.apply(typed)
     }
 
     // MARK: Layouts
@@ -742,7 +728,6 @@ struct HomeView: View {
                 if let connection = find(id) { HostCare.shared.decline(connection) }
             },
             present: { modal in
-                cardModalText = modal.initialText
                 cardModal = modal
             })
     }
@@ -947,7 +932,7 @@ enum ConnectionCard {
 
         var message: Text {
             switch kind {
-            case .input(let input): input.message ?? Text(verbatim: "")
+            case .input(let input): Text(verbatim: input.message ?? "")
             case .notice(let notice): Text(notice.message)
             }
         }
@@ -956,20 +941,20 @@ enum ConnectionCard {
     /// A one-field prompt: rename, or name the thing about to be created.
     /// `apply` closes over the concrete controller so Home can run it.
     struct InputRequest {
-        var title: LocalizedStringKey
-        var message: Text?
-        var placeholder: LocalizedStringKey
+        var title: String
+        var message: String?
+        var placeholder: String
         var initialText = ""
-        var confirmLabel: LocalizedStringKey
+        var confirmLabel: String
+        var symbol: String? = "pencil"
         /// Why what was typed won't be applied, or nil (see
-        /// ``MultiplexerName/refusal(_:)``): it asks again with the reason
-        /// as its message.
+        /// ``MultiplexerName/refusal(_:)``): it shows inline on the sheet.
         var refuses: ((String) -> String?)?
         let apply: (String) -> Void
     }
 
     struct NoticeRequest {
-        var title: LocalizedStringKey
+        var title: String
         var message: String
     }
 
