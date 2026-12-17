@@ -129,7 +129,7 @@ pub const PUBLISH: Duration = Duration::from_millis(16);
 
 /// Maximum time to coalesce a bare `LOCAL_RESIZE` exiting a matching preview
 /// size so incoming remote repaint bytes land in the same published frame.
-pub const RESIZE_HOLD: Duration = Duration::from_millis(120);
+pub const RESIZE_HOLD: Duration = Duration::from_millis(250);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())

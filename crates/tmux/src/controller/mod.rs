@@ -637,6 +637,10 @@ pub struct Controller {
     /// Panes whose `refresh-client -C` already went out and whose `%output` is
     /// gated until `capture-pane` replaces the local pre-resize buffer.
     resize_committed_awaiting_capture: BTreeSet<String>,
+    /// Earliest timestamp for `Slot::ResizeCapture` (keeps base delay when early output arrives).
+    resize_capture_floor: Option<u64>,
+    /// Hard ceiling timestamp for `Slot::ResizeCapture` while `%output` keeps resetting settle.
+    resize_capture_deadline: Option<u64>,
 
     last_pane_output_at: BTreeMap<String, Wall>,
     /// When each pane's output was last noted as activity (B739).
@@ -742,6 +746,8 @@ impl Controller {
             convergence_saw_output: false,
             pane_resize_awaiting_capture: BTreeSet::new(),
             resize_committed_awaiting_capture: BTreeSet::new(),
+            resize_capture_floor: None,
+            resize_capture_deadline: None,
             last_pane_output_at: BTreeMap::new(),
             activity_noted: BTreeMap::new(),
             bell_detectors: BTreeMap::new(),
@@ -1005,7 +1011,11 @@ impl Controller {
     fn fire(&mut self, action: Action) {
         match action {
             Action::CommitClientSize => self.commit_client_size(),
-            Action::ResizeCapture => self.resync_active_pane_settling(),
+            Action::ResizeCapture => {
+                self.resize_capture_floor = None;
+                self.resize_capture_deadline = None;
+                self.resync_active_pane_settling();
+            }
             Action::SettledResync => {
                 let grace = self.cover_grace();
                 self.extend_active_cover_timeout(grace);
@@ -1162,6 +1172,8 @@ impl Controller {
         }
         self.pane_resize_awaiting_capture.clear();
         self.resize_committed_awaiting_capture.clear();
+        self.resize_capture_floor = None;
+        self.resize_capture_deadline = None;
         let backfill_panes: Vec<String> = self.timers_for_panes();
         for pane in backfill_panes {
             self.timers.cancel(&Slot::BackfillTimeout(pane.clone()));
@@ -2458,6 +2470,19 @@ impl Controller {
         }
         self.observe_pane_modes(pane, &data);
         if self.output_gated(pane) {
+            if self.resize_committed_awaiting_capture.contains(pane)
+                && self.timers.is_armed(&Slot::ResizeCapture)
+                && let (Some(floor), Some(deadline)) =
+                    (self.resize_capture_floor, self.resize_capture_deadline)
+                && self.now < deadline
+            {
+                let next_at = (self.now + 70).max(floor).min(deadline);
+                self.arm(
+                    Slot::ResizeCapture,
+                    next_at.saturating_sub(self.now),
+                    Action::ResizeCapture,
+                );
+            }
             let detector = self.bell_detectors.entry(pane.to_owned()).or_default();
             if detector.contains_bell(&data) {
                 self.notify(Notification::PaneBell {

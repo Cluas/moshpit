@@ -87,6 +87,8 @@ final class RustSessionDriver: RustSessionListener {
     private var deliveries: [UInt64: CheckedContinuation<Bool, Never>] = [:]
     private var closed = false
     private var firstFrameFallback: Task<Void, Never>?
+    private var herdrDeferredGrid: (Int, Int)?
+    private var herdrDeferSafety: Task<Void, Never>?
     /// Latest failure flags preserved across a dial attempt for quiet auto-connect.
     private(set) var lastFailureRetryable = false
     private(set) var lastFailureBiometryCancelled = false
@@ -341,6 +343,10 @@ final class RustSessionDriver: RustSessionListener {
     }
 
     private func teardown() {
+        herdrDeferSafety?.cancel()
+        herdrDeferSafety = nil
+        herdrDeferredGrid = nil
+        session.coordinator.shouldDeferResize = nil
         shell?.detach()
         shell = nil
         tmux?.detachAll()
@@ -682,6 +688,10 @@ final class RustSessionDriver: RustSessionListener {
 
     private func attachShell(stream: UInt64) {
         guard shell?.stream != stream else { return }
+        herdrDeferSafety?.cancel()
+        herdrDeferSafety = nil
+        herdrDeferredGrid = nil
+        session.coordinator.shouldDeferResize = nil
         shell?.detach()
         let feeder = RustPaneFeeder(stream: stream, coordinator: session.coordinator)
         feeder.onMark = { [weak self] mark in self?.shellMark(mark) }
@@ -719,6 +729,9 @@ final class RustSessionDriver: RustSessionListener {
     /// reveal come as marks among its frames.
     private func attachHerdrPane(stream: UInt64, pane: String) {
         guard shell?.stream != stream else { return }
+        herdrDeferSafety?.cancel()
+        herdrDeferSafety = nil
+        herdrDeferredGrid = nil
         shell?.detach()
         let coordinator = session.coordinator
         // herdr's frames are paintings of a pane herdr emulates and answers
@@ -735,11 +748,35 @@ final class RustSessionDriver: RustSessionListener {
             Log.ssh.notice("rust session \(session, privacy: .public): herdr stream \(stream, privacy: .public) (\(pane, privacy: .public)) fed \(feeder.bytesFed, privacy: .public) bytes in its first 2 s")
         }
         // Among the frames' bytes, acted on once the bytes before each are
-        // on screen (``CoreTerminalView/feed(mark:)``).
-        feeder.onMark = { [weak coordinator] mark in
+        // on screen (``CoreTerminalView/feed(mark:)``), except
+        // ``applyDeferredResize`` which lands synchronously right before the
+        // settled frame bytes that replace the pre-resize buffer.
+        feeder.onMark = { [weak self, weak coordinator] mark in
+            if mark.code == RustTmuxController.Mark.applyDeferredResize {
+                self?.herdrDeferSafety?.cancel()
+                self?.herdrDeferSafety = nil
+                coordinator?.applyDeferredResize()
+                return
+            }
             coordinator?.feed(mark: TerminalMark(code: mark.code, arg: mark.arg))
         }
         coordinator.onMark = { [weak self] mark in self?.shellViewMark(mark) }
+        coordinator.shouldDeferResize = { [weak self, weak coordinator, weak feeder] cols, rows in
+            guard let self, let coordinator, let feeder,
+                  !self.session.awaitingFirstFrame else { return false }
+            let previous = self.herdrDeferredGrid
+                ?? coordinator.lastReportedSize.map { ($0.cols, $0.rows) }
+            if let previous, previous == (cols, rows) { return false }
+            self.herdrDeferredGrid = (cols, rows)
+            feeder.resize(cols: cols, rows: rows)
+            self.herdrDeferSafety?.cancel()
+            self.herdrDeferSafety = Task { @MainActor [weak coordinator] in
+                try? await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled else { return }
+                coordinator?.applyDeferredResize()
+            }
+            return true
+        }
         shell = feeder
         // Swipes and taps are herdr's, as the Swift path wires them: left
         // unset, the terminal scrolled its own buffer of repaint frames.
@@ -814,7 +851,12 @@ final class RustSessionDriver: RustSessionListener {
         let coordinator = session.coordinator
         coordinator.onInput = { [weak session] data in session?.sendInput(data) }
         coordinator.onSizeChange = { [weak self] cols, rows in
-            self?.shell?.resize(cols: cols, rows: rows)
+            guard let self else { return }
+            if self.expectsHerdr, let deferred = self.herdrDeferredGrid, deferred == (cols, rows) {
+                return
+            }
+            self.herdrDeferredGrid = (cols, rows)
+            self.shell?.resize(cols: cols, rows: rows)
         }
     }
 

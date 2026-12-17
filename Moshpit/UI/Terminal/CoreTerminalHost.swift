@@ -791,6 +791,7 @@ enum CoreTerminalHost {
         var onInputModeChange: (() -> Void)?
         private var inputModeObserver: NSObjectProtocol?
         private var keyboardObserver: NSObjectProtocol?
+        private var keyboardHideObserver: NSObjectProtocol?
         private var keyboardDidObserver: NSObjectProtocol?
 
         deinit {
@@ -799,6 +800,9 @@ enum CoreTerminalHost {
             }
             if let keyboardObserver {
                 NotificationCenter.default.removeObserver(keyboardObserver)
+            }
+            if let keyboardHideObserver {
+                NotificationCenter.default.removeObserver(keyboardHideObserver)
             }
             if let keyboardDidObserver {
                 NotificationCenter.default.removeObserver(keyboardDidObserver)
@@ -1157,52 +1161,70 @@ enum CoreTerminalHost {
                 self?.onInputModeChange?()
             }
             // Keyboard show/hide/height changes: hold the terminal at its
-            // current size for the transition and resize once when it settles
-            // (see TerminalHostContainer's doc — a snapshot cover taken here is
-            // already too late, SwiftUI has re-laid-out before this observer
-            // runs). willChange re-arms the lock (interactive dismiss fires it
-            // repeatedly); didChange applies the final size.
+            // current size for the transition and resize once when it settles.
+            // Deliver synchronously (queue: nil) in the same notification turn as
+            // NSH so frameLocked takes effect before NSH's keyboard layout runs;
+            // also observe keyboardWillHideNotification alongside willChange.
             if let keyboardObserver {
                 NotificationCenter.default.removeObserver(keyboardObserver)
             }
             keyboardObserver = NotificationCenter.default.addObserver(
                 forName: UIResponder.keyboardWillChangeFrameNotification,
-                object: nil, queue: .main
+                object: nil, queue: nil
             ) { [weak self, weak terminalView] note in
-                guard let terminalView, terminalView.isFirstResponder || terminalView.window != nil
-                else { return }
-                let duration = (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey]
-                                as? TimeInterval) ?? 0.25
-                let curve = (note.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? Int)
-                    .flatMap(UIView.AnimationCurve.init(rawValue:)) ?? .easeInOut
-                let options = UIView.AnimationOptions(rawValue: UInt(curve.rawValue) << 16)
-                self?.lockFrame(for: duration)
-                // Only cover a move that actually changes how much room the
-                // terminal has. Switching input method (globe key) fires this
-                // notification with the SAME frame on both ends — CN and EN
-                // are the same height — and covering that costs the user
-                // half a second of frozen picture to hide a transition that
-                // never happens ("切换输入法有点慢", report). A begin frame is
-                // not always supplied; when it isn't, assume it changed.
-                let begin = (note.userInfo?[UIResponder.keyboardFrameBeginUserInfoKey]
-                             as? NSValue)?.cgRectValue
-                let end = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey]
-                           as? NSValue)?.cgRectValue
-                if let begin, let end, abs(begin.minY - end.minY) < 1,
-                   abs(begin.height - end.height) < 1 {
-                    return
+                MainActor.assumeIsolated {
+                    self?.handleKeyboardWillTransition(note, terminalView: terminalView)
                 }
-                self?.coverForKeyboard(duration: duration, options: options)
+            }
+            if let keyboardHideObserver {
+                NotificationCenter.default.removeObserver(keyboardHideObserver)
+            }
+            keyboardHideObserver = NotificationCenter.default.addObserver(
+                forName: UIResponder.keyboardWillHideNotification,
+                object: nil, queue: nil
+            ) { [weak self, weak terminalView] note in
+                MainActor.assumeIsolated {
+                    self?.handleKeyboardWillTransition(note, terminalView: terminalView)
+                }
             }
             if let keyboardDidObserver {
                 NotificationCenter.default.removeObserver(keyboardDidObserver)
             }
             keyboardDidObserver = NotificationCenter.default.addObserver(
                 forName: UIResponder.keyboardDidChangeFrameNotification,
-                object: nil, queue: .main
+                object: nil, queue: nil
             ) { [weak self] _ in
-                self?.unlockFrame()
+                MainActor.assumeIsolated {
+                    self?.unlockFrame()
+                }
             }
+        }
+
+        private func handleKeyboardWillTransition(_ note: Notification, terminalView: UIView?) {
+            guard let terminalView, terminalView.isFirstResponder || terminalView.window != nil
+            else { return }
+            let duration = (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey]
+                            as? TimeInterval) ?? 0.25
+            let curve = (note.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? Int)
+                .flatMap(UIView.AnimationCurve.init(rawValue:)) ?? .easeInOut
+            let options = UIView.AnimationOptions(rawValue: UInt(curve.rawValue) << 16)
+            lockFrame(for: duration)
+            // Only cover a move that actually changes how much room the
+            // terminal has. Switching input method (globe key) fires this
+            // notification with the SAME frame on both ends — CN and EN
+            // are the same height — and covering that costs the user
+            // half a second of frozen picture to hide a transition that
+            // never happens ("切换输入法有点慢", report). A begin frame is
+            // not always supplied; when it isn't, assume it changed.
+            let begin = (note.userInfo?[UIResponder.keyboardFrameBeginUserInfoKey]
+                         as? NSValue)?.cgRectValue
+            let end = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey]
+                       as? NSValue)?.cgRectValue
+            if let begin, let end, abs(begin.minY - end.minY) < 1,
+               abs(begin.height - end.height) < 1 {
+                return
+            }
+            coverForKeyboard(duration: duration, options: options)
         }
 
         // MARK: Upstream: keys, a paste, the terminal's replies

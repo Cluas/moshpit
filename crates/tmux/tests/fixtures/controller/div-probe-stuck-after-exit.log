@@ -42,13 +42,10 @@
 @17 resize 60 30
 = resize 1
 @18 wait 180
-. view %0 extend 2.000
 > refresh-client -C 60x30
 > resize-window -t @0 -x 60 -y 30
 > list-clients -F '#{client_name}'
 > show-options -wqv -t @0 @moshpit_size_owner
-> capture-pane -p -e -t %0
-> display-message -p -t %0 '#{cursor_x} #{cursor_y} #{mouse_any_flag} #{alternate_on}'
 @19 recv %exit\n
 @20 skip
 @21 recv %begin 300 300 0\n%end 300 300 0\n%session-changed $0 main\n
@@ -81,9 +78,14 @@
 . view %0 veil
 . view %0 extend 5.500
 . note hooks
+. pane %0 \x1b[0m\x1b[H\x1b[K\x1b[2;1H\x1b[J\x1b[HREADY\x1b[0m
+. view %0 reveal
+. pane %0 \x1b[1;1H
 > set-option -s @moshpit_cc 'moshpit-a'
 > display-message -p -t '@0' '#{window_panes} #{window_zoomed_flag} #{pane_id} #{window_layout} #{window-size} #{@moshpit_layout}'
 > resize-window -t @0 -x 60 -y 30
+> capture-pane -p -e -t %0
+> display-message -p -t %0 '#{cursor_x} #{cursor_y} #{mouse_any_flag} #{alternate_on}'
 @32 recv %layout-change @0 c71d,200x50,0,0,0 c71d,200x50,0,0,0 *\n
 > resize-window -t @0 -x 60 -y 30
 > list-clients -F '#{client_name}'

@@ -464,6 +464,10 @@ impl Controller {
     pub(super) fn release_deferred_resize(&mut self, pane: &str) {
         self.timers.cancel(&Slot::DeferredResize(pane.to_owned()));
         self.resize_committed_awaiting_capture.remove(pane);
+        if self.resize_committed_awaiting_capture.is_empty() {
+            self.resize_capture_floor = None;
+            self.resize_capture_deadline = None;
+        }
         if self.pane_resize_awaiting_capture.remove(pane) {
             self.view(pane, ViewAction::ApplyDeferredResize);
             if let Some(grid) = self.held_grids.remove(pane) {

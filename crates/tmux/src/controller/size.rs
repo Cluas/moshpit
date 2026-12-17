@@ -1583,6 +1583,8 @@ impl Controller {
         self.timers.cancel(&Slot::ResizeCapture);
         self.timers.cancel(&Slot::SettleResync);
         self.resize_committed_awaiting_capture.clear();
+        self.resize_capture_floor = None;
+        self.resize_capture_deadline = None;
         if !self.snapshot.is_attached {
             self.size.pins_released = true;
         } else {
@@ -1788,6 +1790,8 @@ impl Controller {
         self.client_size_confirmed = true;
         self.last_client_size = (cols, rows);
         self.timers.cancel(&Slot::ResizeCapture);
+        self.resize_capture_floor = None;
+        self.resize_capture_deadline = None;
         self.arm(Slot::PendingResize, 60, Action::CommitClientSize);
         true
     }
@@ -1804,7 +1808,9 @@ impl Controller {
         }
         self.resize_committed_awaiting_capture
             .extend(self.pane_resize_awaiting_capture.iter().cloned());
-        self.arm(Slot::ResizeCapture, 100, Action::ResizeCapture);
+        self.resize_capture_floor = Some(self.now + 140);
+        self.resize_capture_deadline = Some(self.now + 320);
+        self.arm(Slot::ResizeCapture, 140, Action::ResizeCapture);
     }
 
     // MARK: Reconnect handoff

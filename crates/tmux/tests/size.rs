@@ -1564,6 +1564,80 @@ fn deferred_resize_separates_sigwinch_from_capture_and_gates_mid_resize_output()
     );
 }
 
+#[test]
+fn resize_capture_defers_past_active_sigwinch_output_burst() {
+    let mut rig = Rig::new(Config::default());
+    rig.attach();
+    rig.push("%begin 1 1 1\n$0 1 main\n%end 1 1 1\n%begin 2 2 1\n$0 @0 0 81x24,0,0,0 1 1 main\n%end 2 2 1\n%begin 3 3 1\n%0 @0 0 80 24 1 0 0 bash\n%end 3 3 1\n\n");
+    rig.answered = 3;
+    rig.settle();
+
+    assert!(rig.with(|c, now| c.view_should_defer_resize("%0", 70, 30, now)));
+
+    let cmd_base = rig.commands.len();
+    rig.wait(60);
+    assert!(
+        rig.since(cmd_base)
+            .iter()
+            .any(|c| c == "refresh-client -C 70x30"),
+        "expected SIGWINCH at 60ms"
+    );
+
+    // +90ms after commit: remote TUI begins SIGWINCH redraw.
+    rig.wait(90);
+    let capture_base = rig.commands.len();
+    rig.push("%output %0 pre-sigwinch-1\\015\\012\n");
+
+    // Past the 140ms base delay, capture-pane must stay deferred because output just arrived.
+    rig.wait(50);
+    assert!(
+        !rig.since(capture_base)
+            .iter()
+            .any(|c| c.starts_with("capture-pane")),
+        "capture-pane must not fire at 140ms while SIGWINCH output is arriving: {:?}",
+        rig.since(capture_base)
+    );
+
+    // +150ms after commit: second chunk arrives and resets the quiet window.
+    rig.wait(10);
+    rig.push("%output %0 sigwinch-redraw-2\\015\\012\n");
+    rig.wait(40);
+    assert!(
+        !rig.since(capture_base)
+            .iter()
+            .any(|c| c.starts_with("capture-pane")),
+        "capture-pane must wait for quiet settle after final %output"
+    );
+
+    // Once output goes quiet past the settle window, capture-pane fires.
+    rig.wait(30);
+    assert!(
+        rig.since(capture_base)
+            .iter()
+            .any(|c| c.starts_with("capture-pane")),
+        "capture-pane should fire after SIGWINCH burst settles: {:?}",
+        rig.since(capture_base)
+    );
+    rig.settle();
+
+    // Continuous output burst must still cap capture delay at 320ms after commit.
+    assert!(rig.with(|c, now| c.view_should_defer_resize("%0", 70, 40, now)));
+    rig.wait(60);
+    let cap_base = rig.commands.len();
+    for _ in 0..7 {
+        rig.wait(45);
+        rig.push("%output %0 streaming\\015\\012\n");
+    }
+    rig.wait(10);
+    assert!(
+        rig.since(cap_base)
+            .iter()
+            .any(|c| c.starts_with("capture-pane")),
+        "continuous output must not delay capture-pane past 320ms deadline: {:?}",
+        rig.since(cap_base)
+    );
+}
+
 // MARK: - Attaching unseen
 
 /// tmux answering discovery with one session, window and pane.
