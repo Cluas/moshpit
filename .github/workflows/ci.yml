@@ -41,6 +41,8 @@ jobs:
     # Not for an earlier commit's app: its scenarios are the question.
     if: ${{ !inputs.app_ref }}
     runs-on: ubuntu-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -53,16 +55,9 @@ jobs:
           rustc --version
 
       - name: Cache cargo
-        uses: actions/cache@v6
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target
-          key: cargo-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-          restore-keys: |
-            cargo-${{ runner.os }}-
+          shared-key: "rust-core"
 
       # The workspace's crates that only build for Android or iOS (the
       # Android app's Rust half, the UI's iOS host) compile to their
@@ -105,16 +100,10 @@ jobs:
           java-version: "17"
 
       - name: Cache cargo
-        uses: actions/cache@v6
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target
-          key: cargo-android-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-          restore-keys: |
-            cargo-android-${{ runner.os }}-
+          shared-key: "android"
+          cache-on-failure: true
 
       # Gradle on PATH (android/ci.sh fetches the same version where there
       # is none) and its caches.
@@ -150,10 +139,13 @@ jobs:
   # GitHub's Xcode 27 image (macOS 27, arm64): the app ships built with
   # Xcode 27, and macos-26 carries Xcode 26.0 to 26.6 only, whose Swift 6.2
   # refuses code Xcode 27 builds.
-  build-test:
-    name: Build & Test (iOS Simulator)
+  #
+  # Built once here (`build-for-testing`) and fanned out to parallel test
+  # runners (`ios-unit-tests`, sharded `ios-ui-tests`, and `ios-ui-ipad`).
+  ios-build:
+    name: Build (iOS Simulator)
     runs-on: xcode-27
-    timeout-minutes: 150
+    timeout-minutes: 45
 
     env:
       # Local SPM checkout dir so downloaded packages can be cached across runs
@@ -192,10 +184,6 @@ jobs:
       # image is picked, else the newest 26.x (a fallback the code should
       # still compile under), else the image's default Xcode.app if GitHub
       # rotates the versioned paths.
-      #
-      # The simulator is the iPhone 18 Pro when the chosen Xcode has one (the
-      # Xcode 27 image's runtimes do; it had no 17 Pro), else its last
-      # iPhone: another Xcode's runtimes may not carry that name.
       - name: Select Xcode
         run: |
           echo "Xcodes on the image:"
@@ -204,23 +192,15 @@ jobs:
           [ -n "$XCODE" ] || XCODE=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
           sudo xcode-select -s "${XCODE:-/Applications/Xcode.app}/Contents/Developer"
           xcodebuild -version
-          echo "Available iPhone simulators:"
           iphones=$(xcrun simctl list devices available |
             sed -nE 's/^ +(iPhone.*[^ ]) \([0-9A-F-]{36}\).*/\1/p')
-          echo "$iphones"
           SIMULATOR="iPhone 18 Pro"
           grep -qxF "$SIMULATOR" <<< "$iphones" || SIMULATOR=$(tail -1 <<< "$iphones")
-          echo "Testing on: $SIMULATOR"
+          echo "Building for: $SIMULATOR"
           echo "SIMULATOR=$SIMULATOR" >> "$GITHUB_ENV"
-          # The iPad's scenarios (the split view): a 13-inch iPad Pro.
-          IPAD=$(xcrun simctl list devices available |
-            sed -nE 's/^ +(iPad Pro 13-inch \((M5|M4)\)) \([0-9A-F-]{36}\).*/\1/p' | sort -r | head -1)
-          echo "iPad: ${IPAD:-none}"
-          echo "IPAD=$IPAD" >> "$GITHUB_ENV"
 
-      # tmux for the host the session flows reach (below).
-      - name: Install xcodegen and tmux
-        run: brew install xcodegen tmux
+      - name: Install xcodegen
+        run: brew install xcodegen
 
       # Which cargo profile the "Build Rust" phase builds for each
       # configuration, and that the app links that one: no Rust is built.
@@ -248,19 +228,12 @@ jobs:
           rustc --version
 
       # The "Build Rust" phase compiles crates/ffi and its graph (NSH among
-      # it) for the simulator into target/: kept between runs, keyed on what
-      # decides it.
+      # it) for the simulator into target/.
       - name: Cache cargo
-        uses: actions/cache@v6
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target
-          key: cargo-ios-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-          restore-keys: |
-            cargo-ios-${{ runner.os }}-
+          shared-key: "ios-sim"
+          cache-on-failure: true
 
       - name: Generate Xcode project
         run: xcodegen generate
@@ -284,18 +257,111 @@ jobs:
             -scheme Moshpit \
             -clonedSourcePackagesDirPath "$SPM_CACHE_DIR"
 
-      # Run the unit + UI test targets (MoshpitTests and MoshpitUITests, both
-      # wired into the shared "Moshpit" scheme's test action in project.yml).
-      #
-      # CODE_SIGNING_ALLOWED=NO: project.yml sets CODE_SIGN_IDENTITY
-      # "Apple Development" / CODE_SIGN_STYLE Automatic and expects a
-      # DEVELOPMENT_TEAM from Signing.xcconfig. Signing.xcconfig IS committed to
-      # this repo (with an empty DEVELOPMENT_TEAM), so `xcodegen generate` never
-      # fails for lack of it — but a simulator Debug build needs no signing at
-      # all, so we disable it here. If project.yml ever forced signing in a way
-      # that broke the *simulator* destination, that would be fixed in
-      # project.yml (out of scope for this workflow); as configured today the
-      # simulator build+test works with no Signing.xcconfig secret present.
+      - name: Build for testing
+        run: |
+          xcodebuild build-for-testing \
+            -project Moshpit.xcodeproj \
+            -scheme Moshpit \
+            -destination "platform=iOS Simulator,name=$SIMULATOR" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -clonedSourcePackagesDirPath "$SPM_CACHE_DIR" \
+            CODE_SIGNING_ALLOWED=NO \
+            DEBUG_INFORMATION_FORMAT=dwarf
+
+      - name: Pack test products
+        run: tar -cf "$RUNNER_TEMP/ios-test-products.tar" -C "$RUNNER_TEMP/DerivedData/Build" Products
+
+      - name: Upload test products
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios-test-products
+          path: ${{ runner.temp }}/ios-test-products.tar
+          retention-days: 1
+          compression-level: 1
+
+  ios-unit-tests:
+    name: Unit tests (iOS Simulator)
+    needs: ios-build
+    if: ${{ !inputs.app_ref }}
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - name: Select Xcode and boot simulator
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -1)
+          [ -n "$XCODE" ] || XCODE=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          sudo xcode-select -s "${XCODE:-/Applications/Xcode.app}/Contents/Developer"
+          xcodebuild -version
+          iphones=$(xcrun simctl list devices available |
+            sed -nE 's/^ +(iPhone.*[^ ]) \([0-9A-F-]{36}\).*/\1/p')
+          SIMULATOR="iPhone 18 Pro"
+          grep -qxF "$SIMULATOR" <<< "$iphones" || SIMULATOR=$(tail -1 <<< "$iphones")
+          echo "Testing on: $SIMULATOR"
+          echo "SIMULATOR=$SIMULATOR" >> "$GITHUB_ENV"
+          xcrun simctl boot "$SIMULATOR" 2>/dev/null || true
+
+      - name: Download test products
+        uses: actions/download-artifact@v8
+        with:
+          name: ios-test-products
+          path: ${{ runner.temp }}
+
+      - name: Unit tests
+        run: |
+          mkdir -p "$RUNNER_TEMP/DerivedData/Build"
+          tar -xf "$RUNNER_TEMP/ios-test-products.tar" -C "$RUNNER_TEMP/DerivedData/Build"
+          XCTESTRUN=$(find "$RUNNER_TEMP/DerivedData/Build/Products" -maxdepth 1 -name '*.xctestrun' | head -1)
+          [ -n "$XCTESTRUN" ] || { echo "::error::No .xctestrun found"; exit 1; }
+          xcrun simctl bootstatus "$SIMULATOR" -b
+          xcodebuild test-without-building \
+            -xctestrun "$XCTESTRUN" \
+            -destination "platform=iOS Simulator,name=$SIMULATOR" \
+            -only-testing:MoshpitTests \
+            -retry-tests-on-failure -test-iterations 2 \
+            CODE_SIGNING_ALLOWED=NO
+
+  ios-ui-tests:
+    name: UI tests (iOS Simulator - ${{ matrix.shard }})
+    needs: ios-build
+    runs-on: xcode-27
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.ui_only != '' && '["flows"]' || '["settings", "flows"]') }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Select Xcode and boot simulator
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -1)
+          [ -n "$XCODE" ] || XCODE=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          sudo xcode-select -s "${XCODE:-/Applications/Xcode.app}/Contents/Developer"
+          xcodebuild -version
+          iphones=$(xcrun simctl list devices available |
+            sed -nE 's/^ +(iPhone.*[^ ]) \([0-9A-F-]{36}\).*/\1/p')
+          SIMULATOR="iPhone 18 Pro"
+          grep -qxF "$SIMULATOR" <<< "$iphones" || SIMULATOR=$(tail -1 <<< "$iphones")
+          echo "Testing on: $SIMULATOR"
+          echo "SIMULATOR=$SIMULATOR" >> "$GITHUB_ENV"
+          xcrun simctl boot "$SIMULATOR" 2>/dev/null || true
+
+      # tmux for the host the session flows reach (below).
+      - name: Install tmux
+        run: brew install tmux
+
+      - name: Download test products
+        uses: actions/download-artifact@v8
+        with:
+          name: ios-test-products
+          path: ${{ runner.temp }}
+
+      - name: Extract test products
+        run: |
+          mkdir -p "$RUNNER_TEMP/DerivedData/Build"
+          tar -xf "$RUNNER_TEMP/ios-test-products.tar" -C "$RUNNER_TEMP/DerivedData/Build"
+
       # A host for the UI flows that need a live session
       # (NSHSessionFlowUITest): sshd on loopback as devbox.example.com and
       # tmux on a private socket, staged by the screenshot run's script with
@@ -314,60 +380,39 @@ jobs:
           done < "$RUNNER_TEMP/seed.env"
           cut -d= -f1 "$RUNNER_TEMP/seed.env"
 
-      # Built once; the unit tests and the UI flows then run as two steps,
-      # so a UI runner that fails to start (it timed out waiting for the
-      # simulator's accessibility to load, runs 43689263388 and 43754820240)
-      # can be retried without it hiding the unit tests' result, and the UI
-      # flows still run when a unit test fails.
-      - name: Build for testing
-        run: |
-          xcodebuild build-for-testing \
-            -project Moshpit.xcodeproj \
-            -scheme Moshpit \
-            -destination "platform=iOS Simulator,name=$SIMULATOR" \
-            -clonedSourcePackagesDirPath "$SPM_CACHE_DIR" \
-            CODE_SIGNING_ALLOWED=NO
-
-      - name: Unit tests
-        if: ${{ !inputs.app_ref }}
-        run: |
-          xcodebuild test-without-building \
-            -project Moshpit.xcodeproj \
-            -scheme Moshpit \
-            -destination "platform=iOS Simulator,name=$SIMULATOR" \
-            -clonedSourcePackagesDirPath "$SPM_CACHE_DIR" \
-            -only-testing:MoshpitTests \
-            -retry-tests-on-failure -test-iterations 2 \
-            CODE_SIGNING_ALLOWED=NO
-
-      # The simulator is booted and finished booting before the UI runner
-      # starts. A runner that still fails to initialize is retried once on a
-      # freshly booted simulator; any other failure is the flows' own.
-      # A failing test is run once more (-test-iterations 2): the hosted
-      # simulator times out accessibility queries now and then. A real
-      # regression fails both runs; the first failure stays in the log.
       - name: UI tests
-        if: success() || failure()
         env:
           UI_ONLY: ${{ inputs.ui_only }}
         run: |
+          XCTESTRUN=$(find "$RUNNER_TEMP/DerivedData/Build/Products" -maxdepth 1 -name '*.xctestrun' | head -1)
+          [ -n "$XCTESTRUN" ] || { echo "::error::No .xctestrun found"; exit 1; }
           boot() {
             xcrun simctl boot "$SIMULATOR" 2>/dev/null || true
             xcrun simctl bootstatus "$SIMULATOR" -b
           }
-          only=(-only-testing:MoshpitUITests)
+          args=()
           if [ -n "$UI_ONLY" ]; then
-            only=()
-            for t in $UI_ONLY; do only+=("-only-testing:MoshpitUITests/$t"); done
+            for t in $UI_ONLY; do args+=("-only-testing:MoshpitUITests/$t"); done
+          elif [ "${{ matrix.shard }}" = "settings" ]; then
+            args=(
+              "-only-testing:MoshpitUITests/NSHSettingsFlowUITest"
+              "-only-testing:MoshpitUITests/NSHKeyFlowUITest"
+              "-only-testing:MoshpitUITests/SettingsFeedbackUITest"
+            )
+          else
+            args=(
+              "-only-testing:MoshpitUITests"
+              "-skip-testing:MoshpitUITests/NSHSettingsFlowUITest"
+              "-skip-testing:MoshpitUITests/NSHKeyFlowUITest"
+              "-skip-testing:MoshpitUITests/SettingsFeedbackUITest"
+            )
           fi
           run_ui() {
             set -o pipefail
             xcodebuild test-without-building \
-              -project Moshpit.xcodeproj \
-              -scheme Moshpit \
+              -xctestrun "$XCTESTRUN" \
               -destination "platform=iOS Simulator,name=$SIMULATOR" \
-              -clonedSourcePackagesDirPath "$SPM_CACHE_DIR" \
-              "${only[@]}" \
+              "${args[@]}" \
               -retry-tests-on-failure -test-iterations 2 \
               CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$RUNNER_TEMP/ui-tests.log"
           }
@@ -382,23 +427,73 @@ jobs:
             exit 1
           fi
 
-      # The iPad's scenarios, on the same build and staged host: the split
-      # view's (B843). After the iPhone's flows, on a booted iPad.
-      - name: UI tests on the iPad
-        if: ${{ (success() || failure()) && env.IPAD != '' && (!inputs.ui_only || contains(inputs.ui_only, 'B843')) }}
+      - name: Take the staged host down
+        if: always()
+        run: scripts/shots/stage-host.sh stop "$RUNNER_TEMP/stage-host"
+
+  ios-ui-ipad:
+    name: UI tests (iPad Simulator)
+    needs: ios-build
+    if: ${{ !inputs.ui_only || contains(inputs.ui_only, 'B843') }}
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Select Xcode and boot iPad simulator
         run: |
-          xcrun simctl boot "$IPAD" 2>/dev/null || true
+          XCODE=$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -1)
+          [ -n "$XCODE" ] || XCODE=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          sudo xcode-select -s "${XCODE:-/Applications/Xcode.app}/Contents/Developer"
+          xcodebuild -version
+          IPAD=$(xcrun simctl list devices available |
+            sed -nE 's/^ +(iPad Pro 13-inch \((M5|M4)\)) \([0-9A-F-]{36}\).*/\1/p' | sort -r | head -1)
+          echo "iPad: ${IPAD:-none}"
+          echo "IPAD=$IPAD" >> "$GITHUB_ENV"
+          if [ -n "$IPAD" ]; then
+            xcrun simctl boot "$IPAD" 2>/dev/null || true
+          fi
+
+      - name: Install tmux
+        if: ${{ env.IPAD != '' }}
+        run: brew install tmux
+
+      - name: Download test products
+        if: ${{ env.IPAD != '' }}
+        uses: actions/download-artifact@v8
+        with:
+          name: ios-test-products
+          path: ${{ runner.temp }}
+
+      - name: Stage a host for the session flows
+        if: ${{ env.IPAD != '' }}
+        continue-on-error: true
+        run: |
+          scripts/shots/stage-host.sh start "$RUNNER_TEMP/stage-host" > "$RUNNER_TEMP/seed.env"
+          while IFS= read -r line; do
+            name=${line%%=*}; value=${line#*=}
+            [ "$name" = MOSHPIT_SEED_KEY_B64 ] && echo "::add-mask::$value"
+            echo "TEST_RUNNER_$name=$value" >> "$GITHUB_ENV"
+          done < "$RUNNER_TEMP/seed.env"
+          cut -d= -f1 "$RUNNER_TEMP/seed.env"
+
+      - name: UI tests on the iPad
+        if: ${{ env.IPAD != '' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/DerivedData/Build"
+          tar -xf "$RUNNER_TEMP/ios-test-products.tar" -C "$RUNNER_TEMP/DerivedData/Build"
+          XCTESTRUN=$(find "$RUNNER_TEMP/DerivedData/Build/Products" -maxdepth 1 -name '*.xctestrun' | head -1)
+          [ -n "$XCTESTRUN" ] || { echo "::error::No .xctestrun found"; exit 1; }
           xcrun simctl bootstatus "$IPAD" -b
           set -o pipefail
           xcodebuild test-without-building \
-            -project Moshpit.xcodeproj \
-            -scheme Moshpit \
+            -xctestrun "$XCTESTRUN" \
             -destination "platform=iOS Simulator,name=$IPAD" \
-            -clonedSourcePackagesDirPath "$SPM_CACHE_DIR" \
             -only-testing:MoshpitUITests/ReportsUITest/testB843TheTerminalBesideTheSidebarShowsItsPane \
             -retry-tests-on-failure -test-iterations 2 \
             CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$RUNNER_TEMP/ui-tests-ipad.log"
 
       - name: Take the staged host down
-        if: always()
+        if: ${{ always() && env.IPAD != '' }}
         run: scripts/shots/stage-host.sh stop "$RUNNER_TEMP/stage-host"
