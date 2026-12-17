@@ -19,16 +19,17 @@ use nsh_core::{EllipsizeMode, prelude::*};
 use serde_json::json;
 
 use super::{
-    ConsentPrompt, Ctx, Intent, agent_word, animate_rows,
+    ConsentPrompt, Ctx, Intent, agent_word, animate_region,
     model::{
-        CardBody, Connection, FailureReason, Link, Mux, Unreachable, UnreachableReason, card_body,
+        CardBody, Connection, FailureReason, Link, Mismatch, Mux, Unreachable, UnreachableReason,
+        card_body,
     },
-    rows,
+    rows::{self, HostRowKey},
     swipe::{self, Action, Tint},
 };
 use crate::ui::{
     button::{Size, Variant, button},
-    feedback::{SpinnerSize, spinner},
+    feedback::{SpinnerSize, separator, spinner},
     icon::{IconSize, Tone, icon},
     mark::host_mark,
     motion::Duration,
@@ -45,22 +46,95 @@ const HEAD_HEIGHT: f32 = 68.0;
 /// ⋯'s square: the touch target.
 const MORE: f32 = 44.0;
 
+#[derive(Debug, Clone, PartialEq)]
+enum CardBodyKind {
+    None,
+    Collapsed {
+        mux: Mux,
+        has_idle: bool,
+    },
+    Rows,
+    Connecting {
+        mux: Option<Mux>,
+    },
+    Disconnecting,
+    Reconnect {
+        lost_at: Option<f64>,
+        reason: Option<FailureReason>,
+        unreachable: Option<Unreachable>,
+        leg: Option<String>,
+    },
+    EditConnection {
+        reason: FailureReason,
+    },
+    RetryAttach,
+    Mismatch(Mismatch),
+    OpenTerminal,
+}
+
+impl CardBodyKind {
+    fn from(body: &Option<CardBody>) -> Self {
+        match body {
+            None => Self::None,
+            Some(CardBody::Rows(_)) => Self::Rows,
+            Some(CardBody::Connecting { mux }) => Self::Connecting { mux: *mux },
+            Some(CardBody::Disconnecting) => Self::Disconnecting,
+            Some(CardBody::Reconnect {
+                lost_at,
+                reason,
+                unreachable,
+                leg,
+            }) => Self::Reconnect {
+                lost_at: *lost_at,
+                reason: *reason,
+                unreachable: unreachable.clone(),
+                leg: leg.clone(),
+            },
+            Some(CardBody::EditConnection { reason }) => Self::EditConnection { reason: *reason },
+            Some(CardBody::RetryAttach) => Self::RetryAttach,
+            Some(CardBody::Mismatch(m)) => Self::Mismatch(m.clone()),
+            Some(CardBody::OpenTerminal) => Self::OpenTerminal,
+        }
+    }
+}
+
 /// Connection `connection`'s card.
 pub(crate) fn card(connection: ReadSignal<Connection>, ctx: Ctx) -> AnyElement {
     let (id, name) = connection.with_untracked(|c| (c.id.clone(), c.name.clone()));
+    let card_ref = element_ref();
     let body = {
         let (ctx, id) = (ctx.clone(), id.clone());
         computed(move || {
             let open = ctx.idle_open(&id);
             connection.with(|c| {
                 let fallback = agent_word();
-                (
-                    card_body(c, open, &fallback),
-                    ctx.card_expanded(c, &fallback),
-                )
+                let next_body = card_body(c, open, &fallback);
+                let expanded = ctx.card_expanded(c, &fallback);
+                let collapsed_meta = match (&next_body, expanded) {
+                    (Some(CardBody::Rows(_)), false) => c
+                        .control
+                        .as_ref()
+                        .map(|ctrl| (ctrl.mux, super::model::idle_agent_count(c, &fallback) > 0)),
+                    _ => None,
+                };
+                (next_body, expanded, collapsed_meta)
             })
         })
     };
+    let body_kind = computed(move || {
+        body.with(
+            |(next_body, expanded, collapsed_meta)| match (next_body, *expanded) {
+                (Some(CardBody::Rows(_)), false) => match collapsed_meta {
+                    Some((mux, has_idle)) => CardBodyKind::Collapsed {
+                        mux: *mux,
+                        has_idle: *has_idle,
+                    },
+                    None => CardBodyKind::None,
+                },
+                _ => CardBodyKind::from(next_body),
+            },
+        )
+    });
     let first = Cell::new(true);
     let was_connecting = Cell::new(false);
     let consent_for_host = {
@@ -76,39 +150,111 @@ pub(crate) fn card(connection: ReadSignal<Connection>, ctx: Ctx) -> AnyElement {
     let shown = {
         let ctx = ctx.clone();
         dynamic(move || {
-            let (current, expanded) = body.get();
+            let kind = body_kind.get();
             let prompt = consent_for_host.get();
-            let connecting = matches!(current, Some(CardBody::Connecting { .. }));
+            let connecting = matches!(kind, CardBodyKind::Connecting { .. });
             if !first.replace(false) {
-                animate_rows();
+                animate_region(&card_ref);
                 // The host came up: its rows arrive with a success tap.
                 if was_connecting.get()
-                    && matches!(current, Some(CardBody::Rows(_) | CardBody::OpenTerminal))
+                    && matches!(
+                        kind,
+                        CardBodyKind::Rows
+                            | CardBodyKind::Collapsed { .. }
+                            | CardBodyKind::OpenTerminal
+                    )
                 {
                     haptic(Haptic::Notification(HapticNotification::Success));
                 }
             }
             was_connecting.set(connecting);
-            let connection = connection.get_untracked();
             let ctx = ctx.clone();
             untracked(move || {
-                let main = body_view(current, expanded, &connection, &ctx);
+                let main = match kind {
+                    CardBodyKind::Rows => {
+                        let rows_with_lead = computed(move || {
+                            body.with(|(b, _, _)| match b {
+                                Some(CardBody::Rows(host_rows)) => {
+                                    let has_lead = host_rows
+                                        .iter()
+                                        .any(|r| !matches!(r, super::model::HostRow::All { .. }));
+                                    host_rows
+                                        .iter()
+                                        .cloned()
+                                        .map(|r| (r, has_lead))
+                                        .collect::<Vec<_>>()
+                                }
+                                _ => Vec::new(),
+                            })
+                        });
+                        let row_keys = computed(move || {
+                            rows_with_lead.with(|items| {
+                                items
+                                    .iter()
+                                    .map(|(r, has_lead)| HostRowKey::of(r, *has_lead))
+                                    .collect::<Vec<_>>()
+                            })
+                        });
+                        let first_keys = Cell::new(true);
+                        effect(move || {
+                            row_keys.with(|_| ());
+                            if !first_keys.replace(false) {
+                                animate_region(&card_ref);
+                            }
+                        });
+                        let row_ctx = ctx.clone();
+                        view()
+                            .w_full()
+                            .child(each(
+                                rows_with_lead,
+                                |(r, has_lead)| HostRowKey::of(r, *has_lead),
+                                move |item, index| {
+                                    let row_el = rows::reactive_host_row(
+                                        item, connection, card_ref, &row_ctx,
+                                    )
+                                    .into_element();
+                                    let sep = when(
+                                        move || index.get() > 0,
+                                        || separator(Inset::Lead.points()),
+                                    )
+                                    .into_element();
+                                    vec![sep, row_el]
+                                },
+                            ))
+                            .into_element()
+                    }
+                    CardBodyKind::Collapsed { mux, has_idle } => {
+                        collapsed_view(mux, has_idle, connection, &card_ref, &ctx)
+                    }
+                    kind => {
+                        let conn = connection.get_untracked();
+                        static_body_view(kind, &conn, &ctx)
+                    }
+                };
                 match prompt {
-                    Some(prompt) => view()
-                        .w_full()
-                        .child(consent_strip(prompt, &connection.name, &ctx))
-                        .child(main)
-                        .into_element(),
+                    Some(prompt) => {
+                        let host_name = connection.with_untracked(|c| c.name.clone());
+                        view()
+                            .w_full()
+                            .child(consent_strip(prompt, &host_name, &ctx))
+                            .child(main)
+                            .into_element()
+                    }
                     None => main,
                 }
             })
         })
     };
-    section()
-        .variant(SectionVariant::Card)
-        .head(head(connection, ctx))
-        .item(shown, Inset::Content)
-        .test_id(&format!("home-card-{name}"))
+    view()
+        .w_full()
+        .element_ref(&card_ref)
+        .child(
+            section()
+                .variant(SectionVariant::Card)
+                .head(head(connection, ctx))
+                .item(shown, Inset::Content)
+                .test_id(&format!("home-card-{name}")),
+        )
         .into_element()
 }
 
@@ -212,6 +358,7 @@ fn head(connection: ReadSignal<Connection>, ctx: Ctx) -> AnyElement {
             }
         })
     });
+    let transport_badge = computed(move || connection.with(|c| (transport(c), fell_back(c))));
     // From AX1 the head's two lines wrap (B838): the name takes the lines
     // it needs and the transport goes under it when the two don't fit; the
     // address takes its own line and what follows it (the uptime, the
@@ -233,7 +380,7 @@ fn head(connection: ReadSignal<Connection>, ctx: Ctx) -> AnyElement {
                 name_line = name_line.flex_wrap();
             }
             let name_line = name_line.child(name_words).child(dynamic(move || {
-                let (words, fell_back) = connection.with(|c| (transport(c), fell_back(c)));
+                let (words, fell_back) = transport_badge.get();
                 untracked(move || {
                     let badge = badge(words).mono();
                     if fell_back {
@@ -456,10 +603,20 @@ fn head(connection: ReadSignal<Connection>, ctx: Ctx) -> AnyElement {
 /// gone), Edit…, Disconnect, and Delete… apart.
 fn more(connection: ReadSignal<Connection>, name: &str, ctx: Ctx) -> AnyElement {
     let name = name.to_owned();
+    let menu_state = computed(move || {
+        connection.with(|c| {
+            (
+                c.disconnecting,
+                c.link,
+                c.control.as_ref().map(|ctrl| ctrl.mux),
+            )
+        })
+    });
     let menu = dynamic(move || {
         // Its disconnect under way: a spinner in ⋯'s place, and no menu
         // (B535).
-        if connection.with(|c| c.disconnecting) {
+        let (disconnecting, link, mux) = menu_state.get();
+        if disconnecting {
             return untracked(|| {
                 view()
                     .absolute()
@@ -471,7 +628,6 @@ fn more(connection: ReadSignal<Connection>, name: &str, ctx: Ctx) -> AnyElement 
                     .into_element()
             });
         }
-        let (link, mux) = connection.with(|c| (c.link, c.control.as_ref().map(|ctrl| ctrl.mux)));
         let id = connection.with_untracked(|c| c.id.clone());
         let (ctx, name) = (ctx.clone(), name.clone());
         untracked(move || {
@@ -638,13 +794,58 @@ fn lost_words(lost_at: f64, now: f64) -> String {
     }
 }
 
-/// What a card shows under its head.
-fn body_view(
-    body: Option<CardBody>,
-    expanded: bool,
-    connection: &Connection,
+/// Folded single-row summary of a multi-host idle card, updating counts in place.
+fn collapsed_view(
+    mux: Mux,
+    has_idle: bool,
+    connection: ReadSignal<Connection>,
+    card_ref: &ElementRef,
     ctx: &Ctx,
 ) -> AnyElement {
+    let id = connection.with_untracked(|c| c.id.clone());
+    let title = match mux {
+        Mux::Tmux => t!("All sessions"),
+        Mux::Herdr => t!("All workspaces"),
+    };
+    let mut r = row(title)
+        .value_with(move || {
+            connection.with(|c| {
+                c.control
+                    .as_ref()
+                    .map_or(0, |ctrl| ctrl.sessions.len())
+                    .to_string()
+                    .into()
+            })
+        })
+        .disclosure(move || false)
+        .side_action(rows::new_session_button(mux, &id, ctx))
+        .on_press({
+            let ctx = ctx.clone();
+            let id = id.clone();
+            let card_ref = *card_ref;
+            move || {
+                animate_region(&card_ref);
+                ctx.toggle_card(&id, false);
+            }
+        })
+        .test_id(&format!("home-card-expand-{id}"));
+    if has_idle {
+        r = r.subtitle_with(move || {
+            connection.with(|c| {
+                let fallback = agent_word();
+                let idle_count = super::model::idle_agent_count(c, &fallback);
+                crate::plural!("%lld idle", idle_count as i64).into()
+            })
+        });
+    }
+    section()
+        .variant(SectionVariant::Plain)
+        .row(r)
+        .into_element()
+}
+
+/// Non-list states under a card's head.
+fn static_body_view(kind: CardBodyKind, connection: &Connection, ctx: &Ctx) -> AnyElement {
     let id = connection.id.clone();
     let name = connection.name.clone();
     let one = |r: crate::ui::row::Row| {
@@ -653,57 +854,26 @@ fn body_view(
             .row(r)
             .into_element()
     };
-    match body {
-        None => view().into_element(),
-        Some(CardBody::Rows(_)) if !expanded => {
-            let Some(control) = connection.control.as_ref() else {
-                return view().into_element();
-            };
-            let fallback = super::agent_word();
-            let idle_count = super::model::idle_agent_count(connection, &fallback);
-            let title = match control.mux {
-                Mux::Tmux => t!("All sessions"),
-                Mux::Herdr => t!("All workspaces"),
-            };
-            let mut r = row(title)
-                .value(control.sessions.len().to_string())
-                .disclosure(move || false)
-                .side_action(rows::new_session_button(control.mux, &id, ctx))
-                .on_press({
-                    let ctx = ctx.clone();
-                    let id = id.clone();
-                    move || ctx.toggle_card(&id, false)
-                })
-                .test_id(&format!("home-card-expand-{id}"));
-            if idle_count > 0 {
-                r = r.subtitle(crate::plural!("%lld idle", idle_count as i64));
-            }
-            one(r)
+    match kind {
+        CardBodyKind::None | CardBodyKind::Rows | CardBodyKind::Collapsed { .. } => {
+            view().into_element()
         }
-        Some(CardBody::Rows(host_rows)) => section()
-            .variant(SectionVariant::Plain)
-            .rows(
-                host_rows
-                    .into_iter()
-                    .map(|r| rows::host_row(r, connection, ctx)),
-            )
-            .into_element(),
-        Some(CardBody::Connecting { mux }) => one(row(match mux {
+        CardBodyKind::Connecting { mux } => one(row(match mux {
             None => t!("Connecting…"),
             Some(Mux::Tmux) => t!("Connecting to tmux…"),
             Some(Mux::Herdr) => t!("Connecting to herdr…"),
         })
         .leading(spinner(SpinnerSize::Sm))
         .test_id(&format!("card-connecting-{name}"))),
-        Some(CardBody::Disconnecting) => one(row(t!("Disconnecting…"))
+        CardBodyKind::Disconnecting => one(row(t!("Disconnecting…"))
             .leading(spinner(SpinnerSize::Sm))
             .test_id(&format!("card-disconnecting-{name}"))),
-        Some(CardBody::Reconnect {
+        CardBodyKind::Reconnect {
             lost_at,
             reason,
             unreachable,
             leg,
-        }) => {
+        } => {
             // When it was lost, and why the last try failed (its reason in
             // the screen's words: the failure's detail is the session
             // layer's log line, never shown). A host that didn't answer is
@@ -752,7 +922,7 @@ fn body_view(
                 one(reconnect)
             }
         }
-        Some(CardBody::EditConnection { reason }) => {
+        CardBodyKind::EditConnection { reason } => {
             let symbol = match reason {
                 FailureReason::Auth => "key",
                 _ => "exclamationmark.triangle",
@@ -767,7 +937,7 @@ fn body_view(
                 .on_press(ctx.asking(Intent::Edit(id)))
                 .test_id(&format!("card-edit-{name}")))
         }
-        Some(CardBody::RetryAttach) => {
+        CardBodyKind::RetryAttach => {
             let retry = row(t!("Retry connecting tmux"))
                 .tone(RowTone::Primary)
                 .leading(icon("arrow.clockwise").tone(Tone::Primary))
@@ -785,7 +955,7 @@ fn body_view(
                 .rows([retry, plain])
                 .into_element()
         }
-        Some(CardBody::Mismatch(mismatch)) => {
+        CardBodyKind::Mismatch(mismatch) => {
             let notice = mismatch.notice.clone();
             let mut b = banner(BannerTone::Warning, move || notice.clone().into())
                 .icon("exclamationmark.triangle")
@@ -795,7 +965,7 @@ fn body_view(
             }
             view().w_full().p(px(12.0)).child(b).into_element()
         }
-        Some(CardBody::OpenTerminal) => one(row(t!("Open terminal"))
+        CardBodyKind::OpenTerminal => one(row(t!("Open terminal"))
             .leading(icon("terminal").tone(Tone::Muted))
             .chevron()
             .on_press(ctx.asking(Intent::Enter(id)))

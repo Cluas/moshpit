@@ -2500,3 +2500,127 @@ fn saved_row_without_quiet_failure_stays_clean() {
     );
     channel.close();
 }
+
+#[test]
+fn single_card_agent_update_updates_in_place_without_root_layout_animation() {
+    let (mut app, channel, _) = phone(Params::default());
+    let initial = hosts();
+    show(&mut app, &channel, initial.clone());
+    find(&mut app, &format!("id:home-pane-{GPU}-w2:p1"));
+    find(&mut app, &format!("id:home-pane-{BOX}-%1"));
+    find(&mut app, "id:home-filter-working");
+
+    let before = app.screen().layout_nodes();
+    let id_of = |nodes: &[LayoutNode], test_id: &str| node(nodes, test_id).id;
+    let tracked = [
+        "home-settings".to_owned(),
+        "home-add".to_owned(),
+        "home-card-build-box".to_owned(),
+        format!("home-pane-{BOX}-%1"),
+        "connection-card-gpu-01".to_owned(),
+        format!("home-head-{GPU}"),
+        format!("home-pane-{GPU}-w1:p1"),
+        format!("home-pane-{GPU}-w2:p1"),
+        format!("home-pane-{GPU}-w5:p1"),
+        format!("home-all-{GPU}"),
+        "home-filter-all".to_owned(),
+        "home-filter-working".to_owned(),
+        "home-filter-done".to_owned(),
+        "home-filter-idle".to_owned(),
+    ];
+    let ids_before: Vec<_> = tracked
+        .iter()
+        .map(|tid| (tid.clone(), id_of(&before, tid)))
+        .collect();
+
+    let anims = Arc::new(std::sync::Mutex::new(
+        Vec::<nsh_core::LayoutAnimation>::new(),
+    ));
+    let seen = Arc::clone(&anims);
+    app.observe(move |_, batch| {
+        for item in &batch.items {
+            if let nsh_core::MountItem::LayoutAnimation(anim) = item {
+                seen.lock().unwrap().push(*anim);
+            }
+        }
+    });
+
+    let mut updated = initial;
+    if let Some(ctrl) = updated[0].control.as_mut() {
+        let hook = ctrl
+            .hooks
+            .iter_mut()
+            .find(|h| h.pane == "w2:p1")
+            .expect("w2:p1 hook");
+        hook.state = Some("done".into());
+        hook.title = Some("Finish card update".into());
+    }
+    show(&mut app, &channel, updated);
+    find(&mut app, "Finish card update ·");
+    app.settle();
+
+    let layout_anims = anims.lock().unwrap().clone();
+    assert!(
+        layout_anims.is_empty(),
+        "in-place agent status/title update must not emit LayoutAnimation: {layout_anims:?}"
+    );
+
+    let after = app.screen().layout_nodes();
+    for (tid, prev_id) in ids_before {
+        let next_id = id_of(&after, &tid);
+        assert_eq!(
+            next_id, prev_id,
+            "{tid} should update in place without rebuilding node tree"
+        );
+    }
+    channel.close();
+}
+
+#[test]
+fn card_expand_uses_scoped_update_layout_animation_not_root_fade() {
+    let (mut app, channel, _) = phone(Params::default());
+    let _heard = hear(&channel);
+
+    let active_host = home_fixture::herdr_host();
+    let mut idle_host = home_fixture::tmux_host();
+    idle_host.id = "c-idle-mac".into();
+    idle_host.name = "mac-box".into();
+    if let Some(ctrl) = idle_host.control.as_mut() {
+        ctrl.panes.retain(|p| p.id != "%1" && p.id != "%3");
+        ctrl.hooks.retain(|h| h.pane == "%2");
+    }
+
+    show(&mut app, &channel, vec![active_host, idle_host]);
+    find(&mut app, "id:home-card-expand-c-idle-mac");
+
+    let anims = Arc::new(std::sync::Mutex::new(
+        Vec::<nsh_core::LayoutAnimation>::new(),
+    ));
+    let seen = Arc::clone(&anims);
+    app.observe(move |_, batch| {
+        for item in &batch.items {
+            if let nsh_core::MountItem::LayoutAnimation(anim) = item {
+                seen.lock().unwrap().push(*anim);
+            }
+        }
+    });
+
+    app.press("id:home-card-expand-c-idle-mac").unwrap();
+    find(&mut app, "id:home-all-c-idle-mac");
+    app.settle();
+
+    let layout_anims = anims.lock().unwrap().clone();
+    assert!(
+        !layout_anims
+            .iter()
+            .any(|anim| anim.create.is_some() || anim.delete.is_some()),
+        "card expansion must not trigger create/delete fade LayoutAnimation: {layout_anims:?}"
+    );
+    assert!(
+        layout_anims
+            .iter()
+            .any(|anim| anim.create.is_none() && anim.delete.is_none() && anim.update.is_some()),
+        "card expansion should trigger a scoped update-only LayoutAnimation: {layout_anims:?}"
+    );
+    channel.close();
+}
