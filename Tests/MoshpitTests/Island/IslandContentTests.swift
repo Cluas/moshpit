@@ -133,4 +133,41 @@ struct IslandContentTests {
         #expect(back.detail == nil)
         #expect(back.command == "cargo")
     }
+
+    // MARK: - Lock-screen detail filtering
+
+    @Test("CLI launch flags without action text are filtered in working state, while semantic details and attention prompts survive")
+    @MainActor
+    func lockScreenDetailFiltering() {
+        let bareLaunch = Agent(
+            id: "c:%1", connectionId: "c", paneId: "%1",
+            command: "agy", location: "moshpit · work",
+            detail: "agy --dangerously-skip-permissions", state: .working,
+            startedAt: Date(timeIntervalSince1970: 1_700_000_000))
+        let workingAction = Agent(
+            id: "c:%2", connectionId: "c", paneId: "%2",
+            command: "claude", location: "moshpit · work",
+            detail: "Bash: cargo test --workspace", state: .working,
+            startedAt: Date(timeIntervalSince1970: 1_700_000_000))
+        let editAction = Agent(
+            id: "c:%3", connectionId: "c", paneId: "%3",
+            command: "claude", location: "moshpit · work",
+            detail: "Edit: Package.swift", state: .working,
+            startedAt: Date(timeIntervalSince1970: 1_700_000_000))
+        let attentionResume = Agent(
+            id: "c:%4", connectionId: "c", paneId: "%4",
+            command: "claude", location: "moshpit · work",
+            detail: "claude --resume e7463a11-2235-4ac4-930f-dff3202cd64e", state: .attention,
+            startedAt: Date(timeIntervalSince1970: 1_700_000_000))
+
+        let filteredLaunch = LockScreenView.displayDetail(for: bareLaunch)
+        let keptBash = LockScreenView.displayDetail(for: workingAction)
+        let keptEdit = LockScreenView.displayDetail(for: editAction)
+        let keptAttention = LockScreenView.displayDetail(for: attentionResume)
+
+        #expect(filteredLaunch == nil)
+        #expect(keptBash != nil)
+        #expect(keptEdit == "Edit: Package.swift")
+        #expect(keptAttention != nil)
+    }
 }

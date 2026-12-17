@@ -113,7 +113,7 @@ struct MoshpitIslandLiveActivity: Widget {
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     if let headline {
-                        StateAndTime(agent: headline)
+                        StatePill(agent: headline, isStale: context.isStale, compact: true)
                             .padding(.trailing, 6)
                             .frame(maxHeight: .infinity, alignment: .center)
                             .environment(\.colorScheme, .dark)
@@ -123,13 +123,13 @@ struct MoshpitIslandLiveActivity: Widget {
                     VStack(alignment: .leading, spacing: 4) {
                         // What the headline agent is doing / asking; smart-
                         // truncated so a long command stays readable.
-                        if let headline, let detail = headline.detail, !detail.isEmpty {
-                            Text(smartTruncate(detail))
+                        if let headline, let detail = LockScreenView.displayDetail(for: headline) {
+                            Text(detail)
                                 .font(.system(size: 12, design: .monospaced))
                                 .foregroundStyle(headline.state == .attention ? amber : Color.primary.opacity(0.7))
                                 .lineLimit(1)
                         }
-                        OtherAgentRows(state: context.state)
+                        OtherAgentRows(state: context.state, isStale: context.isStale)
                         let more = context.state.agents.count - 1 - OtherAgentRows.shown
                         if more > 0 {
                             // Every agent is on Home's "Needs you" (B661): a
@@ -182,31 +182,6 @@ struct MoshpitIslandLiveActivity: Widget {
             }
             .widgetURL(context.state.headlineDeepLink.flatMap(URL.init(string:)))
             .keylineTint(teal)
-        }
-    }
-}
-
-/// The state's one label and its timer beside it ("WORKING 1:23"), or the
-/// quiet state alone ("done").
-private struct StateAndTime: View {
-    let agent: AgentActivityAttributes.Agent
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(stateLabel(agent).uppercased())
-                .font(.system(size: 10, weight: .bold))
-                .kerning(0.4)
-                .foregroundStyle(agentColor(agent).opacity(0.85))
-                .lineLimit(1)
-                .fixedSize()
-            if agent.state == .working || agent.state == .attention {
-                elapsed(agent)
-                    .font(.system(size: 14, weight: .semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(agentColor(agent))
-                    .frame(maxWidth: 56, alignment: .trailing)
-                    .multilineTextAlignment(.trailing)
-            }
         }
     }
 }
@@ -300,7 +275,7 @@ struct LockScreenView: View {
                 // The headline's dot is the companion's still, at 32 pt: no
                 // taller than the two lines beside it, so the card keeps its
                 // height (LockScreenHeightTests).
-                AgentRow(agent: agent, compact: index > 0,
+                AgentRow(agent: agent, compact: index > 0, isStale: isStale,
                          companion: index == 0 ? state.companionStill(stale: isStale) : nil)
             }
             if isStale {
@@ -317,6 +292,31 @@ struct LockScreenView: View {
     }
 
     private var summary: String { Self.summary(for: state) }
+
+    /// Formats `agent.detail` for display, stripping pure CLI launch-flag
+    /// noise (like `agy --dangerously-skip-permissions`) outside `.attention`.
+    static func displayDetail(for agent: AgentActivityAttributes.Agent) -> String? {
+        guard let raw = agent.detail?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty else { return nil }
+        if agent.state == .attention {
+            return smartTruncate(raw)
+        }
+        let tokens = raw.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard let first = tokens.first else { return nil }
+        let cmd = (agent.command as NSString).lastPathComponent.lowercased()
+        let head = (first as NSString).lastPathComponent.lowercased()
+        if head == cmd || knownAgentCLIs.contains(head) {
+            let args = tokens.dropFirst()
+            if args.isEmpty || args.first?.hasPrefix("-") == true {
+                return nil
+            }
+        }
+        return smartTruncate(raw)
+    }
+
+    private static let knownAgentCLIs: Set<String> = [
+        "agy", "claude", "codex", "gemini", "opencode", "aider", "goose", "qwen"
+    ]
 
     /// Where a tap on the card goes (B702): the pane of its first row — the
     /// most urgent agent, the one drawn largest — as the Home Screen widget
@@ -352,6 +352,8 @@ private struct AgentRow: View {
     let agent: AgentActivityAttributes.Agent
     /// Header line only — no detail, no control buttons (height budget).
     var compact: Bool = false
+    /// Live Activity has stopped receiving updates from the app.
+    var isStale: Bool = false
     /// The companion's still, for the headline's row.
     var companion: String? = nil
 
@@ -361,7 +363,7 @@ private struct AgentRow: View {
                 // The headline: the companion (or, switched off, the mark);
                 // the rest: their state's dot.
                 if compact {
-                    StateDot(state: agent.state, paused: agent.isPaused)
+                    StateDot(state: agent.state, paused: agent.isPaused || isStale)
                 } else {
                     CompanionMark(still: companion, size: 32)
                 }
@@ -375,10 +377,12 @@ private struct AgentRow: View {
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Color.primary)
                         .lineLimit(1)
+                        .fixedSize()
                     Text(agent.whereabouts)
                         .font(.system(size: 11))
                         .foregroundStyle(Color.primary.opacity(0.45))
                         .lineLimit(1)
+                        .truncationMode(.middle)
                         .layoutPriority(-1)
                 } else {
                     VStack(alignment: .leading, spacing: 2) {
@@ -402,14 +406,18 @@ private struct AgentRow: View {
                     }
                 }
                 Spacer(minLength: 6)
-                StatusBadge(agent: agent, compact: compact, singleLine: compact)
+                if compact {
+                    CompactStateGlyph(agent: agent, isStale: isStale)
+                } else {
+                    StatePill(agent: agent, isStale: isStale)
+                }
             }
             // What the agent is doing / asking (hook @moshpit_title) — amber
             // when it's the thing you're being asked to approve. Smart-
             // truncated so a long shell command survives as something
             // readable instead of getting chopped mid-token by lineLimit.
-            if !compact, let detail = agent.detail, !detail.isEmpty {
-                Text(smartTruncate(detail))
+            if !compact, let detail = LockScreenView.displayDetail(for: agent) {
+                Text(detail)
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(agent.state == .attention ? amber : Color.primary.opacity(0.6))
                     .lineLimit(1)
@@ -441,58 +449,67 @@ private struct CompanionMark: View {
     }
 }
 
-/// The name row's trailing signal. For the two live states this is a
-/// labelled, live-updating timer — a small uppercase caption ABOVE the
-/// number so a system-rendered timer (which iOS sizes generously for
-/// legibility, bigger than the surrounding text) reads as a deliberate
-/// stopwatch instead of a stray oversized numeral with nothing around it.
-/// For the two quiet states it's a plain tonal badge.
-private struct StatusBadge: View {
+/// The name row's trailing semantic pill: shows what the agent is doing (or
+/// waiting on) without ticking timers that freeze stale on the lock screen.
+private struct StatePill: View {
     let agent: AgentActivityAttributes.Agent
-    /// Smaller type. Used by the Dynamic Island's expanded trailing region,
-    /// where space is tight sideways but the two-line badge still fits.
+    var isStale: Bool = false
     var compact: Bool = false
-    /// Drop the state caption and show the timer alone.
-    ///
-    /// Separate from `compact` because the two constraints are different: the
-    /// island is short on WIDTH, the lock-screen card is short on HEIGHT. Folding
-    /// them into one flag took the caption off the island too, where nothing was
-    /// asking for it back.
-    var singleLine: Bool = false
 
     var body: some View {
-        switch agent.state {
-        case .working, .attention:
-            if singleLine {
-                // Timer only. The label above it cost the row its second line —
-                // ~10pt of a 160pt card, per trailing agent — and it was the
-                // least of three places already saying the same thing: the dot
-                // at the head of the row carries the state as colour, and the
-                // header counts them ("2 needs you · 1 working").
-                elapsed(agent)
-                    .font(.system(size: 11, weight: .semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(agentColor(agent))
-            } else {
-                VStack(alignment: .trailing, spacing: 0) {
-                    Text(stateLabel(agent).uppercased())
-                        .font(.system(size: compact ? 7 : 8, weight: .bold))
-                        .kerning(0.4)
-                        .foregroundStyle(agentColor(agent).opacity(0.8))
-                    elapsed(agent)
-                        .font(.system(size: compact ? 11 : 13, weight: .semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(agentColor(agent))
-                }
+        let muted = agent.isPaused || isStale
+        let color = activeColor(agent, isStale: isStale)
+        HStack(spacing: 4) {
+            if muted {
+                Image(systemName: "pause.fill")
+                    .font(.system(size: compact ? 8 : 9, weight: .semibold))
+            } else if agent.state != .idle {
+                Image(systemName: semanticSymbol(for: agent))
+                    .font(.system(size: compact ? 9 : 10, weight: .semibold))
             }
-        case .done, .idle:
             Text(stateLabel(agent))
                 .font(.system(size: compact ? 10 : 11, weight: .semibold))
-                .foregroundStyle(agentColor(agent))
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(agentColor(agent).opacity(0.14), in: Capsule())
         }
+        .foregroundStyle(color)
+        .lineLimit(1)
+        .fixedSize()
+        .padding(.horizontal, compact ? 7 : 8)
+        .padding(.vertical, compact ? 3 : 4)
+        .background(color.opacity(muted ? 0.12 : 0.16), in: Capsule())
+    }
+}
+
+/// Compact trailing icon for secondary rows so `whereabouts` keeps its width.
+private struct CompactStateGlyph: View {
+    let agent: AgentActivityAttributes.Agent
+    var isStale: Bool = false
+
+    var body: some View {
+        let muted = agent.isPaused || isStale
+        let color = activeColor(agent, isStale: isStale)
+        Group {
+            if muted {
+                Image(systemName: "pause.fill")
+                    .font(.system(size: 10, weight: .semibold))
+            } else {
+                switch agent.state {
+                case .working:
+                    Image(systemName: semanticSymbol(for: agent))
+                        .font(.system(size: 11, weight: .semibold))
+                case .attention:
+                    Image(systemName: "exclamationmark")
+                        .font(.system(size: 11, weight: .heavy))
+                case .done:
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 10, weight: .bold))
+                case .idle:
+                    Circle()
+                        .frame(width: 6, height: 6)
+                }
+            }
+        }
+        .foregroundStyle(color)
+        .fixedSize()
     }
 }
 
@@ -537,10 +554,11 @@ private struct CompactTrailing: View {
 }
 
 /// The non-headline agents in the expanded island, one tidy line each:
-/// dot · name · where it is (as Home says it) … the timer or the state, each
+/// dot · name · where it is (as Home says it) … compact semantic glyph, each
 /// a link to its own pane. At most ``shown``; "+N more" counts the rest.
 private struct OtherAgentRows: View {
     let state: AgentActivityAttributes.ContentState
+    var isStale: Bool = false
     static let shown = 2
 
     var body: some View {
@@ -551,7 +569,7 @@ private struct OtherAgentRows: View {
                                                                 paneId: agent.paneId))
                  ?? URL(string: "moshpit://")!) {
             HStack(spacing: 6) {
-                StateDot(state: agent.state, paused: agent.isPaused)
+                StateDot(state: agent.state, paused: agent.isPaused || isStale)
                 Text(agent.name)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(Color.primary.opacity(0.85))
@@ -563,19 +581,7 @@ private struct OtherAgentRows: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 6)
-                switch agent.state {
-                case .working, .attention:
-                    elapsed(agent)
-                        .font(.system(size: 11, weight: .medium))
-                        .monospacedDigit()
-                        .foregroundStyle(agentColor(agent))
-                        .frame(maxWidth: 48, alignment: .trailing)
-                        .multilineTextAlignment(.trailing)
-                case .done, .idle:
-                    Text(stateLabel(agent))
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(agentColor(agent))
-                }
+                CompactStateGlyph(agent: agent, isStale: isStale)
             }
             .contentShape(Rectangle())
             }
@@ -628,24 +634,31 @@ private struct StateDot: View {
     }
 }
 
-/// A row whose connection dropped (B662) is grey whatever its state.
+/// A row whose connection dropped (B662) or activity went stale is grey whatever its state.
 private let pausedGrey = Color.primary.opacity(0.4)
 
-private func agentColor(_ agent: AgentActivityAttributes.Agent) -> Color {
-    agent.isPaused ? pausedGrey : stateColor(agent.state)
+private func activeColor(_ agent: AgentActivityAttributes.Agent, isStale: Bool) -> Color {
+    (agent.isPaused || isStale) ? pausedGrey : stateColor(agent.state)
+}
+
+private func semanticSymbol(for agent: AgentActivityAttributes.Agent) -> String {
+    switch agent.state {
+    case .working:
+        return AgentActivityAttributes.ContentState.WorkingAction
+            .classify(detail: agent.detail, command: agent.command)
+            .symbolName
+    case .attention:
+        return "exclamationmark"
+    case .done:
+        return "checkmark"
+    case .idle:
+        return "circle.fill"
+    }
 }
 
 /// The state's word; "offline" for a row whose connection dropped (B662).
 private func stateLabel(_ agent: AgentActivityAttributes.Agent) -> String {
     agent.isPaused ? AppLanguage.string("offline") : agent.state.label
-}
-
-/// The time in its state: live, or, its connection dropped (B662),
-/// stopped where it dropped.
-private func elapsed(_ agent: AgentActivityAttributes.Agent) -> Text {
-    guard let pausedAt = agent.pausedAt else { return Text(agent.startedAt, style: .timer) }
-    return Text(timerInterval: agent.startedAt...max(agent.startedAt, pausedAt),
-                pauseTime: pausedAt, countsDown: false)
 }
 
 private func stateColor(_ state: AgentActivityAttributes.AgentState) -> Color {
