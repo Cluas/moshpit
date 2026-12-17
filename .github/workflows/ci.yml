@@ -328,8 +328,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [settings, flows]
-    if: ${{ matrix.shard == 'flows' || !inputs.ui_only }}
+        shard: ${{ fromJSON(inputs.ui_only != '' && '["flows"]' || '["settings", "flows"]') }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
