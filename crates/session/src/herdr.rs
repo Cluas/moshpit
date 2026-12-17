@@ -350,6 +350,10 @@ fn view_mark(action: &ViewAction) -> Mark {
             code: mark::REVEAL,
             arg: 0,
         },
+        ViewAction::ApplyDeferredResize => Mark {
+            code: mark::APPLY_DEFERRED_RESIZE,
+            arg: 0,
+        },
     }
 }
 
@@ -982,6 +986,13 @@ mod tests {
             view_mark(&ViewAction::Reveal),
             Mark {
                 code: mark::REVEAL,
+                arg: 0
+            }
+        );
+        assert_eq!(
+            view_mark(&ViewAction::ApplyDeferredResize),
+            Mark {
+                code: mark::APPLY_DEFERRED_RESIZE,
                 arg: 0
             }
         );

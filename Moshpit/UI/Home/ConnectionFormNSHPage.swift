@@ -165,7 +165,9 @@ struct ConnectionFormNSHPage: View {
             NSHConfirmation.present(
                 title: String(localized: "Delete \(existing.displayName)?"),
                 message: ConnectionDeleteWords.message(for: existing, in: store.connections),
-                actions: [.init(title: String(localized: "Delete"), destructive: true) {
+                context: "\(existing.username)@\(existing.host)",
+                symbol: "trash.fill",
+                actions: [.init(title: String(localized: "Delete"), symbol: "trash.fill", destructive: true) {
                     dismiss()
                     onDelete?(existing)
                 }],

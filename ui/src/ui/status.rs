@@ -5,6 +5,8 @@
 //! Neither carries meaning by color alone: a badge is words, and a dot
 //! always stands beside words (or is given a label for screen readers).
 
+use std::rc::Rc;
+
 use nsh_core::prelude::*;
 
 use crate::ui::{
@@ -53,6 +55,7 @@ pub enum BadgeSize {
 /// A badge ([`badge`]).
 pub struct Badge {
     words: SharedString,
+    words_with: Option<Rc<dyn Fn() -> SharedString>>,
     variant: BadgeVariant,
     size: BadgeSize,
     mono: bool,
@@ -64,6 +67,20 @@ pub struct Badge {
 pub fn badge(words: impl Into<SharedString>) -> Badge {
     Badge {
         words: words.into(),
+        words_with: None,
+        variant: BadgeVariant::Neutral,
+        size: BadgeSize::Sm,
+        mono: false,
+        symbol: None,
+        test_id: None,
+    }
+}
+
+/// A small, neutral badge whose label follows `words` without rebuilding its container.
+pub fn badge_with(words: impl Fn() -> SharedString + 'static) -> Badge {
+    Badge {
+        words: SharedString::default(),
+        words_with: Some(Rc::new(words)),
         variant: BadgeVariant::Neutral,
         size: BadgeSize::Sm,
         mono: false,
@@ -110,6 +127,7 @@ impl IntoElement for Badge {
     fn into_element(self) -> AnyElement {
         let Badge {
             words,
+            words_with,
             variant,
             size,
             mono,
@@ -123,12 +141,16 @@ impl IntoElement for Badge {
             BadgeSize::Sm => (20.0, if mono { 6.0 } else { 8.0 }),
             BadgeSize::Md => (24.0, if mono { 8.0 } else { 10.0 }),
         };
+        let label = match words_with {
+            Some(f) => text(move || f()),
+            None => text(words),
+        };
         let words = if mono {
             TextToken::MonoCaption
         } else {
             TextToken::Caption
         }
-        .apply(text(words))
+        .apply(label)
         .flex_shrink(1.0)
         .min_w(px(0.0))
         .text_color(move || token(ink));

@@ -14,7 +14,6 @@ struct WhisperModelNSHPage: View {
     @Environment(AppSettings.self) private var settings
     @State private var model = WhisperModelPageModel()
     @State private var failed = false
-    @State private var pendingDelete: WhisperModelOption?
 
     /// The downloads, app-wide (``WhisperDownloadCenter``).
     private var downloads: WhisperDownloadCenter { .shared }
@@ -37,17 +36,7 @@ struct WhisperModelNSHPage: View {
                 .onChange(of: downloads.progress) { _, _ in model.post(settings) }
                 .onChange(of: downloads.lastFailure) { _, _ in model.post(settings) }
                 .onChange(of: settings.whisperModelId) { _, _ in model.post(settings) }
-                .alert("Remove this model?", isPresented: deleteBinding, presenting: pendingDelete) { option in
-                    Button("Remove", role: .destructive) { model.remove(option, settings: settings) }
-                    Button("Keep", role: .cancel) {}
-                } message: { option in
-                    Text("\(option.name) frees \(WhisperModelPageModel.format(option.installedBytes ?? 0)). You can download it again later.")
-                }
         }
-    }
-
-    private var deleteBinding: Binding<Bool> {
-        Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } })
     }
 
     /// What the screen tells the host.
@@ -64,7 +53,19 @@ struct WhisperModelNSHPage: View {
         case .discard(let id):
             Task { await downloads.discard(id) }
         case .remove(let id):
-            pendingDelete = model.options.first { $0.id == id && $0.isInstalled }
+            guard let option = model.options.first(where: { $0.id == id && $0.isInstalled }) else { return }
+            let freed = WhisperModelPageModel.format(option.installedBytes ?? 0)
+            NSHConfirmation.present(
+                title: String(localized: "Remove \(option.name)?"),
+                message: String(localized: "\(option.name) frees \(freed). You can download it again later."),
+                context: freed,
+                symbol: "trash.fill",
+                actions: [.init(title: String(localized: "Remove"), symbol: "trash.fill", destructive: true) {
+                    model.remove(option, settings: settings)
+                }],
+                cancelTitle: String(localized: "Keep"),
+                from: nil, over: nil,
+                cancel: {})
         }
     }
 }

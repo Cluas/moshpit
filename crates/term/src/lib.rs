@@ -72,6 +72,7 @@ mod palette;
 pub mod pane;
 pub mod paths;
 pub mod predict;
+mod preview;
 pub mod scroll;
 mod select;
 
@@ -677,6 +678,8 @@ pub struct Terminal {
     /// Something the emulator does not track changed (the selection, a
     /// search match, the palette, the size).
     full_damage: bool,
+    /// Non-destructive transition target (`cols, rows`) while a resize is in flight.
+    preview: Option<(u16, u16)>,
     images: ImageCache,
     /// Rows below the viewport the frames carry too (a view scrolling by
     /// pixels shows part of the row under its last one).
@@ -793,6 +796,7 @@ impl Terminal {
             frame_alt: false,
             frame_cursor: None,
             full_damage: true,
+            preview: None,
             extra_rows: 0,
             ime: Ime::new(),
             scroll: scroll::Scroll::default(),
@@ -1186,6 +1190,7 @@ impl Terminal {
     /// each end's place in its logical line; one with an end that can't be
     /// placed (its line left the history) goes, as a block's does.
     pub fn resize(&mut self, cols: u16, rows: u16) {
+        self.preview = None;
         let reading = self.reading_place();
         let found = self.found_place();
         let selected = if cols != self.size().0 {
@@ -1647,6 +1652,28 @@ impl Terminal {
         }
     }
 
+    /// Renders subsequent frames projected to `(cols, rows)` without resizing
+    /// the emulator buffer; cleared automatically on the next [`Terminal::resize`].
+    pub fn set_preview_size(&mut self, cols: u16, rows: u16) {
+        let next = (cols >= 1 && rows >= 1 && (cols, rows) != self.size()).then_some((cols, rows));
+        if self.preview != next {
+            self.preview = next;
+            self.full_damage = true;
+        }
+    }
+
+    /// Returns the active transition preview target size, if any.
+    pub fn preview_size(&self) -> Option<(u16, u16)> {
+        self.preview
+    }
+
+    /// Exits non-destructive transition preview mode.
+    pub fn clear_preview_size(&mut self) {
+        if self.preview.take().is_some() {
+            self.full_damage = true;
+        }
+    }
+
     /// The rows that changed since the last frame (all of them after a
     /// resize, a scroll of the view or the screen, a selection or search
     /// change), copied, with the images on them, and the cursor. Resets
@@ -1659,16 +1686,25 @@ impl Terminal {
         let sel = self.selection_range();
         self.check_found();
         let (cols, rows) = self.size();
+        let preview_target = self
+            .preview
+            .filter(|&(pc, pr)| pc >= 1 && pr >= 1 && (pc, pr) != (cols, rows));
+        let previewing = preview_target.is_some();
         let top = self.view_top();
         let alt = self.term.is_alt_screen_active();
         let seqno = self.frame_seqno;
-        let span = rows + self.extra_rows;
+        let span = if previewing {
+            rows
+        } else {
+            rows + self.extra_rows
+        };
         // The view moved by whole rows since the last frame (output scrolled
         // the screen under a view following it, or the view scrolled): what
         // was drawn moves with it, and only the rows it uncovers are new.
         let shift: i32 = match self.frame_top {
             Some(ft)
-                if !self.full_damage
+                if !previewing
+                    && !self.full_damage
                     && self.frame_alt == alt
                     && ft != top
                     && (top - ft).unsigned_abs() < span as usize =>
@@ -1677,7 +1713,8 @@ impl Terminal {
             }
             _ => 0,
         };
-        let full = self.full_damage
+        let full = previewing
+            || self.full_damage
             || self.frame_alt != alt
             || (self.frame_top != Some(top) && shift == 0);
 
@@ -1743,127 +1780,84 @@ impl Terminal {
         let reverse_video = self.term.get_reverse_video();
         let mut links = Vec::new();
         let mut images: Vec<DecodedImage> = Vec::new();
+        let blank = self.draw_cell(
+            &palette,
+            reverse_video,
+            &CellAttributes::blank(),
+            " ",
+            false,
+            false,
+            false,
+            &mut links,
+            &mut Vec::new(),
+        );
+        let mut history_above = Vec::new();
+        if let Some((pcols, prows)) = preview_target
+            && !alt
+            && self.view_top.is_none()
+        {
+            let need = if pcols != cols {
+                prows as usize * 2
+            } else {
+                (prows as usize).saturating_sub(rows as usize)
+            };
+            if need > 0 {
+                let first_kept = self.first_row();
+                let mut h_start = (top - need as StableRowIndex).max(first_kept);
+                if pcols != cols {
+                    while h_start > first_kept
+                        && self
+                            .with_line(h_start - 1, |l| l.last_cell_was_wrapped())
+                            .unwrap_or(false)
+                    {
+                        h_start -= 1;
+                    }
+                }
+                for h_row in h_start..top {
+                    history_above.push(self.encode_frame_row(
+                        h_row,
+                        (h_row - h_start) as u16,
+                        cols,
+                        &palette,
+                        reverse_video,
+                        blank,
+                        &sel,
+                        None,
+                        &mut links,
+                        &mut images,
+                    ));
+                }
+            }
+        }
         let mut out = Vec::with_capacity(wanted.len());
         for r in wanted {
             let row = top + r as StableRowIndex;
-            let mut frame_row = FrameRow {
-                row: r,
-                ..FrameRow::default()
-            };
-            let blank = self.draw_cell(
+            out.push(self.encode_frame_row(
+                row,
+                r,
+                cols,
                 &palette,
                 reverse_video,
-                &CellAttributes::blank(),
-                " ",
-                false,
-                false,
-                false,
+                blank,
+                &sel,
+                Some(&overlay),
                 &mut links,
-                &mut Vec::new(),
-            );
-            frame_row.cells = vec![blank; cols as usize];
-            let mut image_cells: Vec<(usize, Vec<wezterm_term::image::ImageCell>)> = Vec::new();
-            let mut extra = Vec::new();
-            let wrapped = self
-                .with_line(row, |line| {
-                    for cell in line.visible_cells() {
-                        let idx = cell.cell_index();
-                        if idx >= cols as usize {
-                            break;
-                        }
-                        let width = cell.width().max(1);
-                        let selected = sel.as_ref().is_some_and(|s| s.contains(row, idx, width));
-                        let matched = self
-                            .found
-                            .is_some_and(|f| select::in_range((f.0, f.1), (f.2, f.3), row, idx));
-                        let d = self.draw_cell(
-                            &palette,
-                            reverse_video,
-                            cell.attrs(),
-                            cell.str(),
-                            width > 1,
-                            selected,
-                            matched,
-                            &mut links,
-                            &mut extra,
-                        );
-                        frame_row.cells[idx] = d;
-                        for w in 1..width {
-                            if idx + w < cols as usize {
-                                let mut spacer = d;
-                                spacer.ch = ' ' as u32;
-                                spacer.extra = 0;
-                                spacer.flags = (d.flags & !cell_flags::WIDE) | cell_flags::SPACER;
-                                frame_row.cells[idx + w] = spacer;
-                            }
-                        }
-                        if let Some(imgs) = cell.attrs().images() {
-                            image_cells.push((idx, imgs));
-                        }
-                    }
-                    line.last_cell_was_wrapped()
-                })
-                .unwrap_or(false);
-            frame_row.wrapped = wrapped;
-            // Links nobody declared: detected URLs draw as links (V34),
-            // looked for only in the rows this frame carries.
-            let continues = wrapped
-                || self
-                    .with_line(row - 1, |l| l.last_cell_was_wrapped())
-                    .unwrap_or(false);
-            let has_http = frame_row
-                .cells
-                .windows(4)
-                .any(|w| w.iter().map(|c| c.ch).eq("http".chars().map(|c| c as u32)));
-            // The rest of a URL a program broke at the edge of the row before.
-            if continues || has_http || self.may_hold_url_tail(row) {
-                for (a, b) in self.detected_link_cols(row) {
-                    for c in a..=b.min(cols as usize - 1) {
-                        frame_row.cells[c].flags |= cell_flags::LINK;
-                    }
-                }
-            }
-            // Paths the host confirmed (there is never one before the host
-            // has confirmed something).
-            if !self.path_links.is_empty()
-                && (continues
-                    || frame_row
-                        .cells
-                        .iter()
-                        .any(|c| c.ch == '/' as u32 || c.ch == '.' as u32))
-            {
-                for (a, b) in self.path_link_cols(row) {
-                    for c in a..=b.min(cols as usize - 1) {
-                        frame_row.cells[c].flags |= cell_flags::LINK;
-                    }
-                }
-            }
-            for (_, c, cell) in overlay.cells.iter().filter(|(pr, _, _)| *pr == r as usize) {
-                if *c < cols as usize {
-                    frame_row.cells[*c] = self.draw_cell(
-                        &palette,
-                        reverse_video,
-                        &cell.attrs,
-                        &cell.text,
-                        false,
-                        false,
-                        false,
-                        &mut links,
-                        &mut extra,
-                    );
-                }
-            }
-            frame_row.extra = extra;
-            frame_row.images = self.image_runs(image_cells, &mut images);
-            out.push(frame_row);
+                &mut images,
+            ));
         }
 
-        self.frame_seqno = self.term.current_seqno();
-        self.frame_top = Some(top);
-        self.frame_alt = alt;
-        self.frame_cursor = Some(cursor);
-        self.predicted_rows = predicted;
-        self.full_damage = false;
+        if !previewing {
+            self.frame_seqno = self.term.current_seqno();
+            self.frame_top = Some(top);
+            self.frame_alt = alt;
+            self.frame_cursor = Some(cursor);
+            self.predicted_rows = predicted;
+            self.full_damage = false;
+        } else {
+            // Keep full_damage armed while previewing so any subsequent update or exit
+            // repaints every authoritative row cleanly.
+            self.full_damage = true;
+        }
         let (shape, blinking) = match c.shape {
             CursorShape::Default => (0, false),
             CursorShape::BlinkingBlock => (0, true),
@@ -1873,7 +1867,7 @@ impl Terminal {
             CursorShape::BlinkingBar => (2, true),
             CursorShape::SteadyBar => (2, false),
         };
-        Frame {
+        let frame = Frame {
             cols,
             rows,
             full,
@@ -1893,7 +1887,134 @@ impl Terminal {
             background: rgb_u32(palette::from_tuple(palette.background)),
             images,
             marks: std::mem::take(&mut self.marks),
+        };
+        if let Some((pcols, prows)) = preview_target {
+            preview::project_frame(frame, history_above, pcols, prows, alt, blank)
+        } else {
+            frame
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn encode_frame_row(
+        &mut self,
+        row: StableRowIndex,
+        screen_row: u16,
+        cols: u16,
+        palette: &ColorPalette,
+        reverse_video: bool,
+        blank: DrawCell,
+        sel: &Option<select::Range>,
+        overlay: Option<&predict::Overlay>,
+        links: &mut Vec<String>,
+        images: &mut Vec<DecodedImage>,
+    ) -> FrameRow {
+        let mut frame_row = FrameRow {
+            row: screen_row,
+            ..FrameRow::default()
+        };
+        frame_row.cells = vec![blank; cols as usize];
+        let mut image_cells: Vec<(usize, Vec<wezterm_term::image::ImageCell>)> = Vec::new();
+        let mut extra = Vec::new();
+        let wrapped = self
+            .with_line(row, |line| {
+                for cell in line.visible_cells() {
+                    let idx = cell.cell_index();
+                    if idx >= cols as usize {
+                        break;
+                    }
+                    let width = cell.width().max(1);
+                    let selected = sel.as_ref().is_some_and(|s| s.contains(row, idx, width));
+                    let matched = self
+                        .found
+                        .is_some_and(|f| select::in_range((f.0, f.1), (f.2, f.3), row, idx));
+                    let d = self.draw_cell(
+                        palette,
+                        reverse_video,
+                        cell.attrs(),
+                        cell.str(),
+                        width > 1,
+                        selected,
+                        matched,
+                        links,
+                        &mut extra,
+                    );
+                    frame_row.cells[idx] = d;
+                    for w in 1..width {
+                        if idx + w < cols as usize {
+                            let mut spacer = d;
+                            spacer.ch = ' ' as u32;
+                            spacer.extra = 0;
+                            spacer.flags = (d.flags & !cell_flags::WIDE) | cell_flags::SPACER;
+                            frame_row.cells[idx + w] = spacer;
+                        }
+                    }
+                    if let Some(imgs) = cell.attrs().images() {
+                        image_cells.push((idx, imgs));
+                    }
+                }
+                line.last_cell_was_wrapped()
+            })
+            .unwrap_or(false);
+        frame_row.wrapped = wrapped;
+        // Links nobody declared: detected URLs draw as links (V34),
+        // looked for only in the rows this frame carries.
+        let continues = wrapped
+            || self
+                .with_line(row - 1, |l| l.last_cell_was_wrapped())
+                .unwrap_or(false);
+        let has_http = frame_row
+            .cells
+            .windows(4)
+            .any(|w| w.iter().map(|c| c.ch).eq("http".chars().map(|c| c as u32)));
+        // The rest of a URL a program broke at the edge of the row before.
+        if continues || has_http || self.may_hold_url_tail(row) {
+            for (a, b) in self.detected_link_cols(row) {
+                for c in a..=b.min(cols as usize - 1) {
+                    frame_row.cells[c].flags |= cell_flags::LINK;
+                }
+            }
+        }
+        // Paths the host confirmed (there is never one before the host
+        // has confirmed something).
+        if !self.path_links.is_empty()
+            && (continues
+                || frame_row
+                    .cells
+                    .iter()
+                    .any(|c| c.ch == '/' as u32 || c.ch == '.' as u32)
+                || self.may_hold_path_tail(row))
+        {
+            for (a, b) in self.path_link_cols(row) {
+                for c in a..=b.min(cols as usize - 1) {
+                    frame_row.cells[c].flags |= cell_flags::LINK;
+                }
+            }
+        }
+        if let Some(overlay) = overlay {
+            for (_, c, cell) in overlay
+                .cells
+                .iter()
+                .filter(|(pr, _, _)| *pr == screen_row as usize)
+            {
+                if *c < cols as usize {
+                    frame_row.cells[*c] = self.draw_cell(
+                        palette,
+                        reverse_video,
+                        &cell.attrs,
+                        &cell.text,
+                        false,
+                        false,
+                        false,
+                        links,
+                        &mut extra,
+                    );
+                }
+            }
+        }
+        frame_row.extra = extra;
+        frame_row.images = self.image_runs(image_cells, images);
+        frame_row
     }
 
     /// The images on one row's cells as runs: one per image and stretch of
@@ -3064,6 +3185,189 @@ impl Terminal {
         }
     }
 
+    /// Whether row `row` may continue a path hard-wrapped on `row - 1`
+    /// (no soft wrap on `row - 1`, and `row - 1` contains a path separator or break).
+    fn may_hold_path_tail(&self, row: StableRowIndex) -> bool {
+        row > self.first_row()
+            && self
+                .with_line(row - 1, |l| {
+                    !l.last_cell_was_wrapped()
+                        && l.visible_cells()
+                            .any(|c| matches!(c.str(), "/" | "-" | "_"))
+                })
+                .unwrap_or(false)
+    }
+
+    /// Checks whether `next_row` may continue a path that hard-wrapped at the
+    /// end of `head`, returning its leading indent width and soft-wrapped line.
+    fn path_join_candidate(
+        &self,
+        head: &select::LogicalLine,
+        next_row: StableRowIndex,
+    ) -> Option<(usize, select::LogicalLine)> {
+        let rules = self.path_rules.as_ref()?;
+        let prev_last = head.last_row()?;
+        if next_row != prev_last + 1 || self.wraps(prev_last) {
+            return None;
+        }
+        let cells = head.cells();
+        let end = cells.iter().rposition(|s| !s.trim().is_empty())? + 1;
+        let mut start = end;
+        while start > 0
+            && (paths::is_path(cells[start - 1]) || paths::is_wide_name(cells[start - 1]))
+        {
+            start -= 1;
+        }
+        if start == end {
+            return None;
+        }
+        let head_tail: String = cells[start..end].concat();
+        if !head_tail.contains('/')
+            || head_tail
+                .get(..7)
+                .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+            || head_tail
+                .get(..8)
+                .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+            || rules.previewable(&head_tail)
+        {
+            return None;
+        }
+        let (_, _, last_col) = head.cell(end - 1)?;
+        let last_col_end = last_col + 1;
+        let ends_with_sep = head_tail.ends_with(['/', '-', '_', '.']);
+
+        let next_line = self.logical_line_of(next_row)?;
+        let next_cells = next_line.cells();
+        let first_idx = (0..next_cells.len()).find(|&idx| {
+            next_line
+                .cell(idx)
+                .is_some_and(|(r, _, _)| r == next_row && !next_cells[idx].trim().is_empty())
+        })?;
+        let indent_cols = next_line.cell(first_idx)?.1;
+        if indent_cols > 8 {
+            return None;
+        }
+        let mut k = first_idx;
+        while k < next_cells.len()
+            && (paths::is_path(next_cells[k]) || paths::is_wide_name(next_cells[k]))
+        {
+            k += 1;
+        }
+        if k == first_idx {
+            return None;
+        }
+        let cont_head: String = next_cells[first_idx..k].concat();
+        if cont_head.starts_with('/')
+            || cont_head.starts_with("~/")
+            || cont_head.starts_with("./")
+            || cont_head.starts_with("../")
+            || cont_head
+                .get(..7)
+                .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+            || cont_head
+                .get(..8)
+                .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+        {
+            return None;
+        }
+        let followed_by_space = k >= next_cells.len() || next_cells[k].trim().is_empty();
+        if cont_head == "-"
+            || (followed_by_space
+                && (cont_head == "*"
+                    || cont_head
+                        .strip_suffix('.')
+                        .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))))
+        {
+            return None;
+        }
+
+        let cols = self.size().0 as usize;
+        let wrapped_by_width = last_col_end >= cols.saturating_sub(14)
+            || (ends_with_sep
+                && last_col_end + cont_head.chars().count() >= cols.saturating_sub(12).min(72));
+        wrapped_by_width.then_some((indent_cols, next_line))
+    }
+
+    /// Commits hard-wrapped path joins only when every joined seam is bridged
+    /// by a previewable file, a trailing-slash directory, or a host-confirmed
+    /// path link (preventing hyphenated prose breaks from merging).
+    fn path_seams_valid(
+        &self,
+        line: &select::LogicalLine,
+        seams: &[StableRowIndex],
+        rules: &paths::Rules,
+    ) -> bool {
+        let cells = line.cells();
+        let urls = links::detect(&line.text);
+        let candidates = paths::scan(&cells, rules);
+        seams.iter().all(|&seam_row| {
+            candidates.iter().any(|c| {
+                !self.linked_already(line, &urls, c.cells.start)
+                    && line
+                        .cell(c.cells.start)
+                        .is_some_and(|(r, _, _)| r < seam_row)
+                    && c.cells
+                        .end
+                        .checked_sub(1)
+                        .and_then(|last| line.cell(last))
+                        .is_some_and(|(r, _, _)| r >= seam_row)
+                    && (rules.previewable(&c.token)
+                        || c.token.ends_with('/')
+                        || self
+                            .path_links
+                            .contains_key(&(c.directory_only, c.token.clone())))
+            })
+        })
+    }
+
+    /// The logical line around stable row `row` for path scanning and link
+    /// resolution, joining both soft-wrapped rows and indented hard-wrapped
+    /// path continuations (up to `MAX_LINK_ROWS` either way).
+    fn path_logical_line_of(&self, row: StableRowIndex) -> Option<select::LogicalLine> {
+        let base = self.logical_line_of(row)?;
+        let Some(rules) = &self.path_rules else {
+            return Some(base);
+        };
+        let mut starts = vec![base];
+        for _ in 0..MAX_LINK_ROWS {
+            let first = starts.last().map_or(row, |l| l.rows.0);
+            if first <= self.first_row() {
+                break;
+            }
+            let Some(prev) = self.logical_line_of(first - 1) else {
+                break;
+            };
+            if prev.last_row().is_none_or(|last| self.wraps(last)) {
+                break;
+            }
+            starts.push(prev);
+        }
+
+        for head in starts.into_iter().rev() {
+            let mut best = head.clone();
+            let mut cur = head;
+            let mut seams = Vec::new();
+            for _ in 0..MAX_LINK_ROWS {
+                let Some(next_row) = cur.last_row().map(|r| r + 1) else {
+                    break;
+                };
+                let Some((indent, tail)) = self.path_join_candidate(&cur, next_row) else {
+                    break;
+                };
+                cur.append_continuation_line(&tail, indent);
+                seams.push(next_row);
+                if self.path_seams_valid(&cur, &seams, rules) {
+                    best = cur.clone();
+                }
+            }
+            if best.rows.0 <= row && row <= best.rows.1 {
+                return Some(best);
+            }
+        }
+        self.logical_line_of(row)
+    }
+
     /// The path candidates on screen, each once, in order, for the host to
     /// confirm: (token, folder only). Not one whose first cell is already a
     /// link (OSC 8, a URL), nor one inside a confirmed path before it (the
@@ -3077,7 +3381,7 @@ impl Terminal {
         let bottom = top + self.size().1 as StableRowIndex;
         let mut row = top;
         while row < bottom {
-            let Some(line) = self.logical_line_of(row) else {
+            let Some(line) = self.path_logical_line_of(row) else {
                 row += 1;
                 continue;
             };
@@ -3180,7 +3484,7 @@ impl Terminal {
     /// The columns of stable row `row` a confirmed path covers, as
     /// (first, last) runs.
     fn path_link_cols(&self, row: StableRowIndex) -> Vec<(usize, usize)> {
-        let Some(line) = self.logical_line_of(row) else {
+        let Some(line) = self.path_logical_line_of(row) else {
             return Vec::new();
         };
         let mut out = Vec::new();
@@ -3198,7 +3502,7 @@ impl Terminal {
 
     /// A confirmed path under stable row `r`, column `c`: its URI and runs.
     fn path_link_at(&self, r: StableRowIndex, c: usize) -> Option<(String, Vec<SpanRun>)> {
-        let line = self.logical_line_of(r)?;
+        let line = self.path_logical_line_of(r)?;
         for (cells, uri) in self.path_spans(&line) {
             let under = cells.clone().any(|k| {
                 line.cell(k)
@@ -3218,6 +3522,36 @@ impl Terminal {
                 }
             }
             return Some((uri, runs));
+        }
+        None
+    }
+
+    /// The unconfirmed path candidate under viewport `(row, col)`, if any.
+    /// Returns `None` when rules are off or the cell already carries a link.
+    pub fn path_candidate_at(&self, row: u16, col: u16) -> Option<(String, bool)> {
+        let rules = self.path_rules.as_ref()?;
+        let (cols, rows) = self.size();
+        if row >= rows || col >= cols || self.link_at(row, col).is_some() {
+            return None;
+        }
+        let (stable_row, cell_col) = self.point(row, col);
+        let line = self.path_logical_line_of(stable_row)?;
+        if !line.text.contains(['/', '.']) {
+            return None;
+        }
+        let cells = line.cells();
+        let urls = links::detect(&line.text);
+        for c in paths::scan(&cells, rules) {
+            if self.linked_already(&line, &urls, c.cells.start) {
+                continue;
+            }
+            let under = c.cells.clone().any(|k| {
+                line.cell(k)
+                    .is_some_and(|(r, a, b)| r == stable_row && (a..=b).contains(&cell_col))
+            });
+            if under {
+                return Some((c.token, c.directory_only));
+            }
         }
         None
     }

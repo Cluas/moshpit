@@ -30,6 +30,42 @@ enum SettingsPage: String, Hashable, Identifiable {
     }
 }
 
+/// A destination pushed onto Settings' single `NavigationStack(path:)` stack so
+/// nested hub pages (e.g. Connections › Host integration) can push further pages
+/// reliably without colliding on a root `navigationDestination(item:)`.
+enum SettingsDestination: Hashable {
+    case part(SettingsPart)
+    case page(SettingsPage)
+
+    static func resolving(_ identifier: String) -> SettingsDestination? {
+        if let part = SettingsPart(rawValue: identifier) {
+            return .part(part)
+        }
+        if let page = SettingsPage(rawValue: identifier) {
+            return .page(page)
+        }
+        return nil
+    }
+}
+
+/// Pure routing decision for opening a row inside Settings, shared between the
+/// view and unit tests.
+enum SettingsOpenAction: Equatable {
+    case push(SettingsDestination)
+    case hostSetup(HostSetupRoute)
+    case other(String)
+
+    static func resolve(_ page: String, hosts: [SettingsHost]) -> SettingsOpenAction {
+        if let dest = SettingsDestination.resolving(page) {
+            return .push(dest)
+        }
+        if page == "host-setup" {
+            return .hostSetup(HostSetupRoute.entering(hosts))
+        }
+        return .other(page)
+    }
+}
+
 /// A page of Settings the NSH hub opens (`ui/src/settings.rs`'s `Part`): the
 /// same screen again, told which page in its params.
 enum SettingsPart: String, Hashable, Identifiable, CaseIterable {
@@ -115,12 +151,6 @@ struct SettingsNSHPage: View {
     var onFailure: () -> Void = {}
 
     @Environment(\.dismiss) private var dismiss
-    /// A page one of this page's rows pushed (Terminal's Theme…): pushed
-    /// over this page, not from the stack's root.
-    @State private var pushed: SettingsPage?
-    /// A page of Settings one of this page's rows pushed (Connections' UDP
-    /// range): the screen again, over this page, not from the stack's root.
-    @State private var pushedPart: SettingsPart?
     @State private var model = SettingsModel()
     @State private var menus = NSHContextMenus()
     @State private var hostsFeed = SettingsHostsFeed()
@@ -185,24 +215,11 @@ struct SettingsNSHPage: View {
             }
             .onChange(of: CompanionPet.shared.revision) { _, _ in model.updatePet(CompanionPet.shared.message) }
             .onChange(of: hosts) { _, new in hostsFeed.update(new) }
-            .navigationDestination(item: $pushed) { page in page.page }
-            .navigationDestination(item: $pushedPart) { part in
-                SettingsNSHPage(part: part, liveSession: liveSession, showsFilingNumber: showsFilingNumber,
-                                onOpen: onOpen, onDone: onDone)
-            }
     }
 
-    /// What a row asked for: on a page of the hub, a page of Settings' is
-    /// pushed over it here; the rest (the hub's own pages, sheets, links)
-    /// goes to ``SettingsScreen``.
+    /// Forward every row destination to the enclosing `NavigationStack(path:)`.
     private func open(_ page: String) {
-        if part != nil, let pushed = SettingsPage(rawValue: page) {
-            self.pushed = pushed
-        } else if part != nil, let sub = SettingsPart(rawValue: page) {
-            pushedPart = sub
-        } else {
-            onOpen(page)
-        }
+        onOpen(page)
     }
 }
 

@@ -46,7 +46,7 @@ pub mod swipe;
 pub mod talk;
 pub mod words;
 
-use std::{collections::HashMap, rc::Rc, sync::Arc, time::Duration};
+use std::{cell::Cell, collections::HashMap, rc::Rc, sync::Arc, time::Duration};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum RadarFilter {
@@ -70,10 +70,11 @@ use crate::{
     ui::{
         button::{Variant, button},
         empty::empty,
+        feedback::separator,
         motion,
         notice::{BannerTone, banner},
-        section::{SectionVariant, section},
-        status::{Badge, BadgeVariant, Status, badge, share_breath, status_dot},
+        section::{Inset, SectionVariant, section},
+        status::{Badge, BadgeVariant, Status, badge_with, share_breath, status_dot},
         tokens::{number, token},
         typography::{TextToken, eyebrow},
     },
@@ -442,8 +443,7 @@ impl Ctx {
     }
 
     /// Opens or closes connection `id`'s idle group, its rows coming and
-    /// going with the layout (§6.1 motion: `base`; at once with reduced
-    /// motion), and tells the host.
+    /// going with the card's scoped layout animation, and tells the host.
     pub(crate) fn toggle_idle(&self, id: &str) {
         let mut next = self
             .trees
@@ -453,7 +453,6 @@ impl Ctx {
                 ..TreeState::default()
             });
         next.idle = !next.idle;
-        animate_rows();
         // Only what Home keeps: the sessions page (R7) sends the sessions
         // and windows it opens for the same host, and the host updates the
         // fields a page sends.
@@ -477,9 +476,8 @@ impl Ctx {
         model::has_active_agents(connection, fallback) || live_hosts <= 1
     }
 
-    /// Toggles a host card's in-session manual expansion state with layout animation.
+    /// Toggles a host card's in-session manual expansion state.
     pub(crate) fn toggle_card(&self, id: &str, currently_open: bool) {
-        animate_rows();
         let id = id.to_owned();
         self.cards.update(move |cards| {
             cards.insert(id, !currently_open);
@@ -487,18 +485,15 @@ impl Ctx {
     }
 }
 
-/// Animates the layout change the current update makes, as Home's lists
-/// change (§6.1 motion: rows that come fade in, rows that go fade out, the
-/// rest move, over `base`); nothing with reduced motion.
-pub(crate) fn animate_rows() {
+/// Animates only the frames moved by `target`'s size/structure change (no
+/// whole-surface create/delete fade blink); nothing with reduced motion.
+pub(crate) fn animate_region(target: &ElementRef) {
     if reduce_motion() {
         return;
     }
-    animate_layout(nsh_core::LayoutAnimation::all(
-        nsh_core::LayoutTransition::new(
-            nsh_core::LayoutCurve::EaseInEaseOut,
-            motion::Duration::Base.ms(),
-        ),
+    target.animate_layout(nsh_core::LayoutTransition::new(
+        nsh_core::LayoutCurve::EaseInEaseOut,
+        motion::Duration::Base.ms(),
     ));
 }
 
@@ -680,19 +675,22 @@ pub fn HomeScreen(props: ScreenProps) -> impl IntoElement {
             move || empty_page(bar, add.clone(), alone.clone()),
             tell,
         ))
-        .child(dynamic(move || {
-            let sidebar = state.with(|s| s.as_ref().is_some_and(|s| s.sidebar));
-            let (trailing, toggle) = (trailing.clone(), toggle.clone());
-            untracked(move || {
-                let leading = sidebar.then(|| bar::BarButton {
-                    symbol: "sidebar.left",
-                    label: t!("Hide Sidebar"),
-                    test_id: "home-sidebar",
-                    on_press: toggle,
-                });
-                bar::bar(bar, t!("Moshpit"), leading, trailing, offset, pull)
+        .child({
+            let sidebar = computed(move || state.with(|s| s.as_ref().is_some_and(|s| s.sidebar)));
+            dynamic(move || {
+                let sidebar = sidebar.get();
+                let (trailing, toggle) = (trailing.clone(), toggle.clone());
+                untracked(move || {
+                    let leading = sidebar.then(|| bar::BarButton {
+                        symbol: "sidebar.left",
+                        label: t!("Hide Sidebar"),
+                        test_id: "home-sidebar",
+                        on_press: toggle,
+                    });
+                    bar::bar(bar, t!("Moshpit"), leading, trailing, offset, pull)
+                })
             })
-        }))
+        })
 }
 
 /// The time now, in Unix seconds, on the engine's clock: the system's on a
@@ -979,41 +977,52 @@ fn top_group(
     filter: Signal<RadarFilter>,
     ctx: Ctx,
 ) -> AnyElement {
+    let top_ref = element_ref();
     let needs = computed(move || matches!(summary.get(), model::Summary::NeedsYou { .. }));
     let has_agents = computed(move || counts.get().total() > 0);
-    // NEEDS YOU's first coming fades in with the layout (§6.1 motion).
+    // NEEDS YOU's arrival or departure shifts what sits below smoothly.
+    let first_needs = Cell::new(true);
     effect(move || {
-        if needs.get() {
-            animate_rows();
+        needs.with(|_| ());
+        if !first_needs.replace(false) {
+            animate_region(&top_ref);
         }
     });
-    dynamic(move || {
+    let body = dynamic(move || {
         let ctx = ctx.clone();
         if has_agents.get() {
             let show_needs = needs.get();
             untracked(move || {
                 let mut group = view().w_full().gap(px(14.0));
                 if show_needs {
-                    group = group.child(needs_you(waiting, ctx.clone()));
+                    group = group.child(needs_you(waiting, &top_ref, ctx.clone()));
                 }
                 group
-                    .child(agent_filter_bar(counts, filter))
+                    .child(agent_filter_bar(counts, filter, &top_ref))
                     .child(agent_radar(global_agents, connections, filter, ctx))
                     .into_element()
             })
         } else {
             untracked(move || summary_line(summary))
         }
-    })
+    });
+    view()
+        .w_full()
+        .element_ref(&top_ref)
+        .child(body)
+        .into_element()
 }
 
 fn filter_pill(
-    label: String,
+    label: impl Fn() -> SharedString + 'static,
     dot: Option<Status>,
     active: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
     test_id: &str,
 ) -> AnyElement {
+    let label: Rc<dyn Fn() -> SharedString> = Rc::new(label);
+    let text_label = label.clone();
+    let a11y_label = label;
     let mut inner = view()
         .min_h(px(30.0))
         .py(px(5.0))
@@ -1037,7 +1046,7 @@ fn filter_pill(
     }
     inner = inner.child(
         TextToken::Footnote
-            .apply(text(label.clone()))
+            .apply(text(move || text_label()))
             .number_of_lines(1u32)
             .tabular_nums()
             .text_color(move || {
@@ -1058,8 +1067,8 @@ fn filter_pill(
             left: Points(2.0),
         })
         .role(AccessibilityRole::Button)
-        .label(label)
-        .accessibility_state(AccessibilityState {
+        .label(move || a11y_label())
+        .accessibility_state(move || AccessibilityState {
             selected: active(),
             ..AccessibilityState::default()
         })
@@ -1070,62 +1079,30 @@ fn filter_pill(
         .into_element()
 }
 
-/// Interactive cross-host state filter pills above the Global Agent Radar.
-fn agent_filter_bar(counts: Memo<AgentCounts>, filter: Signal<RadarFilter>) -> AnyElement {
-    dynamic(move || {
-        let c = counts.get();
-        let active_filter = filter.get();
-        untracked(move || {
-            let mut pills: Vec<AnyElement> = Vec::new();
+/// Interactive cross-host state filter pills above the Global Agent Radar,
+/// keeping fixed slots so count changes update text in place without rebuild.
+fn agent_filter_bar(
+    counts: Memo<AgentCounts>,
+    filter: Signal<RadarFilter>,
+    top_ref: &ElementRef,
+) -> AnyElement {
+    let show_bar = computed(move || counts.with(|c| c.working + c.done + c.idle > 0));
+    let has_active = computed(move || counts.with(|c| c.working + c.done > 0));
+    let has_working = computed(move || counts.with(|c| c.working > 0));
+    let has_done = computed(move || counts.with(|c| c.done > 0));
+    let has_idle = computed(move || counts.with(|c| c.idle > 0));
+    let top_ref = *top_ref;
+    when(
+        move || show_bar.get(),
+        move || {
             let toggle = move |target: RadarFilter| {
-                animate_rows();
+                animate_region(&top_ref);
                 if filter.get_untracked() == target {
                     filter.set(RadarFilter::Off);
                 } else {
                     filter.set(target);
                 }
             };
-            if c.working + c.done > 0 {
-                pills.push(filter_pill(
-                    format!("{} {}", t!("Active"), c.working + c.done),
-                    None,
-                    move || filter.get() == RadarFilter::Active,
-                    move || toggle(RadarFilter::Active),
-                    "home-filter-all",
-                ));
-            }
-            if c.working > 0 {
-                pills.push(filter_pill(
-                    t!("%lld working", arg1 = c.working),
-                    Some(Status::Working),
-                    move || filter.get() == RadarFilter::Working,
-                    move || toggle(RadarFilter::Working),
-                    "home-filter-working",
-                ));
-            }
-            if c.done > 0 {
-                pills.push(filter_pill(
-                    crate::plural!("%lld done", c.done as i64),
-                    Some(Status::Done),
-                    move || filter.get() == RadarFilter::Done,
-                    move || toggle(RadarFilter::Done),
-                    "home-filter-done",
-                ));
-            }
-            if c.idle > 0 {
-                pills.push(filter_pill(
-                    crate::plural!("%lld idle", c.idle as i64),
-                    Some(Status::Idle),
-                    move || filter.get() == RadarFilter::Idle,
-                    move || toggle(RadarFilter::Idle),
-                    "home-filter-idle",
-                ));
-            }
-            if pills.is_empty() || (c.needs_you > 0 && c.working + c.done + c.idle == 0) {
-                return view().into_element();
-            }
-            // Keep selected state referenced so reactive closures capture `filter`.
-            let _ = active_filter;
             view()
                 .w_full()
                 .flex_row()
@@ -1133,10 +1110,63 @@ fn agent_filter_bar(counts: Memo<AgentCounts>, filter: Signal<RadarFilter>) -> A
                 .items_center()
                 .gap(px(8.0))
                 .test_id("home-agent-filter")
-                .children(pills)
-                .into_element()
-        })
-    })
+                .child(when(
+                    move || has_active.get(),
+                    move || {
+                        filter_pill(
+                            move || {
+                                format!("{} {}", t!("Active"), counts.with(|c| c.working + c.done))
+                                    .into()
+                            },
+                            None,
+                            move || filter.get() == RadarFilter::Active,
+                            move || toggle(RadarFilter::Active),
+                            "home-filter-all",
+                        )
+                    },
+                ))
+                .child(when(
+                    move || has_working.get(),
+                    move || {
+                        filter_pill(
+                            move || t!("%lld working", arg1 = counts.with(|c| c.working)).into(),
+                            Some(Status::Working),
+                            move || filter.get() == RadarFilter::Working,
+                            move || toggle(RadarFilter::Working),
+                            "home-filter-working",
+                        )
+                    },
+                ))
+                .child(when(
+                    move || has_done.get(),
+                    move || {
+                        filter_pill(
+                            move || {
+                                crate::plural!("%lld done", counts.with(|c| c.done as i64)).into()
+                            },
+                            Some(Status::Done),
+                            move || filter.get() == RadarFilter::Done,
+                            move || toggle(RadarFilter::Done),
+                            "home-filter-done",
+                        )
+                    },
+                ))
+                .child(when(
+                    move || has_idle.get(),
+                    move || {
+                        filter_pill(
+                            move || {
+                                crate::plural!("%lld idle", counts.with(|c| c.idle as i64)).into()
+                            },
+                            Some(Status::Idle),
+                            move || filter.get() == RadarFilter::Idle,
+                            move || toggle(RadarFilter::Idle),
+                            "home-filter-idle",
+                        )
+                    },
+                ))
+        },
+    )
     .into_element()
 }
 
@@ -1147,44 +1177,49 @@ fn agent_radar(
     filter: Signal<RadarFilter>,
     ctx: Ctx,
 ) -> AnyElement {
-    dynamic(move || {
+    let radar_items = computed(move || {
         let selected = filter.get();
         if selected == RadarFilter::Off {
-            return view().into_element();
+            return Vec::new();
         }
         let all = global_agents.get();
-        let conns = connections.get();
-        let ctx = ctx.clone();
-        untracked(move || {
-            let filter_state = |target: AgentState| -> Vec<GlobalAgentRow> {
-                all.iter()
-                    .filter(|item| item.row.state == target)
-                    .cloned()
-                    .collect()
-            };
-            let shown: Vec<GlobalAgentRow> = match selected {
-                RadarFilter::Off => Vec::new(),
-                RadarFilter::Working => filter_state(AgentState::Working),
-                RadarFilter::Done => filter_state(AgentState::Done),
-                RadarFilter::Idle => filter_state(AgentState::Idle),
-                RadarFilter::Active => {
-                    let mut active = filter_state(AgentState::Working);
-                    active.extend(filter_state(AgentState::Done).into_iter().take(5));
-                    active
-                }
-            };
-            if shown.is_empty() {
-                return view().into_element();
+        let filter_state = |target: AgentState| -> Vec<GlobalAgentRow> {
+            all.iter()
+                .filter(|item| item.row.state == target)
+                .cloned()
+                .collect()
+        };
+        let shown: Vec<GlobalAgentRow> = match selected {
+            RadarFilter::Off => Vec::new(),
+            RadarFilter::Working => filter_state(AgentState::Working),
+            RadarFilter::Done => filter_state(AgentState::Done),
+            RadarFilter::Idle => filter_state(AgentState::Idle),
+            RadarFilter::Active => {
+                let mut active = filter_state(AgentState::Working);
+                active.extend(filter_state(AgentState::Done).into_iter().take(5));
+                active
             }
-            let n = shown.len();
-            let radar_rows = shown.into_iter().map(|item| {
-                let tray = conns
-                    .iter()
-                    .find(|c| c.id == item.row.connection)
-                    .map(|c| rows::pane_tray_of(c, &item.row.pane))
-                    .unwrap_or_default();
-                rows::radar_row(item, tray, &ctx)
-            });
+        };
+        connections.with(|conns| {
+            shown
+                .into_iter()
+                .map(|item| {
+                    let tray = conns
+                        .iter()
+                        .find(|c| c.id == item.row.connection)
+                        .map(|c| rows::pane_tray_of(c, &item.row.pane))
+                        .unwrap_or_default();
+                    (item, tray)
+                })
+                .collect::<Vec<_>>()
+        })
+    });
+    let has_radar = computed(move || radar_items.with(|items| !items.is_empty()));
+    let radar_count = computed(move || radar_items.with(Vec::len));
+    when(
+        move || has_radar.get(),
+        move || {
+            let ctx = ctx.clone();
             view()
                 .w_full()
                 .gap(px(8.0))
@@ -1192,15 +1227,27 @@ fn agent_radar(
                 .child(group_header(
                     t!("Agents"),
                     Some(
-                        badge(n.to_string())
+                        badge_with(move || radar_count.get().to_string().into())
                             .variant(BadgeVariant::Neutral)
                             .test_id("home-agent-radar-count"),
                     ),
                 ))
-                .child(section().rows(radar_rows))
-                .into_element()
-        })
-    })
+                .child(section().item(
+                    each(
+                        radar_items,
+                        |(item, _)| (item.row.connection.clone(), item.row.pane.clone()),
+                        move |item, index| {
+                            let sep =
+                                when(move || index.get() > 0, || separator(Inset::Lead.points()))
+                                    .into_element();
+                            let row_el = rows::reactive_radar_row(item, &ctx).into_element();
+                            vec![sep, row_el]
+                        },
+                    ),
+                    Inset::Lead,
+                ))
+        },
+    )
     .into_element()
 }
 
@@ -1229,15 +1276,13 @@ fn group_header(title: String, badge: Option<Badge>) -> AnyElement {
 }
 
 /// NEEDS YOU: its title and count, then a card with a row per waiting
-/// agent, the one waiting longest first (R5's order).
+/// agent, the one waiting longest first (R5's order), updating rows in place.
 fn needs_you(
     waiting: Memo<Vec<(model::WaitingRow, String, Vec<swipe::Action>)>>,
+    top_ref: &ElementRef,
     ctx: Ctx,
 ) -> AnyElement {
     let count = computed(move || waiting.with(Vec::len));
-    // The rows' identity (who waits): the card is made again when it
-    // changes, a new row rising in (§6.1 motion), not when a duration
-    // ticks.
     let who = computed(move || {
         waiting.with(|w| {
             w.iter()
@@ -1245,45 +1290,52 @@ fn needs_you(
                 .collect::<Vec<_>>()
         })
     });
+    let first_who = Cell::new(true);
+    {
+        let top_ref = *top_ref;
+        effect(move || {
+            who.with(|_| ());
+            if !first_who.replace(false) {
+                animate_region(&top_ref);
+            }
+        });
+    }
+    let list_ctx = ctx.clone();
+    let card = section()
+        .variant(SectionVariant::Attention)
+        .item(
+            each(
+                waiting,
+                |(w, _, _)| (w.row.connection.clone(), w.row.pane.clone()),
+                move |item, index| {
+                    let sep = when(move || index.get() > 0, || separator(Inset::Lead.points()))
+                        .into_element();
+                    let row_el = rows::reactive_waiting_row(item, &list_ctx).into_element();
+                    vec![sep, row_el]
+                },
+            ),
+            Inset::Lead,
+        )
+        .into_element();
     view()
         .w_full()
         .gap(px(8.0))
         .test_id("home-needs-you")
-        .child(dynamic(move || {
-            let n = count.get();
-            untracked(move || {
-                group_header(
-                    t!("Needs you"),
-                    Some(
-                        badge(n.to_string())
-                            .variant(BadgeVariant::Warning)
-                            .test_id("home-needs-you-count"),
-                    ),
-                )
-            })
-        }))
-        .child(dynamic(move || {
-            let _ = who.get();
-            animate_rows();
-            let rows = waiting.get_untracked();
-            let ctx = ctx.clone();
-            untracked(move || {
-                let card = section()
-                    .variant(SectionVariant::Attention)
-                    .rows(
-                        rows.into_iter()
-                            .map(|(w, user, tray)| rows::waiting_row(w, user, tray, &ctx)),
-                    )
-                    .into_element();
-                pet::on(ctx.clone(), pet::Perch::NeedsYou, card)
-            })
-        }))
+        .child(group_header(
+            t!("Needs you"),
+            Some(
+                badge_with(move || count.get().to_string().into())
+                    .variant(BadgeVariant::Warning)
+                    .test_id("home-needs-you-count"),
+            ),
+        ))
+        .child(pet::on(ctx, pet::Perch::NeedsYou, card))
         .into_element()
 }
 
 /// The line of facts when nobody waits (§6.1 structure 2): not a button,
 /// not in a card; a green dot while something works, a hollow ring
-/// otherwise; its words cross-fade as they change.
+/// otherwise; its words update in place.
 fn summary_line(summary: Memo<model::Summary>) -> AnyElement {
     let words = computed(move || summary_words(summary.get()));
     let working = computed(
@@ -1306,19 +1358,15 @@ fn summary_line(summary: Memo<model::Summary>) -> AnyElement {
             };
             untracked(move || status_dot(status))
         }))
-        .child(dynamic(move || {
-            let words = words.get();
-            animate_words();
-            untracked(move || {
-                TextToken::Subhead
-                    .apply(text(words))
-                    .number_of_lines(1u32)
-                    .flex_shrink(1.0)
-                    .tabular_nums()
-                    .text_color(move || token("muted-foreground"))
-                    .accessibility_elements_hidden(true)
-            })
-        }))
+        .child(
+            TextToken::Subhead
+                .apply(text(move || words.get()))
+                .number_of_lines(1u32)
+                .flex_shrink(1.0)
+                .tabular_nums()
+                .text_color(move || token("muted-foreground"))
+                .accessibility_elements_hidden(true),
+        )
         .into_element()
 }
 
@@ -1350,23 +1398,6 @@ pub(crate) fn summary_words(summary: model::Summary) -> String {
         }
         model::Summary::Nothing => String::new(),
     }
-}
-
-/// New words cross-fade in (§6.1 motion: `base`); at once with reduced
-/// motion.
-fn animate_words() {
-    if reduce_motion() {
-        return;
-    }
-    let fade = nsh_core::LayoutTransition::new(
-        nsh_core::LayoutCurve::EaseInEaseOut,
-        motion::Duration::Base.ms(),
-    );
-    animate_layout(nsh_core::LayoutAnimation {
-        create: Some(fade),
-        update: None,
-        delete: Some(fade),
-    });
 }
 
 /// Extra top clearance added to a non-first host card while the companion

@@ -150,11 +150,15 @@ fn a_key_the_app_cant_sign_in_with_says_so_and_still_deletes() {
             .unwrap()
     );
     app.press("id:ssh-key-row-BP01").unwrap();
-    assert!(wait_dialog(&mut app), "the row's actions never showed");
-    let sheet = app.pending_dialog().cloned().unwrap();
-    assert_eq!(common::dialog_buttons(&sheet), ["Delete Key", "Cancel"]);
-    app.answer_dialog(DialogAnswer::Press("Delete Key".into()))
-        .unwrap();
+    app.wait_for("id:confirm-sheet")
+        .expect("the row's actions never showed");
+    assert!(
+        app.screen()
+            .matches("id:confirm-sheet-action-confirm-delete")
+            .unwrap()
+    );
+    assert!(app.screen().matches("id:confirm-sheet-cancel").unwrap());
+    app.press("id:confirm-sheet-action-confirm-delete").unwrap();
     assert_eq!(next(&told), json!({"ev": "confirm-delete", "id": "BP01"}));
     quiet(&told);
     channel.close();
@@ -215,34 +219,41 @@ fn keys_not_on_this_iphone_say_so_and_offer_import_again() {
         app.screen().texts()
     );
     app.press("id:ssh-key-row-GONE").unwrap();
-    assert!(wait_dialog(&mut app), "the row's actions never showed");
-    let sheet = app.pending_dialog().cloned().unwrap();
-    assert_eq!(sheet.title.as_deref(), Some("work"));
-    assert_eq!(
-        sheet.message.as_deref(),
-        Some(
-            "Keys stay on the device they were imported on. Import it again or delete this entry."
-        )
+    app.wait_for("id:confirm-sheet")
+        .expect("the row's actions never showed");
+    assert!(app.screen().shows("work"));
+    assert!(app.screen().shows(
+        "Keys stay on the device they were imported on. Import it again or delete this entry."
+    ));
+    assert!(
+        app.screen()
+            .matches("id:confirm-sheet-action-import-again")
+            .unwrap()
     );
-    assert_eq!(
-        common::dialog_buttons(&sheet),
-        ["Import Again…", "Delete Key", "Cancel"]
+    assert!(
+        app.screen()
+            .matches("id:confirm-sheet-action-confirm-delete")
+            .unwrap()
     );
-    app.answer_dialog(DialogAnswer::Press("Import Again…".into()))
-        .unwrap();
+    assert!(app.screen().matches("id:confirm-sheet-cancel").unwrap());
+    app.press("id:confirm-sheet-action-import-again").unwrap();
     assert_eq!(next(&told), json!({"ev": "import-again", "id": "GONE"}));
     app.press("id:ssh-key-row-SE02").unwrap();
-    assert!(wait_dialog(&mut app));
-    let sheet = app.pending_dialog().cloned().unwrap();
-    assert_eq!(
-        sheet.message.as_deref(),
-        Some(
-            "This key was made in another device's Secure Enclave and can't be moved. Delete it and make a new one."
-        )
+    app.wait_for("id:confirm-sheet").unwrap();
+    assert!(app.screen().shows(
+        "This key was made in another device's Secure Enclave and can't be moved. Delete it and make a new one."
+    ));
+    assert!(
+        !app.screen()
+            .matches("id:confirm-sheet-action-import-again")
+            .unwrap_or(false)
     );
-    assert_eq!(common::dialog_buttons(&sheet), ["Delete Key", "Cancel"]);
-    app.answer_dialog(DialogAnswer::Press("Delete Key".into()))
-        .unwrap();
+    assert!(
+        app.screen()
+            .matches("id:confirm-sheet-action-confirm-delete")
+            .unwrap()
+    );
+    app.press("id:confirm-sheet-action-confirm-delete").unwrap();
     assert_eq!(next(&told), json!({"ev": "confirm-delete", "id": "SE02"}));
     quiet(&told);
     channel.close();
@@ -302,30 +313,30 @@ fn a_keys_row_opens_its_actions_in_the_action_sheet() {
     // A press opens the key's four actions; a key without a fingerprint
     // has no Copy Fingerprint.
     app.press("id:ssh-key-row-1A2B").unwrap();
-    assert!(wait_dialog(&mut app), "the row's actions never showed");
-    let sheet = app.pending_dialog().cloned().unwrap();
-    assert!(sheet.sheet);
-    assert_eq!(sheet.title.as_deref(), Some("laptop"));
-    assert_eq!(
-        common::dialog_buttons(&sheet),
-        [
-            "Copy Public Key",
-            "Copy Fingerprint",
-            "Share Public Key",
-            "Delete Key",
-            "Cancel"
-        ]
-    );
-    app.answer_dialog(DialogAnswer::Press("Copy Fingerprint".into()))
+    app.wait_for("id:confirm-sheet")
+        .expect("the row's actions never showed");
+    assert!(app.screen().shows("laptop"));
+    for id in [
+        "id:confirm-sheet-action-copy-public-key",
+        "id:confirm-sheet-action-copy-fingerprint",
+        "id:confirm-sheet-action-share-public-key",
+        "id:confirm-sheet-action-confirm-delete",
+        "id:confirm-sheet-cancel",
+    ] {
+        assert!(app.screen().matches(id).unwrap(), "missing {id}");
+    }
+    app.press("id:confirm-sheet-action-copy-fingerprint")
         .unwrap();
     assert_eq!(next(&told), json!({"ev": "copy-fingerprint", "id": "1A2B"}));
     app.wait_for("text:Fingerprint copied").unwrap();
     app.press("id:ssh-key-row-OLD1").unwrap();
-    assert!(wait_dialog(&mut app));
-    let sheet = app.pending_dialog().cloned().unwrap();
-    assert!(!common::dialog_buttons(&sheet).contains(&"Copy Fingerprint"));
-    app.answer_dialog(DialogAnswer::Press("Delete Key".into()))
-        .unwrap();
+    app.wait_for("id:confirm-sheet").unwrap();
+    assert!(
+        !app.screen()
+            .matches("id:confirm-sheet-action-copy-fingerprint")
+            .unwrap_or(false)
+    );
+    app.press("id:confirm-sheet-action-confirm-delete").unwrap();
     assert_eq!(next(&told), json!({"ev": "confirm-delete", "id": "OLD1"}));
     quiet(&told);
     channel.close();
@@ -336,46 +347,48 @@ fn a_keys_row_opens_its_actions_in_the_action_sheet() {
 #[test]
 fn a_delete_asks_in_the_system_alert() {
     let (mut app, channel) = start(Screen::SshKeys, Params::default(), "ssh-keys");
-    app.answer_dialogs_myself();
     let told = hear(&channel);
     post(
         &mut app,
         &channel,
         &keys(vec![], vec![laptop()], Some("1A2B")),
     );
-    assert!(wait_dialog(&mut app), "the delete never asked");
-    let alert = app.pending_dialog().cloned().unwrap();
-    assert!(!alert.sheet);
-    assert_eq!(alert.title.as_deref(), Some("Delete laptop?"));
+    app.wait_for("id:confirm-sheet")
+        .expect("the delete never asked");
+    assert!(app.screen().shows("Delete laptop?"));
     assert!(
-        alert
-            .message
-            .as_deref()
-            .is_some_and(|m| m.starts_with("Its private key is erased"))
+        app.screen()
+            .texts()
+            .iter()
+            .any(|t| t.starts_with("Its private key is erased"))
     );
-    assert_eq!(common::dialog_buttons(&alert), ["Delete", "Cancel"]);
-    app.answer_dialog(DialogAnswer::Press("Cancel".into()))
-        .unwrap();
+    assert!(
+        app.screen()
+            .matches("id:confirm-sheet-action-delete")
+            .unwrap()
+    );
+    assert!(app.screen().matches("id:confirm-sheet-cancel").unwrap());
+    app.press("id:confirm-sheet-cancel").unwrap();
     assert_eq!(next(&told), json!({"ev": "cancel-delete"}));
     post(
         &mut app,
         &channel,
         &keys(vec![], vec![laptop()], Some("1A2B")),
     );
-    assert!(wait_dialog(&mut app), "a second ask never showed");
+    app.wait_for("id:confirm-sheet")
+        .expect("a second ask never showed");
     // The host saying the same again before it heard asks nothing more.
     post(
         &mut app,
         &channel,
         &keys(vec![], vec![laptop()], Some("1A2B")),
     );
-    app.answer_dialog(DialogAnswer::Press("Delete".into()))
-        .unwrap();
+    app.press("id:confirm-sheet-action-delete").unwrap();
     assert_eq!(next(&told), json!({"ev": "delete", "id": "1A2B"}));
-    assert!(app.pending_dialog().is_none());
+    assert!(!app.screen().matches("id:confirm-sheet").unwrap_or(false));
     // About a key that is gone, nothing asks.
     post(&mut app, &channel, &keys(vec![], vec![], Some("1A2B")));
-    assert!(!wait_dialog(&mut app));
+    assert!(!app.screen().matches("id:confirm-sheet").unwrap_or(false));
     quiet(&told);
     channel.close();
 }

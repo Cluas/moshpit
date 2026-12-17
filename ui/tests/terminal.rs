@@ -139,29 +139,23 @@ fn the_bar_shows_the_plan_and_its_crumbs_open_their_sheets() {
 }
 
 #[test]
-fn the_pill_asks_before_it_switches_and_hangs_the_question_from_itself() {
+fn the_pill_asks_before_it_switches() {
     let (mut app, channel, _) = open(Params::default());
-    app.answer_dialogs_myself();
     let heard = hear(&channel);
     show(&mut app, &channel, &chrome());
     app.wait_for("id:terminal-transport-switch").unwrap();
     app.press("id:terminal-transport-switch").unwrap();
-    assert_eq!(
-        next_intent(&heard),
-        json!({"ev": "dialog-anchor", "name": "pill"})
+    app.wait_for("id:confirm-sheet")
+        .expect("the sheet never asked");
+    assert!(app.screen().shows("Switch to Mosh?"));
+    assert!(app.screen().shows("Reconnects this session over Mosh."));
+    assert!(
+        app.screen()
+            .matches("id:confirm-sheet-action-switch")
+            .unwrap()
     );
-    assert!(common::wait_dialog(&mut app), "the sheet never asked");
-    let dialog = app.pending_dialog().cloned().expect("the sheet asks");
-    assert!(dialog.sheet);
-    assert_eq!(dialog.title.as_deref(), Some("Switch to Mosh?"));
-    assert_eq!(
-        dialog.message.as_deref(),
-        Some("Reconnects this session over Mosh.")
-    );
-    let texts: Vec<_> = dialog.buttons.iter().map(|b| b.text.clone()).collect();
-    assert_eq!(texts, ["Switch", "Cancel"]);
-    app.answer_dialog(nsh_testing::DialogAnswer::Press("Cancel".into()))
-        .unwrap();
+    assert!(app.screen().matches("id:confirm-sheet-cancel").unwrap());
+    app.press("id:confirm-sheet-cancel").unwrap();
     no_intent(&heard);
     // Over mosh it offers SSH; Switch switches.
     show(
@@ -170,16 +164,10 @@ fn the_pill_asks_before_it_switches_and_hangs_the_question_from_itself() {
         &with(chrome(), json!({"mosh": true, "pill": "mosh"})),
     );
     app.press("id:terminal-transport-switch").unwrap();
-    assert_eq!(next_intent(&heard)["ev"], "dialog-anchor");
-    assert!(common::wait_dialog(&mut app), "the sheet never asked");
-    assert_eq!(
-        app.pending_dialog()
-            .and_then(|d| d.title.clone())
-            .as_deref(),
-        Some("Switch to SSH?")
-    );
-    app.answer_dialog(nsh_testing::DialogAnswer::Press("Switch".into()))
-        .unwrap();
+    app.wait_for("id:confirm-sheet")
+        .expect("the sheet never asked");
+    assert!(app.screen().shows("Switch to SSH?"));
+    app.press("id:confirm-sheet-action-switch").unwrap();
     assert_eq!(next_intent(&heard), json!({"ev": "switch-transport"}));
     no_intent(&heard);
     channel.close();
@@ -188,37 +176,34 @@ fn the_pill_asks_before_it_switches_and_hangs_the_question_from_itself() {
 #[test]
 fn behind_a_jump_host_the_pill_asks_how_mosh_udp_gets_there() {
     let (mut app, channel, _) = open(Params::default());
-    app.answer_dialogs_myself();
     let heard = hear(&channel);
     show(&mut app, &channel, &with(chrome(), json!({"jump": true})));
     app.wait_for("id:terminal-transport-switch").unwrap();
     app.press("id:terminal-transport-switch").unwrap();
-    assert_eq!(next_intent(&heard)["ev"], "dialog-anchor");
-    assert!(common::wait_dialog(&mut app), "the alert never asked");
-    let dialog = app.pending_dialog().cloned().expect("the alert asks");
-    assert_eq!(dialog.title.as_deref(), Some("Use mosh over UDP?"));
-    let texts: Vec<_> = dialog.buttons.iter().map(|b| b.text.clone()).collect();
-    assert_eq!(
-        texts,
-        [
-            "UDP straight to the host",
-            "UDP forwarded by the jump host",
-            "Cancel"
-        ]
+    app.wait_for("id:confirm-sheet")
+        .expect("the sheet never asked");
+    assert!(app.screen().shows("Use mosh over UDP?"));
+    assert!(app.screen().shows("UDP straight to the host"));
+    assert!(app.screen().shows("UDP forwarded by the jump host"));
+    assert!(
+        app.screen()
+            .matches("id:confirm-sheet-action-direct")
+            .unwrap()
     );
-    app.answer_dialog(nsh_testing::DialogAnswer::Press(
-        "UDP straight to the host".into(),
-    ))
-    .unwrap();
+    assert!(
+        app.screen()
+            .matches("id:confirm-sheet-action-viaJump")
+            .unwrap()
+    );
+    assert!(app.screen().matches("id:confirm-sheet-cancel").unwrap());
+    app.press("id:confirm-sheet-action-direct").unwrap();
     let intent = next_intent(&heard);
     assert_eq!(intent["ev"], "jump-route");
     assert_eq!(intent["route"], "direct");
     // Cancel picks nothing.
     app.press("id:terminal-transport-switch").unwrap();
-    assert_eq!(next_intent(&heard)["ev"], "dialog-anchor");
-    assert!(common::wait_dialog(&mut app));
-    app.answer_dialog(nsh_testing::DialogAnswer::Press("Cancel".into()))
-        .unwrap();
+    app.wait_for("id:confirm-sheet").unwrap();
+    app.press("id:confirm-sheet-cancel").unwrap();
     no_intent(&heard);
     channel.close();
 }
@@ -227,7 +212,6 @@ fn behind_a_jump_host_the_pill_asks_how_mosh_udp_gets_there() {
 #[test]
 fn the_jump_host_notice_offers_udp_in_place() {
     let (mut app, channel, _) = open(Params::default());
-    app.answer_dialogs_myself();
     let heard = hear(&channel);
     show(
         &mut app,
@@ -236,12 +220,9 @@ fn the_jump_host_notice_offers_udp_in_place() {
     );
     app.wait_for("id:terminal-jump-notice-udp").unwrap();
     app.press("id:terminal-jump-notice-udp").unwrap();
-    assert_eq!(next_intent(&heard)["ev"], "dialog-anchor");
-    assert!(common::wait_dialog(&mut app), "the alert never asked");
-    app.answer_dialog(nsh_testing::DialogAnswer::Press(
-        "UDP forwarded by the jump host".into(),
-    ))
-    .unwrap();
+    app.wait_for("id:confirm-sheet")
+        .expect("the sheet never asked");
+    app.press("id:confirm-sheet-action-viaJump").unwrap();
     let intent = next_intent(&heard);
     assert_eq!(intent["ev"], "jump-route");
     assert_eq!(intent["route"], "viaJump");
@@ -254,7 +235,6 @@ fn the_jump_host_notice_offers_udp_in_place() {
 #[test]
 fn over_a_jump_route_the_banner_names_the_end_to_check_and_asks_how_long_to_use_ssh() {
     let (mut app, channel, _) = open(Params::default());
-    app.answer_dialogs_myself();
     let heard = hear(&channel);
     let banner = |route: &str| {
         with(
@@ -277,21 +257,18 @@ fn over_a_jump_route_the_banner_names_the_end_to_check_and_asks_how_long_to_use_
     .unwrap_or_else(|e| panic!("{e}: {:?}", app.screen().texts()));
 
     app.press("id:mosh-returnpath-switch-ssh").unwrap();
-    assert_eq!(next_intent(&heard)["ev"], "dialog-anchor");
-    assert!(common::wait_dialog(&mut app), "the sheet never asked");
-    let dialog = app.pending_dialog().cloned().expect("the sheet asks");
-    assert_eq!(dialog.title.as_deref(), Some("Use SSH?"));
-    let texts: Vec<_> = dialog.buttons.iter().map(|b| b.text.clone()).collect();
-    assert_eq!(texts, ["This time only", "From now on", "Cancel"]);
-    app.answer_dialog(nsh_testing::DialogAnswer::Press("This time only".into()))
-        .unwrap();
+    app.wait_for("id:confirm-sheet")
+        .expect("the sheet never asked");
+    assert!(app.screen().shows("Use SSH?"));
+    assert!(app.screen().shows("This time only"));
+    assert!(app.screen().shows("From now on"));
+    app.press("id:confirm-sheet-action-once").unwrap();
     assert_eq!(next_intent(&heard), json!({"ev": "banner-action"}));
 
     app.press("id:mosh-returnpath-switch-ssh").unwrap();
-    assert_eq!(next_intent(&heard)["ev"], "dialog-anchor");
-    assert!(common::wait_dialog(&mut app), "the sheet never asked");
-    app.answer_dialog(nsh_testing::DialogAnswer::Press("From now on".into()))
-        .unwrap();
+    app.wait_for("id:confirm-sheet")
+        .expect("the sheet never asked");
+    app.press("id:confirm-sheet-action-always").unwrap();
     assert_eq!(next_intent(&heard), json!({"ev": "switch-transport"}));
 
     // Not through a jump host: the banner's action stays the plain one.
@@ -1390,5 +1367,125 @@ fn health_card_jump_host_picks_udp_route_inline_and_shows_switching_pill() {
         let _ = app.press("id:health-switch-transport");
         no_intent(&heard);
     }
+    channel.close();
+}
+
+#[test]
+fn iphone_landscape_keeps_shortcut_bar_visible_and_inside_safe_area() {
+    use nsh_core::{Edges, Points, Size, platform::Idiom};
+
+    let (mut app, channel, _) = common::start_observing_with(
+        Screen::Terminal,
+        Params::default(),
+        "terminal-screen",
+        |c| {
+            c.viewport = Size::new(Points(874.0), Points(402.0));
+            c.environment.idiom = Idiom::Phone;
+            c.environment.safe_area = Edges {
+                top: Points(0.0),
+                right: Points(62.0),
+                bottom: Points(21.0),
+                left: Points(62.0),
+            };
+        },
+    );
+    show(
+        &mut app,
+        &channel,
+        &with(chrome(), json!({ "compact": true })),
+    );
+    show(&mut app, &channel, &bar());
+    app.wait_for("id:keyboard-toggle").unwrap();
+
+    let bounds_of = |app: &mut common::App, id: &str| {
+        app.0
+            .screen()
+            .layout_nodes()
+            .into_iter()
+            .find(|n| n.test_id.as_deref() == Some(id))
+            .unwrap_or_else(|| panic!("missing layout node {id}"))
+            .bounds
+    };
+
+    let assert_visible_and_safe = |app: &mut common::App, why: &str| {
+        let bar_box = bounds_of(app, "terminal-shortcut-bar");
+        let keys_box = bounds_of(app, "terminal-shortcut-keys");
+        let toggle_box = bounds_of(app, "keyboard-toggle");
+        let top_bar_box = bounds_of(app, "terminal-top-bar");
+        assert!(
+            top_bar_box.origin.y.0 >= 0.0
+                && top_bar_box.origin.y.0 + top_bar_box.size.height.0 <= bar_box.origin.y.0 + 0.5,
+            "{why}: top_bar ({top_bar_box:?}) overlaps or pushes past shortcut_bar ({bar_box:?})"
+        );
+        assert!(
+            bar_box.origin.y.0 >= 0.0
+                && bar_box.origin.y.0 + bar_box.size.height.0 <= 402.0 + 0.5
+                && bar_box.size.height.0 >= 38.0,
+            "{why}: shortcut bar out of viewport: {bar_box:?}"
+        );
+        assert!(
+            keys_box.origin.x.0 >= 62.0 - 0.5
+                && toggle_box.origin.x.0 + toggle_box.size.width.0 <= 874.0 - 62.0 + 0.5,
+            "{why}: keys/toggle clipped into horizontal safe areas: keys={keys_box:?}, toggle={toggle_box:?}"
+        );
+    };
+
+    // 1. No keyboard.
+    assert_visible_and_safe(&mut app, "landscape no keyboard");
+
+    // 2. Normal landscape keyboard (216 pt).
+    app.set_environment("landscape keyboard 216", |e| {
+        e.keyboard_height = Points(216.0);
+    })
+    .unwrap();
+    let bar_216 = bounds_of(&mut app, "terminal-shortcut-bar");
+    assert!(
+        (bar_216.origin.y.0 + bar_216.size.height.0 - (402.0 - 216.0)).abs() <= 1.0,
+        "shortcut bar should sit flush above 216pt landscape keyboard: {bar_216:?}"
+    );
+    assert_visible_and_safe(&mut app, "landscape keyboard 216");
+
+    // 3. Stale/corrupted huge keyboard height from portrait or rotation race (346 / 694 pt).
+    for stale in [346.0_f32, 694.0_f32] {
+        app.set_environment("stale keyboard height", |e| {
+            e.keyboard_height = Points(stale);
+        })
+        .unwrap();
+        assert_visible_and_safe(&mut app, &format!("stale keyboard {stale}"));
+    }
+
+    // 4. Host keyboardInset override: fixes NSH 0->216 and stale 346->0.
+    app.set_environment("nsh missed landscape keyboard", |e| {
+        e.keyboard_height = Points(0.0);
+    })
+    .unwrap();
+    show(
+        &mut app,
+        &channel,
+        &with(bar(), json!({ "keyboardInset": 216.0 })),
+    );
+    let bar_override = bounds_of(&mut app, "terminal-shortcut-bar");
+    assert!(
+        (bar_override.origin.y.0 + bar_override.size.height.0 - (402.0 - 216.0)).abs() <= 1.0,
+        "host keyboardInset=216 should lift bar above keyboard when NSH reports 0: {bar_override:?}"
+    );
+    assert_visible_and_safe(&mut app, "host keyboardInset=216");
+
+    app.set_environment("nsh kept stale keyboard after dismiss", |e| {
+        e.keyboard_height = Points(346.0);
+    })
+    .unwrap();
+    show(
+        &mut app,
+        &channel,
+        &with(bar(), json!({ "keyboardDown": true, "keyboardInset": 0.0 })),
+    );
+    let bar_reset = bounds_of(&mut app, "terminal-shortcut-bar");
+    assert!(
+        (bar_reset.origin.y.0 + bar_reset.size.height.0 - 402.0).abs() <= 1.0,
+        "host keyboardInset=0 should drop bar back to bottom safe area even if NSH is stale: {bar_reset:?}"
+    );
+    assert_visible_and_safe(&mut app, "host keyboardInset=0");
+
     channel.close();
 }

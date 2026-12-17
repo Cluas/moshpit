@@ -45,7 +45,8 @@ use crate::{
     screen::Screen,
     theme,
     ui::{
-        alert::{AlertDialogOptions, alert_dialog, delete_title},
+        alert::delete_title,
+        confirm::{ConfirmAction, ConfirmController, ConfirmSheet},
         empty::{EmptyVariant, empty},
         menu::MenuEntry,
         page::page,
@@ -227,7 +228,8 @@ pub fn ThemeGalleryScreen(props: ScreenProps) -> impl IntoElement {
         let id = deleting.get()?;
         custom.with(|c| c.iter().find(|p| p.id == id).cloned())
     });
-    ask_to_delete(asked, deleting, tell.clone());
+    let confirm = ConfirmController::new();
+    ask_to_delete(asked, deleting, tell.clone(), confirm);
     let add = {
         let tell = tell.clone();
         move |choice: String| tell(json!({"ev": choice}))
@@ -326,6 +328,7 @@ pub fn ThemeGalleryScreen(props: ScreenProps) -> impl IntoElement {
         .test_id("theme")
         .child(list)
         .child(nav)
+        .child(confirm.overlay())
 }
 
 /// What tells the host `event` (`{"ev": …}`), if the page has a channel.
@@ -344,6 +347,7 @@ fn ask_to_delete(
     asked: Memo<Option<Palette>>,
     deleting: Signal<Option<String>>,
     tell: Rc<dyn Fn(serde_json::Value)>,
+    confirm: ConfirmController,
 ) {
     let asking = stored(None::<String>);
     effect(move || {
@@ -355,13 +359,10 @@ fn ask_to_delete(
             return;
         }
         asking.replace(Some(palette.id.clone()));
-        let answer = delete_question(&palette.name).show();
         let tell = tell.clone();
         let id = palette.id;
-        drop(spawn(async move {
-            let delete = answer
-                .await
-                .is_ok_and(|r| r.action.as_deref() == Some("delete"));
+        confirm.ask(delete_question(&palette.name), move |choice| {
+            let delete = choice.as_deref() == Some("delete");
             asking.replace(None);
             deleting.set(None);
             if delete {
@@ -369,19 +370,18 @@ fn ask_to_delete(
             } else {
                 tell(json!({"ev": "cancel-delete"}));
             }
-        }));
+        });
     });
 }
 
 /// The question before deleting the user's theme `name` (§4.10).
-pub fn delete_question(name: &str) -> AlertDialogOptions {
-    alert_dialog()
-        .title(delete_title(name))
-        .description(t!(
+pub fn delete_question(name: &str) -> ConfirmSheet {
+    ConfirmSheet::new(delete_title(name), t!("Cancel"))
+        .message(t!(
             "This theme will be removed. Built-in themes are unaffected."
         ))
-        .destructive("delete", t!("Delete"))
-        .cancel("cancel", t!("Cancel"))
+        .symbol("trash.fill")
+        .action(ConfirmAction::destructive("delete", t!("Delete")))
 }
 
 /// `palettes` in `section`, one row each; each row is the host's long-press

@@ -96,33 +96,58 @@ struct AgentActivityMonitorTests {
         }
     }
 
-    /// B597: the compact pill's trailing "2" (two agents working) meant
-    /// nothing to the owner. It says the headline's state now: needs you
-    /// first — one "!", several the waiting hand and a count, never a bare
-    /// number — else working its time, done a check, idle its dot.
-    @Test("the compact pill says the headline's state")
+    /// B597 + compact trailing action glyph: the compact pill's trailing side
+    /// shows needs you first (amber "!" or waiting hand + count), else working
+    /// shows the headline agent's current action symbol (plus working count
+    /// when > 1), done a check, idle its dot.
+    @Test("the compact pill says the headline's state and action")
     func compactSaysTheHeadlinesState() {
         let at = Date(timeIntervalSince1970: 1_800_000_000)
-        let agent = { (pane: String, state: AgentActivityAttributes.AgentState) in
+        let agent = { (pane: String, state: AgentActivityAttributes.AgentState, detail: String?) in
             AgentActivityAttributes.Agent(id: "C:\(pane)", connectionId: "C", paneId: pane,
-                                          command: "claude", location: "mac", state: state,
-                                          startedAt: at)
+                                          command: "claude", location: "mac", detail: detail,
+                                          state: state, startedAt: at)
         }
         typealias State = AgentActivityAttributes.ContentState
-        let two = State(agents: [agent("%1", .working), agent("%2", .working)],
+        typealias Action = State.WorkingAction
+        let two = State(agents: [agent("%1", .working, "Bash: cargo test"), agent("%2", .working, nil)],
                         workingCount: 2, attentionCount: 0)
-        #expect(two.compactSignal == .working(since: at), "two working: the headline's time, not a 2")
-        let done = State(agents: [agent("%1", .done), agent("%2", .working)],
+        let twoSignal = two.compactSignal
+        #expect(twoSignal == .working(action: .build, count: 2),
+                "two working: build glyph + count 2")
+        let done = State(agents: [agent("%1", .done, nil), agent("%2", .working, nil)],
                          workingCount: 1, attentionCount: 0, headlineId: "C:%1")
-        #expect(done.compactSignal == .done)
-        let one = State(agents: [agent("%1", .attention), agent("%2", .working)],
+        let doneSignal = done.compactSignal
+        #expect(doneSignal == .done)
+        let one = State(agents: [agent("%1", .attention, nil), agent("%2", .working, nil)],
                         workingCount: 1, attentionCount: 1)
-        #expect(one.compactSignal == .waiting(count: 1))
-        let several = State(agents: [agent("%1", .attention), agent("%2", .attention)],
+        let oneSignal = one.compactSignal
+        #expect(oneSignal == .waiting(count: 1))
+        let several = State(agents: [agent("%1", .attention, nil), agent("%2", .attention, nil)],
                             workingCount: 0, attentionCount: 2)
-        #expect(several.compactSignal == .waiting(count: 2))
-        #expect(State(agents: [agent("%1", .idle)], workingCount: 0, attentionCount: 0).compactSignal == .quiet)
-        #expect(State(agents: [], workingCount: 0, attentionCount: 0).compactSignal == nil)
+        let severalSignal = several.compactSignal
+        #expect(severalSignal == .waiting(count: 2))
+        let idleSignal = State(agents: [agent("%1", .idle, nil)], workingCount: 0, attentionCount: 0).compactSignal
+        #expect(idleSignal == .quiet)
+        let emptySignal = State(agents: [], workingCount: 0, attentionCount: 0).compactSignal
+        #expect(emptySignal == nil)
+    }
+
+    @Test("WorkingAction classifies agent detail and foreground command")
+    func workingActionClassification() {
+        typealias Action = AgentActivityAttributes.ContentState.WorkingAction
+        #expect(Action.classify(detail: "Bash: cargo test -p moshpit-ui", command: "claude") == .build)
+        #expect(Action.classify(detail: "Bash: git status", command: "claude") == .terminal)
+        #expect(Action.classify(detail: "Edit: foo_test.swift", command: "claude") == .edit)
+        #expect(Action.classify(detail: "Read: build.rs", command: "codex") == .search)
+        #expect(Action.classify(detail: nil, command: "claude") == .thinking)
+        #expect(Action.classify(detail: nil, command: "cargo") == .build)
+        #expect(Action.classify(detail: nil, command: "zsh") == .terminal)
+        #expect(Action.build.symbolName == "hammer")
+        #expect(Action.edit.symbolName == "pencil")
+        #expect(Action.search.symbolName == "magnifyingglass")
+        #expect(Action.terminal.symbolName == "terminal")
+        #expect(Action.thinking.symbolName == "sparkles")
     }
 
     /// B709: B667 emptied the agents' snapshot at a launch that connected
@@ -174,8 +199,8 @@ struct AgentActivityMonitorTests {
         // A live row elsewhere leads; the pill says its state.
         let both = AgentIslandValue(agents: [row("%2", "working", nil), row("%1", "attention", dropped)],
                                     workingCount: 1, attentionCount: 0, headlineId: "C:%2")
-        #expect(AgentActivityMonitor.content(both).compactSignal
-                == .working(since: Date(timeIntervalSince1970: 1_800_000_000)))
+        let bothSignal = AgentActivityMonitor.content(both).compactSignal
+        #expect(bothSignal == .working(action: .thinking, count: 1))
         #expect(AgentActivityMonitor.widget(both, at: Date()).items[0].paused == nil)
     }
 

@@ -12,7 +12,6 @@ use std::{sync::mpsc, time::Duration};
 
 use common::{Natives, emit, hear, post, start_observing};
 use moshpit_ui::screen::{Params, Screen};
-use nsh_testing::DialogAnswer;
 use serde_json::{Value, json};
 
 /// The next event named `ev` the screen told the host, the others passed.
@@ -114,7 +113,6 @@ fn open_screen(
 ) {
     let (mut app, channel, natives) =
         start_observing(Screen::Terminal, Params::default(), "terminal-screen");
-    app.0.answer_dialogs_myself();
     let heard = hear(&channel);
     post(&mut app.0, &channel, &chrome(mux, active).to_string());
     post(&mut app.0, &channel, &switcher(mux, active));
@@ -367,21 +365,22 @@ fn a_panes_long_press_renames_its_window_and_kills_it_after_asking() {
         next_of(&heard, "rename-window"),
         json!({"ev": "rename-window", "id": "@2", "name": "trainer"})
     );
-    // Kill: asked on the action sheet, named; Cancel kills nothing.
+    // Kill: asked on the confirm sheet, named; Cancel kills nothing.
     post(&mut app.0, &channel, &act_message("kill", "%3"));
-    assert!(common::wait_dialog(&mut app), "the sheet never asked");
-    let dialog = app.0.pending_dialog().cloned().expect("the sheet asks");
-    assert!(dialog.sheet);
-    assert_eq!(
-        dialog.title.as_deref(),
-        Some("Kill pane “python” in trainer? What runs in it stops.")
+    app.0
+        .wait_for("id:confirm-sheet")
+        .expect("the sheet never asked");
+    assert!(app.0.screen().shows("Kill “python”?"));
+    assert!(
+        app.0
+            .screen()
+            .shows("What runs in this pane stops immediately.")
     );
-    app.answer_dialog(DialogAnswer::Press("Cancel".into()))
-        .unwrap();
+    app.press("id:confirm-sheet-cancel").unwrap();
     none_of(&heard, "kill-pane");
     post(&mut app.0, &channel, &act_message("kill", "%3"));
-    app.answer_dialog(DialogAnswer::Press("Kill pane".into()))
-        .unwrap();
+    app.0.wait_for("id:confirm-sheet").unwrap();
+    app.press("id:confirm-sheet-action-kill").unwrap();
     assert_eq!(
         next_of(&heard, "kill-pane"),
         json!({"ev": "kill-pane", "id": "%3"})

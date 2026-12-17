@@ -305,11 +305,16 @@ private final class RemoteVideoController: UIViewController {
                 guard let self else { return }
                 self.shareTask = nil
                 self.setShareProgress(nil)
-                let alert = UIAlertController(title: String(localized: "CAN'T OPEN"),
-                                              message: RemotePreviewCache.message(for: error),
-                                              preferredStyle: .alert)
-                alert.addAction(UIAlertAction(title: String(localized: "OK"), style: .cancel))
-                self.present(alert, animated: true)
+                NSHConfirmation.present(
+                    title: String(localized: "CAN'T OPEN"),
+                    message: RemotePreviewCache.message(for: error),
+                    symbol: "exclamationmark.triangle.fill",
+                    isDestructiveHeader: true,
+                    actions: [],
+                    cancelTitle: String(localized: "OK"),
+                    from: shareButton,
+                    over: view,
+                    in: view.window) {}
             }
         }
     }

@@ -41,6 +41,15 @@ struct ThemeNSHTests {
         return nil
     }
 
+    private static func label(in view: UIView) -> String? {
+        if let label = view as? UILabel, let text = label.text, !text.isEmpty { return text }
+        if let a11y = view.accessibilityLabel, !a11y.isEmpty { return a11y }
+        for subview in view.subviews {
+            if let text = label(in: subview) { return text }
+        }
+        return nil
+    }
+
     /// `color` as the app stores a color.
     private static func hex(_ color: UIColor?) -> String? {
         guard let color else { return nil }
@@ -248,16 +257,21 @@ struct ThemeNSHTests {
         let inCell = surface.convert(CGPoint(x: cell.bounds.midX, y: cell.bounds.midY), from: cell)
         let configuration = menus.contextMenuInteraction(interaction, configurationForMenuAtLocation: inCell)
         #expect(configuration?.identifier as? String == ThemeGalleryModel.cellID(mine.id))
-        // The question the host asks for: the system's alert, Delete then
-        // Cancel, Delete destructive (UI-DESIGN §4.10).
-        let presenter = try Self.presenter(for: surface)
+        // The question the host asks for: Signal Room confirm sheet, Delete then Cancel.
         #expect(surface.post(.themeGallery(state: ThemeGalleryModel.state(
             builtIns: TerminalTheme.builtIns, custom: [mine], selected: "dracula", deleting: mine.id))))
-        let alert = try #require(await Self.alert(over: presenter))
-        #expect(alert.title == String(format: String(localized: "Delete %@?"), mine.name))
-        #expect(alert.actions.map(\.title) == [String(localized: "Delete"), String(localized: "Cancel")])
-        #expect(alert.actions.first?.style == .destructive)
-        presenter.dismiss(animated: false)
+        let titleView = try #require(await SettingsNSHTests.view(identified: "confirm-sheet-title", in: surface))
+        let deleteButton = try #require(await SettingsNSHTests.view(
+            identified: "confirm-sheet-action-delete", in: surface))
+        let cancelButton = try #require(await SettingsNSHTests.view(
+            identified: "confirm-sheet-cancel", in: surface))
+        let titleText = Self.label(in: titleView)
+        let deleteLabel = deleteButton.accessibilityLabel
+        let cancelLabel = cancelButton.accessibilityLabel
+        #expect(titleText == String(format: String(localized: "Delete %@?"), mine.name))
+        #expect(deleteLabel == String(localized: "Delete"))
+        #expect(cancelLabel == String(localized: "Cancel"))
+        #expect(cancelButton.accessibilityActivate())
     }
 
     /// A view controller to present over in `surface`'s window, which the
@@ -343,18 +357,25 @@ struct ThemeNSHTests {
         #expect(try #require(await heard.next())["ev"] as? String == "cancel")
     }
 
-    @Test("Accent on a real surface: the question the host asks for is the system's alert")
+    @Test("Accent on a real surface: the question the host asks for is the Signal Room confirm sheet")
     func accentCardSurface() async throws {
         let (surface, _, done) = try SettingsNSHTests.surface(running: .accent)
         defer { done() }
         let mine = AppTheme.custom(id: "app-1a2b3c4d", name: "Mint", accentHex: "2FD8A8")
-        let presenter = try Self.presenter(for: surface)
         #expect(surface.post(.accent(state: AccentModel.state(
             builtIns: AppThemeCatalog.builtIns, custom: [mine], selected: "signal-room", deleting: mine.id))))
-        let alert = try #require(await Self.alert(over: presenter))
-        #expect(alert.title == String(format: String(localized: "Delete %@?"), "Mint"))
-        #expect(alert.actions.map(\.title) == [String(localized: "Delete"), String(localized: "Cancel")])
-        presenter.dismiss(animated: false)
+        let titleView = try #require(await SettingsNSHTests.view(identified: "confirm-sheet-title", in: surface))
+        let deleteButton = try #require(await SettingsNSHTests.view(
+            identified: "confirm-sheet-action-delete", in: surface))
+        let cancelButton = try #require(await SettingsNSHTests.view(
+            identified: "confirm-sheet-cancel", in: surface))
+        let titleText = Self.label(in: titleView)
+        let deleteLabel = deleteButton.accessibilityLabel
+        let cancelLabel = cancelButton.accessibilityLabel
+        #expect(titleText == String(format: String(localized: "Delete %@?"), "Mint"))
+        #expect(deleteLabel == String(localized: "Delete"))
+        #expect(cancelLabel == String(localized: "Cancel"))
+        #expect(cancelButton.accessibilityActivate())
     }
 
     // MARK: Pictures (R14)

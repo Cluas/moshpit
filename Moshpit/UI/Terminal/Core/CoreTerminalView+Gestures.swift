@@ -53,6 +53,8 @@ final class CoreTermGestureState {
     /// program with the mouse gets its wheel there, the coast after the
     /// lift too, until the next drag (B578).
     var wheelAim: (col: Int, row: Int)?
+    /// An in-flight tap-to-resolve path probe so repeated taps supersede it.
+    var pathResolveTask: Task<Void, Never>?
 }
 
 /// The coast's refresh, without the link keeping the view.
@@ -192,13 +194,17 @@ extension CoreTerminalView: UIGestureRecognizerDelegate, UIEditMenuInteractionDe
                     startCoast()
                 } else {
                     surfaceDelegate?.surfaceScrollDidEnd(self)
+                    schedulePathPass(after: 0.15)
                 }
             case nil:
                 break
             }
             gestures.axis = nil
         default:
-            if gestures.axis == .vertical { surfaceDelegate?.surfaceScrollDidEnd(self) }
+            if gestures.axis == .vertical {
+                surfaceDelegate?.surfaceScrollDidEnd(self)
+                schedulePathPass(after: 0.15)
+            }
             if gestures.axis == .horizontal { _ = endSwipe(g, cancelled: true) }
             gestures.axis = nil
         }
@@ -237,6 +243,7 @@ extension CoreTerminalView: UIGestureRecognizerDelegate, UIEditMenuInteractionDe
         link.invalidate()
         gestures.coast = nil
         surfaceDelegate?.surfaceScrollDidEnd(self)
+        schedulePathPass(after: 0.15)
     }
 
     /// A touch on a coast stops it; that touch is no tap (B521).
@@ -345,6 +352,23 @@ extension CoreTerminalView: UIGestureRecognizerDelegate, UIEditMenuInteractionDe
                 surfaceDelegate?.surface(self, openLink: link)
             }
         default:
+            if !tap.keyboard, let links = pathLinks, let candidate = pathCandidate(at: cell) {
+                gestures.pathResolveTask?.cancel()
+                let tappedCell = cell
+                gestures.pathResolveTask = Task { @MainActor [weak self, weak links] in
+                    guard let self, let links else { return }
+                    if let path = await links.resolveImmediately(candidate) {
+                        guard !Task.isCancelled else { return }
+                        Log.input.notice("core term: resolved path tap")
+                        Haptics.select()
+                        self.surfaceDelegate?.surface(self, openLink: RemotePathLink.url(for: path))
+                    } else if !Task.isCancelled {
+                        Haptics.tap(.light)
+                        self.surfaceDelegate?.surface(self, click: tappedCell.col, row: tappedCell.row)
+                    }
+                }
+                return
+            }
             if tap.keyboard, !isFirstResponder { _ = becomeFirstResponder() }
             surfaceDelegate?.surface(self, click: cell.col, row: cell.row)
         }

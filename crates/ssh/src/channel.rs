@@ -41,7 +41,11 @@ impl PtyRequest {
             term: "xterm-256color".to_owned(),
             cols,
             rows,
-            env: vec![("LANG".to_owned(), "en_US.UTF-8".to_owned())],
+            env: vec![
+                ("LANG".to_owned(), "en_US.UTF-8".to_owned()),
+                ("TERM_PROGRAM".to_owned(), "Moshpit".to_owned()),
+                ("FORCE_HYPERLINK".to_owned(), "1".to_owned()),
+            ],
             command: None,
         }
     }
@@ -98,7 +102,9 @@ struct Owned {
 
 impl Owned {
     fn half(&self) -> &ChannelWriteHalf<Msg> {
-        self.half.as_ref().expect("held until the channel is dropped")
+        self.half
+            .as_ref()
+            .expect("held until the channel is dropped")
     }
 }
 
@@ -107,8 +113,7 @@ impl Drop for Owned {
         if *self.done.get_mut() {
             return;
         }
-        if let (Some(half), Ok(runtime)) =
-            (self.half.take(), tokio::runtime::Handle::try_current())
+        if let (Some(half), Ok(runtime)) = (self.half.take(), tokio::runtime::Handle::try_current())
         {
             runtime.spawn(async move {
                 let _ = half.close().await;
@@ -172,7 +177,8 @@ impl ProcessWriter {
             return Ok(());
         }
         let data = Bytes::copy_from_slice(bytes);
-        self.in_turn(self.inner.channel.half().data_bytes(data)).await
+        self.in_turn(self.inner.channel.half().data_bytes(data))
+            .await
     }
 
     /// Tells the terminal its new size.

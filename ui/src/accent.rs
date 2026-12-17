@@ -34,7 +34,8 @@ use crate::{
     screen::Screen,
     theme,
     ui::{
-        alert::{AlertDialogOptions, alert_dialog, delete_title},
+        alert::delete_title,
+        confirm::{ConfirmAction, ConfirmController, ConfirmSheet},
         empty::{EmptyVariant, empty},
         page::{content_width, page},
         section::{Inset, Section, SectionVariant, section},
@@ -174,7 +175,8 @@ pub fn AccentScreen(props: ScreenProps) -> impl IntoElement {
     });
     let scrolled = nav_bar::ScrollEdge::new();
     let tell = tell_host(channel);
-    ask_to_delete(asked, deleting, tell.clone());
+    let confirm = ConfirmController::new();
+    ask_to_delete(asked, deleting, tell.clone(), confirm);
     let select: Rc<dyn Fn(String)> = {
         let tell = tell.clone();
         Rc::new(move |id: String| tell(json!({"ev": "select", "id": id})))
@@ -257,6 +259,7 @@ pub fn AccentScreen(props: ScreenProps) -> impl IntoElement {
             [built_in_section, custom_section],
         ))
         .child(nav)
+        .child(confirm.overlay())
 }
 
 /// What tells the host `event` (`{"ev": …}`), if the page has a channel.
@@ -275,6 +278,7 @@ fn ask_to_delete(
     asked: Memo<Option<Accent>>,
     deleting: Signal<Option<String>>,
     tell: Rc<dyn Fn(serde_json::Value)>,
+    confirm: ConfirmController,
 ) {
     let asking = stored(None::<String>);
     effect(move || {
@@ -286,13 +290,10 @@ fn ask_to_delete(
             return;
         }
         asking.replace(Some(accent.id.clone()));
-        let answer = delete_question(&accent.name).show();
         let tell = tell.clone();
         let id = accent.id;
-        drop(spawn(async move {
-            let delete = answer
-                .await
-                .is_ok_and(|r| r.action.as_deref() == Some("delete"));
+        confirm.ask(delete_question(&accent.name), move |choice| {
+            let delete = choice.as_deref() == Some("delete");
             asking.replace(None);
             deleting.set(None);
             if delete {
@@ -300,19 +301,18 @@ fn ask_to_delete(
             } else {
                 tell(json!({"ev": "cancel-delete"}));
             }
-        }));
+        });
     });
 }
 
 /// The question before deleting the user's accent `name` (§4.10).
-pub fn delete_question(name: &str) -> AlertDialogOptions {
-    alert_dialog()
-        .title(delete_title(name))
-        .description(t!(
+pub fn delete_question(name: &str) -> ConfirmSheet {
+    ConfirmSheet::new(delete_title(name), t!("Cancel"))
+        .message(t!(
             "This accent will be removed. Built-in accents are unaffected."
         ))
-        .destructive("delete", t!("Delete"))
-        .cancel("cancel", t!("Cancel"))
+        .symbol("trash.fill")
+        .action(ConfirmAction::destructive("delete", t!("Delete")))
 }
 
 /// `accents` as a grid of swatches on `section`'s card; a custom accent's

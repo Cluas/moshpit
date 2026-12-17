@@ -61,6 +61,16 @@ const PROBE_EVERY: u64 = 10_000;
 /// reworked), in ms: the device that had the pane asks at once.
 const RESTART_GRACE: u64 = 6_000;
 
+#[derive(Debug)]
+pub(super) struct PendingResize {
+    pub pane: String,
+    pub cols: i64,
+    pub rows: i64,
+    pub matched: bool,
+    pub matched_at: Option<u64>,
+    pub buffered: Vec<u8>,
+}
+
 /// The frame channel's state.
 #[derive(Debug, Default)]
 pub(super) struct Attach {
@@ -127,6 +137,8 @@ pub(super) struct Attach {
     pub line_grid: Option<(i64, i64)>,
     /// Input for `attached` goes out: its attach has painted.
     pub input_open: bool,
+    /// Deferred resize waiting to replace pre-SIGWINCH frames with settled output.
+    pub pending_resize: Option<PendingResize>,
     pub parser: FrameParser,
     pub lane: WriteLane,
     pub held: Held,
@@ -399,6 +411,7 @@ impl Client {
             self.drop_all_held(true);
         }
         // A re-ask of the same pane keeps the person's word.
+        self.flush_pending_resize();
         self.attach.take_over = user || (reasking && self.attach.take_over);
         self.attach.target = Some(pane.to_owned());
         self.attach.painted = false;
@@ -681,7 +694,13 @@ impl Client {
 
     fn frame(&mut self, frame: Frame) {
         match frame {
-            Frame::Screen { full, bytes, .. } => self.screen(full, bytes),
+            Frame::Screen {
+                width,
+                height,
+                full,
+                bytes,
+                ..
+            } => self.screen(width, height, full, bytes),
             Frame::LoopReady => {
                 self.attach.loop_ready = true;
                 self.timers.cancel(&Slot::BootProbe);
@@ -699,7 +718,7 @@ impl Client {
         }
     }
 
-    fn screen(&mut self, full: bool, bytes: Vec<u8>) {
+    fn screen(&mut self, width: i64, height: i64, full: bool, bytes: Vec<u8>) {
         let Some(pane) = self
             .attach
             .releasing
@@ -708,6 +727,60 @@ impl Client {
         else {
             return;
         };
+        if self.attach.releasing.is_none()
+            && self.attach.target.as_deref() == Some(pane.as_str())
+            && self.attach.awaiting_full.is_none()
+            && self
+                .attach
+                .pending_resize
+                .as_ref()
+                .is_some_and(|pr| pr.pane == pane)
+        {
+            let mut flush_now = false;
+            let mut arm_delay: Option<u64> = None;
+            {
+                let Some(pr) = self.attach.pending_resize.as_mut() else {
+                    return;
+                };
+                let size_matches =
+                    (width == pr.cols && height == pr.rows) || (width == 0 && height == 0);
+                if !size_matches {
+                    return;
+                }
+                if !pr.matched {
+                    pr.matched = true;
+                    pr.matched_at = Some(self.now);
+                    pr.buffered = bytes;
+                    arm_delay = Some(110);
+                } else {
+                    if full {
+                        pr.buffered = bytes;
+                    } else {
+                        pr.buffered.extend_from_slice(&bytes);
+                    }
+                    let matched_at = pr.matched_at.unwrap_or(self.now);
+                    let max_at = matched_at.saturating_add(240);
+                    let remaining = max_at.saturating_sub(self.now);
+                    let delay = remaining.min(50);
+                    if delay == 0 {
+                        flush_now = true;
+                    } else {
+                        arm_delay = Some(delay);
+                    }
+                }
+            }
+            if self.notice.as_ref().is_some_and(|(notice, _)| {
+                !matches!(notice, Notice::Restarting | Notice::SwitchFailed)
+            }) {
+                self.clear_notice();
+            }
+            if flush_now {
+                self.flush_pending_resize();
+            } else if let Some(delay) = arm_delay {
+                self.arm(Slot::ResizeSettle, delay);
+            }
+            return;
+        }
         if full
             && self.attach.releasing.is_none()
             && self.attach.target.as_deref() == Some(pane.as_str())
@@ -782,6 +855,7 @@ impl Client {
         self.attach.target = None;
         self.attach.take_over = false;
         self.dirty = true;
+        self.flush_pending_resize();
         let settling = self.attach.settling.take();
         self.drop_all_held(true);
         self.hold_settling(settling);
@@ -928,6 +1002,7 @@ impl Client {
         self.attach.switch = None;
         self.timers.cancel(&Slot::Settle);
         self.timers.cancel(&Slot::ReleaseAck);
+        self.flush_pending_resize();
         let settling = self.attach.settling.take();
         self.drop_all_held(true);
         self.hold_settling(settling);
@@ -1031,6 +1106,10 @@ impl Client {
             self.attach.switch = None;
             self.attach.held_elsewhere = None;
             self.attach.lane.queue.clear();
+            self.timers.cancel(&Slot::ResizeSettle);
+            if let Some(pr) = self.attach.pending_resize.take() {
+                self.view(&pr.pane, ViewAction::ApplyDeferredResize);
+            }
             self.drop_all_held(false);
             self.dirty = true;
             self.event(Event::FrameChannelLost);
@@ -1060,14 +1139,47 @@ impl Client {
         self.end();
     }
 
+    pub(super) fn flush_pending_resize(&mut self) {
+        self.timers.cancel(&Slot::ResizeSettle);
+        let Some(pr) = self.attach.pending_resize.take() else {
+            return;
+        };
+        self.view(&pr.pane, ViewAction::ApplyDeferredResize);
+        if !pr.buffered.is_empty() {
+            self.pane_bytes(&pr.pane, pr.buffered);
+        }
+    }
+
     /// `pane`'s terminal has this grid.
     pub fn resize(&mut self, pane: &str, cols: i64, rows: i64, now: u64) {
         self.begin(now);
         self.attach.grids.insert(pane.to_owned(), (cols, rows));
         self.attach.last_grid = Some((cols, rows));
         if self.attach.open && self.attach.input_pane() == Some(pane) {
+            let prev = self.attach.line_grid;
             self.attach.line_grid = Some((cols, rows));
             self.write_line(frame::resize(cols, rows), false);
+            if self.attach.painted && prev != Some((cols, rows)) {
+                self.attach.pending_resize = Some(PendingResize {
+                    pane: pane.to_owned(),
+                    cols,
+                    rows,
+                    matched: false,
+                    matched_at: None,
+                    buffered: Vec::new(),
+                });
+                self.arm(Slot::ResizeSettle, 600);
+            } else {
+                self.timers.cancel(&Slot::ResizeSettle);
+                self.attach.pending_resize = None;
+                self.view(pane, ViewAction::ApplyDeferredResize);
+            }
+        } else if !pane.is_empty() {
+            self.timers.cancel(&Slot::ResizeSettle);
+            self.attach.pending_resize = None;
+            if self.streams.contains_key(pane) {
+                self.view(pane, ViewAction::ApplyDeferredResize);
+            }
         }
         self.end();
     }

@@ -128,12 +128,125 @@ public struct AgentActivityAttributes: ActivityAttributes {
         /// What the compact pill's trailing side says (B597): the headline's
         /// state, which is the most urgent agent's. Anyone needing you wins:
         /// an amber "!" for one, the waiting hand and their count for
-        /// several (never a bare number); else the headline working shows
-        /// its elapsed time, done a check, idle its dot; its connection
-        /// dropped (B662), held.
+        /// several (never a bare number); else working shows what the headline
+        /// agent is doing (SF Symbol for build/edit/search/terminal/thinking)
+        /// plus the working count when > 1; done a check, idle its dot; its
+        /// connection dropped (B662), held.
+        public enum WorkingAction: String, Equatable, Sendable, CaseIterable {
+            case build
+            case edit
+            case search
+            case terminal
+            case thinking
+
+            public var symbolName: String {
+                switch self {
+                case .build:    return "hammer"
+                case .edit:     return "pencil"
+                case .search:   return "magnifyingglass"
+                case .terminal: return "terminal"
+                case .thinking: return "sparkles"
+                }
+            }
+
+            /// Infers the compact action symbol from the headline's detail
+            /// (`@moshpit_title`, e.g. `"Bash: cargo test"`, `"Edit: foo.swift"`)
+            /// and foreground command (`"claude"`, `"cargo"`, etc.).
+            public static func classify(detail: String?, command: String) -> WorkingAction {
+                if let detail = detail?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !detail.isEmpty {
+                    if let action = classifyDetail(detail) {
+                        return action
+                    }
+                }
+                return classifyCommand(command)
+            }
+
+            private static func classifyDetail(_ detail: String) -> WorkingAction? {
+                if let colon = detail.firstIndex(of: ":") {
+                    let prefix = String(detail[..<colon])
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                        .lowercased()
+                    let remainder = String(detail[detail.index(after: colon)...])
+                    if editToolNames.contains(prefix) { return .edit }
+                    if searchToolNames.contains(prefix) { return .search }
+                    if shellToolNames.contains(prefix) {
+                        let tokens = tokenize(remainder)
+                        return isBuildCommand(tokens) ? .build : .terminal
+                    }
+                }
+                let tokens = tokenize(detail)
+                if isBuildCommand(tokens) { return .build }
+                if !tokens.isDisjoint(with: editKeywords) { return .edit }
+                if !tokens.isDisjoint(with: searchKeywords) { return .search }
+                if !tokens.isDisjoint(with: shellKeywords) { return .terminal }
+                return nil
+            }
+
+            private static func classifyCommand(_ command: String) -> WorkingAction {
+                let name = (command as NSString).lastPathComponent.lowercased()
+                let tokens = tokenize(name)
+                if !tokens.isDisjoint(with: buildBinaries) { return .build }
+                if !tokens.isDisjoint(with: shellBinaries) { return .terminal }
+                return .thinking
+            }
+
+            private static func tokenize(_ text: String) -> Set<String> {
+                let parts = text.lowercased().split { ch in
+                    !(ch.isASCII && (ch.isLetter || ch.isNumber))
+                }
+                return Set(parts.map(String.init))
+            }
+
+            private static func isBuildCommand(_ tokens: Set<String>) -> Bool {
+                if !tokens.isDisjoint(with: unambiguousBuildTokens) { return true }
+                let hasRunner = !tokens.isDisjoint(with: buildRunners)
+                let hasVerb = !tokens.isDisjoint(with: buildVerbs)
+                return hasRunner && hasVerb
+            }
+
+            private static let editToolNames: Set<String> = [
+                "edit", "multiedit", "write", "notebookedit", "patch", "apply_patch", "replace"
+            ]
+            private static let searchToolNames: Set<String> = [
+                "read", "grep", "glob", "find", "search", "webfetch", "websearch",
+                "fetch", "ls", "list", "view", "browse", "explore"
+            ]
+            private static let shellToolNames: Set<String> = [
+                "bash", "shell", "run", "exec", "cmd", "command", "terminal"
+            ]
+            private static let editKeywords: Set<String> = [
+                "edit", "write", "multiedit", "patch", "refactor", "writing", "editing"
+            ]
+            private static let searchKeywords: Set<String> = [
+                "read", "grep", "glob", "search", "searching", "reading", "webfetch", "websearch"
+            ]
+            private static let shellKeywords: Set<String> = [
+                "bash", "shell", "git", "curl", "ssh", "docker"
+            ]
+            private static let unambiguousBuildTokens: Set<String> = [
+                "xcodebuild", "pytest", "jest", "vitest", "clippy", "tsc",
+                "eslint", "rustfmt", "swiftlint", "typecheck"
+            ]
+            private static let buildRunners: Set<String> = [
+                "cargo", "npm", "pnpm", "yarn", "bun", "swift", "go", "make", "gradle"
+            ]
+            private static let buildVerbs: Set<String> = [
+                "test", "build", "check", "lint", "compile"
+            ]
+            private static let buildBinaries: Set<String> = [
+                "cargo", "xcodebuild", "pytest", "jest", "vitest", "tsc",
+                "swiftc", "make", "gradle", "rustc"
+            ]
+            private static let shellBinaries: Set<String> = [
+                "bash", "zsh", "sh", "fish", "git", "ssh", "scp", "docker",
+                "npm", "pnpm", "yarn", "python", "python3", "node"
+            ]
+        }
+
         public enum CompactSignal: Equatable {
             case waiting(count: Int)
-            case working(since: Date)
+            case working(action: WorkingAction, count: Int)
             case done
             case quiet
             case paused
@@ -146,7 +259,9 @@ public struct AgentActivityAttributes: ActivityAttributes {
             if headline.isPaused { return .paused }
             switch headline.state {
             case .attention: return .waiting(count: 1)
-            case .working: return .working(since: headline.startedAt)
+            case .working:
+                let action = WorkingAction.classify(detail: headline.detail, command: headline.command)
+                return .working(action: action, count: max(1, workingCount))
             case .done: return .done
             case .idle: return .quiet
             }

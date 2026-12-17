@@ -1580,7 +1580,11 @@ impl Controller {
     pub fn release_window_pins(&mut self, now: u64) {
         self.begin_input(now);
         self.timers.cancel(&super::timers::Slot::PendingResize);
+        self.timers.cancel(&Slot::ResizeCapture);
         self.timers.cancel(&Slot::SettleResync);
+        self.resize_committed_awaiting_capture.clear();
+        self.resize_capture_floor = None;
+        self.resize_capture_deadline = None;
         if !self.snapshot.is_attached {
             self.size.pins_released = true;
         } else {
@@ -1754,7 +1758,7 @@ impl Controller {
     /// size, its output is laid out for a grid that is not ours: not painted
     /// (only scanned for bells).
     pub(super) fn output_gated(&self, pane: &str) -> bool {
-        if self.size.pins_released {
+        if self.size.pins_released || self.resize_committed_awaiting_capture.contains(pane) {
             return true;
         }
         self.size.follow.as_ref().is_some_and(|follow| {
@@ -1785,12 +1789,22 @@ impl Controller {
         }
         self.client_size_confirmed = true;
         self.last_client_size = (cols, rows);
-        self.arm(Slot::PendingResize, 180, Action::CommitClientSize);
+        self.timers.cancel(&Slot::ResizeCapture);
+        self.timers.cancel(&Slot::SettleResync);
+        self.timers.cancel(&Slot::ConvergenceDebounce);
+        self.timers.cancel(&Slot::ConvergenceDeadline);
+        self.convergence_pending = false;
+        self.convergence_saw_output = false;
+        self.resize_capture_floor = None;
+        self.resize_capture_deadline = None;
+        self.arm(Slot::PendingResize, 60, Action::CommitClientSize);
         true
     }
 
-    /// The settled size: tell tmux, re-pin the visible window, repaint.
+    /// The settled size: tell tmux (`SIGWINCH`), re-pin the visible window, and
+    /// schedule capture after a brief settle so we don't snapshot pre-SIGWINCH frames.
     pub(super) fn commit_client_size(&mut self) {
+        self.resize_epoch = self.resize_epoch.saturating_add(1);
         let (cols, rows) = self.last_client_size;
         self.send(format!("refresh-client -C {cols}x{rows}"));
         if !self.size.pins_released
@@ -1798,7 +1812,11 @@ impl Controller {
         {
             self.request_pin(&window, PinReason::Resize);
         }
-        self.resync_active_pane_settling();
+        self.resize_committed_awaiting_capture
+            .extend(self.pane_resize_awaiting_capture.iter().cloned());
+        self.resize_capture_floor = Some(self.now + 160);
+        self.resize_capture_deadline = Some(self.now + 380);
+        self.arm(Slot::ResizeCapture, 160, Action::ResizeCapture);
     }
 
     // MARK: Reconnect handoff

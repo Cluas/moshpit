@@ -290,6 +290,7 @@ fn word_edge(
 
 /// A logical line (rows joined where they wrap) for searching: its text,
 /// and where each of its characters sits.
+#[derive(Clone)]
 pub(crate) struct LogicalLine {
     pub text: String,
     /// (byte offset in `text`, row, column, width) of each cell's text;
@@ -300,6 +301,37 @@ pub(crate) struct LogicalLine {
 }
 
 impl LogicalLine {
+    /// Removes trailing whitespace cells while keeping `text`, `starts`, and
+    /// `rows.1` aligned.
+    pub(crate) fn trim_trailing_blanks(&mut self) {
+        while let Some(&(offset, _, _, _)) = self.starts.last() {
+            if !self.text[offset..].trim().is_empty() {
+                break;
+            }
+            self.text.truncate(offset);
+            self.starts.pop();
+        }
+        if let Some(last) = self.starts.last() {
+            self.rows.1 = last.1;
+        }
+    }
+
+    /// Appends a hard-wrapped continuation line whose leading `indent_cols`
+    /// columns on its first row are stripped, preserving each remaining cell's
+    /// exact `(row, col, width)` coordinates.
+    pub(crate) fn append_continuation_line(&mut self, tail: &LogicalLine, indent_cols: usize) {
+        self.trim_trailing_blanks();
+        self.rows.1 = tail.rows.1;
+        let first_row = tail.rows.0;
+        for (idx, &(offset, row, col, width)) in tail.starts.iter().enumerate() {
+            if row == first_row && col < indent_cols {
+                continue;
+            }
+            let end = tail.starts.get(idx + 1).map_or(tail.text.len(), |s| s.0);
+            self.starts.push((self.text.len(), row, col, width));
+            self.text.push_str(&tail.text[offset..end]);
+        }
+    }
     /// The cell holding the byte at `offset`.
     pub fn at(&self, offset: usize) -> Option<Point> {
         let k = self.starts.partition_point(|(o, _, _, _)| *o <= offset);

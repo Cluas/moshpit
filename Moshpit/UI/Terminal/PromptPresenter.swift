@@ -206,6 +206,9 @@ final class PromptWindowController {
     /// Whether the window is up: what ``PromptOverlay`` presents from.
     private(set) var visible = false
 
+    /// The prompt window when attached to a scene.
+    var currentWindow: UIWindow? { window }
+
     @ObservationIgnored private var window: PromptWindow?
     /// A question waits: shown as soon as the window is made, if it came
     /// first.

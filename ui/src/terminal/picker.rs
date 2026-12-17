@@ -54,7 +54,7 @@ use crate::{
     nav_bar::{self, BarMetrics},
     screen::Screen,
     ui::{
-        alert::{AlertDialogOptions, alert_dialog},
+        confirm::{ConfirmAction, ConfirmController, ConfirmSheet},
         icon::{Tone, icon},
         page::page,
         row::{PADDING_X, RowTone, row as list_row},
@@ -510,33 +510,51 @@ pub fn row_label(shown: &Shown, signal: Option<AgentSignal>, active: bool) -> St
     parts.join(", ")
 }
 
-/// The kill's question and its button (`confirmationDialog`).
-pub fn kill_question(kind: Kind, row: &Row, picker: &Picker, vocab: &Vocab) -> AlertDialogOptions {
-    let (title, button) = match kind {
-        Kind::Sessions => (
-            t!(
-                "%@ %@ %@? Everything in it dies.",
-                arg1 = vocab.kill,
-                arg2 = vocab.session_lower,
-                arg3 = session_title(row, &picker.rows)
-            ),
-            t!("%@ %@", arg1 = vocab.kill, arg2 = vocab.session),
-        ),
-        _ => (
-            t!(
-                "%@ %@ %@? Every pane in it dies.",
-                arg1 = vocab.kill,
-                arg2 = vocab.window_lower,
-                arg3 = window_row_title(row, vocab)
-            ),
-            t!("%@ %@", arg1 = vocab.kill, arg2 = vocab.window),
-        ),
-    };
-    alert_dialog()
-        .title(title)
-        .action_sheet()
-        .destructive("kill", button)
-        .cancel("cancel", t!("Cancel"))
+/// The kill's question and its button.
+pub fn kill_question(kind: Kind, row: &Row, picker: &Picker, vocab: &Vocab) -> ConfirmSheet {
+    match kind {
+        Kind::Sessions => {
+            let name = session_title(row, &picker.rows);
+            let button = t!("%@ %@", arg1 = vocab.kill, arg2 = vocab.session);
+            let mut sheet =
+                ConfirmSheet::new(t!("%@ “%@”?", arg1 = vocab.kill, arg2 = name), t!("Cancel"))
+                    .message(t!(
+                        "Everything running in this %@ stops immediately.",
+                        arg1 = vocab.session_lower
+                    ))
+                    .symbol("xmark.octagon.fill")
+                    .action(ConfirmAction::destructive("kill", button));
+            if let Some(windows) = row.windows {
+                let ctx = match row.panes {
+                    Some(panes) => format!("{windows}w · {panes}p"),
+                    None => format!("{windows}w"),
+                };
+                sheet = sheet.context(ctx);
+            }
+            sheet
+        }
+        _ => {
+            let name = window_row_title(row, vocab);
+            let button = t!("%@ %@", arg1 = vocab.kill, arg2 = vocab.window);
+            let mut sheet =
+                ConfirmSheet::new(t!("%@ “%@”?", arg1 = vocab.kill, arg2 = name), t!("Cancel"))
+                    .message(t!(
+                        "Everything running inside this %@ stops immediately.",
+                        arg1 = vocab.window_lower
+                    ))
+                    .symbol("xmark.circle.fill")
+                    .action(ConfirmAction::destructive("kill", button));
+            if let Some(panes) = row.panes {
+                let ctx = if panes == 1 {
+                    t!("1 pane")
+                } else {
+                    crate::plural!("%lld panes", panes as i64)
+                };
+                sheet = sheet.context(ctx);
+            }
+            sheet
+        }
+    }
 }
 
 /// The New row's question: the new window's or session's name (blank: the
@@ -593,6 +611,7 @@ pub fn MuxPickerScreen(props: ScreenProps) -> impl IntoElement {
     let pictures = signal(HashMap::<String, Vec<String>>::new());
     let tell = tell_host(channel.clone());
     let prompts = Prompts::default();
+    let confirm = ConfirmController::new();
     {
         let (tell, prompts) = (tell.clone(), prompts.clone());
         channel::hear(
@@ -606,7 +625,7 @@ pub fn MuxPickerScreen(props: ScreenProps) -> impl IntoElement {
                     }
                     ready.set(true);
                 }
-                Message::Act { action, id } => act(action, &id, picker, &tell, &prompts),
+                Message::Act { action, id } => act(action, &id, picker, &tell, &prompts, confirm),
                 Message::Prompted(answer) => prompts.answer(answer),
                 Message::Pictures(panes) => {
                     let changed = pictures.with_untracked(|p| {
@@ -723,10 +742,18 @@ pub fn MuxPickerScreen(props: ScreenProps) -> impl IntoElement {
             tell.clone(),
         ))
         .child(navigation)
+        .child(confirm.overlay())
 }
 
 /// A row's menu picked `action` on row `id`: ask, then tell the host.
-fn act(action: Act, id: &str, picker: Signal<Picker>, tell: &Tell, prompts: &Prompts) {
+fn act(
+    action: Act,
+    id: &str,
+    picker: Signal<Picker>,
+    tell: &Tell,
+    prompts: &Prompts,
+    confirm: ConfirmController,
+) {
     let Some((kind, row, snapshot)) = picker.with_untracked(|p| {
         p.rows
             .iter()
@@ -757,17 +784,14 @@ fn act(action: Act, id: &str, picker: Signal<Picker>, tell: &Tell, prompts: &Pro
             });
         }
         Act::Kill => {
-            let answer = kill_question(kind, &row, &snapshot, &vocab).show();
+            let sheet = kill_question(kind, &row, &snapshot, &vocab);
             let tell = tell.clone();
             let id = row.id.clone();
-            drop(spawn(async move {
-                if answer
-                    .await
-                    .is_ok_and(|r| r.action.as_deref() == Some("kill"))
-                {
+            confirm.ask(sheet, move |choice| {
+                if choice.as_deref() == Some("kill") {
                     tell(json!({"ev": "kill", "id": id}));
                 }
-            }));
+            });
         }
     }
 }

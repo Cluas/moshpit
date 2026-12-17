@@ -24,9 +24,10 @@
 //!   return path, roaming, a degraded session), the multiplexer's notice
 //!   with its remedy, the chip that opens a link just copied.
 //! - At the bottom ([`keys`], [`panels`]): the shortcut bar riding the
-//!   keyboard (the column's bottom margin is the keyboard's height, moving
-//!   on the keyboard's curve), and over it the voice, image and preview
-//!   panels.
+//!   keyboard (the column's bottom margin tracks [`Ctx::effective_keyboard_height`],
+//!   clamped so stale heights never push the bar off-screen and riding
+//!   NSH's keyboard curve on normal transitions), and over it the voice,
+//!   image and preview panels.
 //!
 //! The host owns the session and posts what to draw ([`model`], [`Message`]);
 //! the page tells it what the person does ([`Intent`]). The keyboard is the
@@ -529,6 +530,8 @@ pub(crate) struct Ctx {
     pub pictures: Signal<HashMap<String, Vec<String>>>,
     /// The pictures of the panes either side, for the swipe's strip.
     pub swipe_pictures: Signal<HashMap<String, Vec<String>>>,
+    /// Shared floating confirmation sheet overlay controller.
+    pub confirm: crate::ui::confirm::ConfirmController,
 }
 
 impl Ctx {
@@ -550,10 +553,40 @@ impl Ctx {
         move || tell(intent.clone())
     }
 
-    /// iPad landscape's trimmed chrome.
+    /// Chrome trims in landscape (iPad & iPhone: top bar 40, shortcut bar 38).
     pub(crate) fn compact(&self) -> bool {
         self.chrome.with(|c| c.compact)
     }
+
+    /// Keyboard bottom margin in points, reading NSH's `keyboard_height()`
+    /// first so reactive updates stay subscribed to `LayoutCurve::Keyboard`,
+    /// preferring any host-reconciled `bar.keyboard_inset`, and clamping
+    /// to keep the top bar and shortcut bar inside the window.
+    pub(crate) fn effective_keyboard_height(&self) -> f32 {
+        let nsh_kb = keyboard_height().0;
+        let raw = self.bar.with(|b| b.keyboard_inset).unwrap_or(nsh_kb);
+        clamped_keyboard_inset(raw, window().height.0, safe_area().top.0, self.compact())
+    }
+}
+
+/// Clamps `raw_keyboard` so the column's bottom margin never pushes the top
+/// bar or shortcut bar off-screen.
+pub(crate) fn clamped_keyboard_inset(
+    raw_keyboard: f32,
+    window_height: f32,
+    safe_top: f32,
+    compact: bool,
+) -> f32 {
+    let kb = raw_keyboard.max(0.0);
+    if kb <= 0.0 {
+        return 0.0;
+    }
+    if window_height <= 0.0 {
+        return kb;
+    }
+    let top_h = safe_top + bar::height(compact);
+    let bar_h = 2.0 + keys::height(compact, true);
+    kb.min((window_height - top_h - bar_h).max(0.0))
 }
 
 /// The largest reading size the shell's text follows: extra large (the
@@ -650,6 +683,7 @@ pub fn TerminalScreen(props: ScreenProps) -> impl IntoElement {
         overview_scope: signal(overview::Scope::default()),
         pictures: signal(HashMap::new()),
         swipe_pictures: signal(HashMap::new()),
+        confirm: crate::ui::confirm::ConfirmController::new(),
     };
     let prompts = prompt::Prompts::default();
     shortcuts::bind(&ctx, &keys);
@@ -659,6 +693,7 @@ pub fn TerminalScreen(props: ScreenProps) -> impl IntoElement {
     let panes = overview::model(&ctx);
     overview::tell_open(&ctx);
     overview::ask_pictures(&ctx, panes);
+    let confirm = ctx.confirm;
     {
         let ctx = ctx.clone();
         let prompts = prompts.clone();
@@ -762,8 +797,12 @@ pub fn TerminalScreen(props: ScreenProps) -> impl IntoElement {
                 .flex_1()
                 .flex_col()
                 // The keyboard's height: the column ends where the keyboard
-                // starts, moving with it in the commit that hears it.
-                .mb_keyboard()
+                // starts, moving with it in the commit that hears it and
+                // clamped so stale heights never push the bar off-screen.
+                .mb({
+                    let ctx = ctx.clone();
+                    move || px(ctx.effective_keyboard_height())
+                })
                 .child(bar::top_bar(ctx.clone()))
                 // Panels float absolutely over the bottom of the pane slot so
                 // opening or growing a panel never resizes the terminal or
@@ -771,6 +810,7 @@ pub fn TerminalScreen(props: ScreenProps) -> impl IntoElement {
                 .child(
                     view()
                         .flex_1()
+                        .min_h(px(0.0))
                         .relative()
                         .child(cover::pane_area(ctx.clone(), order))
                         .child(panels::panels(ctx.clone())),
@@ -781,6 +821,7 @@ pub fn TerminalScreen(props: ScreenProps) -> impl IntoElement {
         .child(diagnostics::popover(ctx.clone()))
         // Over everything while it is open.
         .child(overview::overview(ctx, panes, prompts))
+        .child(confirm.overlay())
 }
 
 /// What tells the host `intent`, if the page has a channel.
@@ -867,5 +908,27 @@ mod tests {
         assert_eq!(style_size(TextStyle::Caption2, 1.0), 11.0);
         assert_eq!(style_size(TextStyle::Caption2, 14.0 / 17.0), 11.0);
         assert_eq!(style_size(TextStyle::Body, scale), 19.0);
+    }
+
+    #[test]
+    fn clamped_keyboard_inset_preserves_bars_in_short_landscape_viewports() {
+        assert_eq!(clamped_keyboard_inset(-10.0, 402.0, 0.0, true), 0.0);
+        assert_eq!(clamped_keyboard_inset(216.0, 0.0, 0.0, true), 216.0);
+        assert_eq!(clamped_keyboard_inset(216.0, 402.0, 0.0, true), 216.0);
+        // top_h = 0 + 40 = 40, bar_h = 2 + 38 = 40 -> max margin = 322
+        assert_eq!(clamped_keyboard_inset(346.0, 402.0, 0.0, true), 322.0);
+        assert_eq!(clamped_keyboard_inset(694.0, 402.0, 0.0, true), 322.0);
+    }
+
+    #[test]
+    fn bar_parses_optional_keyboard_inset() {
+        assert!(matches!(
+            Message::parse(r#"{"op":"bar","keyboardDown":false,"keyboardInset":216}"#),
+            Ok(Message::Bar(b)) if !b.keyboard_down && b.keyboard_inset == Some(216.0)
+        ));
+        assert!(matches!(
+            Message::parse(r#"{"op":"bar","keyboardDown":true}"#),
+            Ok(Message::Bar(b)) if b.keyboard_down && b.keyboard_inset.is_none()
+        ));
     }
 }

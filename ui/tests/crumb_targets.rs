@@ -249,15 +249,13 @@ fn long_names_on_the_narrowest_phone_truncate_inside_the_capsule() {
 #[test]
 fn the_pill_keeps_its_tap() {
     let (mut app, channel) = open_phone(&chrome("train", "1", "claude", true), 320.0, "label:1");
-    app.answer_dialogs_myself();
-    let heard = hear(&channel);
+    let _heard = hear(&channel);
     assert_targets(&app, ["train", "1", "claude"]);
     // A press at the pill's centre is the pill's: no segment covers it.
     app.press("id:terminal-transport-switch").unwrap();
-    assert_eq!(
-        next_intent(&heard),
-        json!({"ev": "dialog-anchor", "name": "pill"})
-    );
+    app.wait_for("id:confirm-sheet")
+        .expect("pill tap opens confirm sheet");
+    app.press("id:confirm-sheet-cancel").unwrap();
     channel.close();
 }
 

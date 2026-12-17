@@ -46,14 +46,14 @@
 @19 resize 70 35
 = resize 1
 @20 wait 100
-@21 resize 70 35
-= resize 0
-@22 wait 200
-. view %0 extend 2.000
 > refresh-client -C 70x35
 > resize-window -t @0 -x 70 -y 35
 > list-clients -F '#{client_name}'
 > show-options -wqv -t @0 @moshpit_size_owner
+@21 resize 70 35
+= resize 0
+@22 wait 200
+. view %0 extend 2.000
 > capture-pane -p -e -t %0
 > display-message -p -t %0 '#{cursor_x} #{cursor_y} #{mouse_any_flag} #{alternate_on}'
 @23 settle

@@ -190,6 +190,9 @@ bool mp_term_push_mark(const MpTerm *_Nonnull t, uint32_t code, int64_t arg);
 /// The view's size in cells. An opened terminal's grid follows at once and
 /// the core hears of it; a local one's follows after the bytes pushed so far.
 void mp_term_resize(const MpTerm *_Nonnull t, uint16_t cols, uint16_t rows);
+/// Non-destructive transition preview projection for keyboard/orientation changes.
+void mp_term_set_preview_size(const MpTerm *_Nonnull t, uint16_t cols, uint16_t rows);
+void mp_term_clear_preview_size(const MpTerm *_Nonnull t);
 /// Forgets a half-read sequence (a reconnect); a local terminal after the
 /// bytes pushed so far.
 void mp_term_discard_pending_input(const MpTerm *_Nonnull t);
@@ -276,6 +279,9 @@ void mp_term_set_path_extensions(const MpTerm *_Nonnull t, const char *_Nullable
 /// The path candidates on screen, each once: lines "F<tab>token" or
 /// "D<tab>token" (only as a folder). NULL: none. Free with mp_string_free.
 char *_Nullable mp_term_path_candidates(const MpTerm *_Nonnull t);
+/// The unconfirmed path candidate under a viewport cell ("F|D<tab>token"),
+/// or NULL when none or already linked. Free with mp_string_free.
+char *_Nullable mp_term_path_candidate_at(const MpTerm *_Nonnull t, uint16_t row, uint16_t col);
 /// The confirmed ones, replacing those before: lines "F|D<tab>token<tab>uri".
 /// True when what draws as a link changed (take a frame).
 bool mp_term_set_path_links(const MpTerm *_Nonnull t, const char *_Nullable table);

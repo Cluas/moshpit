@@ -84,9 +84,16 @@ struct HomeTreeActions {
             guard let control = control(id),
                   let info = control.snapshot.sessions[session] else { return true }
             let vocab = control.multiplexer.words
+            let sessionWindows = control.snapshot.windows.values.filter { $0.sessionId == session }
+            let windowIds = Set(sessionWindows.map(\.id))
+            let paneCount = control.snapshot.panes.values.filter { windowIds.contains($0.windowId) }.count
+            let sessionName = control.snapshot.sessionDisplayName(info)
             confirmKill(HomeKillTarget(
                 label: String(localized: "\(vocab.kill) \(vocab.session)"),
-                confirmTitle: String(localized: "\(vocab.kill) \(vocab.sessionLower) \"\(control.snapshot.sessionDisplayName(info))\"?")
+                confirmTitle: String(localized: "\(vocab.kill) “\(sessionName)”?"),
+                message: String(localized: "Everything running in this \(vocab.sessionLower) stops immediately."),
+                context: Self.windowPaneSummary(windows: sessionWindows.count, panes: paneCount),
+                symbol: "xmark.octagon.fill"
             ) { control.killSession(session) })
         case .newWindow(let id, let session):
             guard let control = control(id) else { return true }
@@ -108,9 +115,15 @@ struct HomeTreeActions {
         case .killWindow(let id, let window):
             guard let control = control(id), let info = control.snapshot.windows[window] else { return true }
             let vocab = control.multiplexer.words
+            let paneCount = max(
+                info.paneCount,
+                control.snapshot.panes.values.filter { $0.windowId == window }.count)
             confirmKill(HomeKillTarget(
                 label: String(localized: "\(vocab.kill) \(vocab.window)"),
-                confirmTitle: String(localized: "\(vocab.kill) \(vocab.windowLower) \"\(info.displayTitle(vocab))\"?")
+                confirmTitle: String(localized: "\(vocab.kill) “\(info.displayTitle(vocab))”?"),
+                message: String(localized: "Everything running inside this \(vocab.windowLower) stops immediately."),
+                context: paneCount == 1 ? String(localized: "1 pane") : String(localized: "\(paneCount) panes"),
+                symbol: "xmark.circle.fill"
             ) { control.killWindow(window) })
         case .newPane(let id, let window):
             guard let control = control(id) else { return true }
@@ -119,24 +132,98 @@ struct HomeTreeActions {
         case .killPane(let id, let pane):
             guard let control = control(id), let info = control.snapshot.panes[pane] else { return true }
             let vocab = control.multiplexer.words
+            let herdr = control.multiplexer == .herdr
+            let window = control.snapshot.windows[info.windowId]
+            let session = window.flatMap { control.snapshot.sessions[$0.sessionId] }
+            let readable = Self.readablePaneTitle(info: info, window: window, session: session, herdr: herdr)
+            let confirmTitle = readable.map { String(localized: "\(vocab.kill) “\($0)”?") }
+                ?? String(localized: "\(vocab.kill) pane \(info.index)?")
             confirmKill(HomeKillTarget(
                 label: String(localized: "\(vocab.kill) \(String(localized: "Pane"))"),
-                confirmTitle: String(localized: "\(vocab.kill) pane \(info.index)?")
+                confirmTitle: confirmTitle,
+                message: String(localized: "What runs in this pane stops immediately."),
+                context: Self.paneContext(info: info, window: window, vocab: vocab, readableTitle: readable),
+                symbol: "xmark.circle.fill"
             ) { control.killPane(pane) })
         default:
             return false
         }
         return true
     }
+    private static func readablePaneTitle(info: PaneInfo,
+                                          window: WindowInfo?,
+                                          session: SessionInfo?,
+                                          herdr: Bool) -> String? {
+        if let window, window.paneCount <= 1,
+           !window.name.isEmpty, window.name != String(window.index),
+           !isGenericShellName(window.name) {
+            return window.name
+        }
+        if herdr, let session, !session.name.isEmpty, session.name != "~" {
+            return session.name
+        }
+        let cmd = info.displayCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cmd.isEmpty { return cmd }
+        if let folder = folderName(from: info.path) { return folder }
+        return nil
+    }
+
+    private static func paneContext(info: PaneInfo,
+                                    window: WindowInfo?,
+                                    vocab: MultiplexerWords,
+                                    readableTitle: String?) -> String? {
+        var parts: [String] = []
+        let cmd = info.displayCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cmd.isEmpty && cmd != readableTitle {
+            parts.append(cmd)
+        }
+        if let short = abbreviateHomePath(info.path), !short.isEmpty {
+            parts.append(short)
+        }
+        if let window, window.paneCount > 1 {
+            let winTitle = window.displayTitle(vocab)
+            if winTitle != readableTitle {
+                parts.append(winTitle)
+            }
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private static func windowPaneSummary(windows: Int, panes: Int) -> String? {
+        guard windows > 0 || panes > 0 else { return nil }
+        return "\(windows)w · \(panes)p"
+    }
+
+    private static func abbreviateHomePath(_ path: String?) -> String? {
+        guard let path, !path.isEmpty else { return nil }
+        let parts = path.split(separator: "/", omittingEmptySubsequences: true)
+        if parts.count >= 2 && (parts[0] == "Users" || parts[0] == "home") {
+            let rest = parts.dropFirst(2)
+            return rest.isEmpty ? "~" : "~/" + rest.joined(separator: "/")
+        }
+        if parts.count == 1 && parts[0] == "root" {
+            return "~"
+        }
+        return path
+    }
+
+    private static func folderName(from path: String?) -> String? {
+        guard let short = abbreviateHomePath(path) else { return nil }
+        let last = short.split(separator: "/").last.map(String.init)
+        guard let last, !last.isEmpty, last != "~" else { return nil }
+        return last
+    }
+
+    private static func isGenericShellName(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        return ["bash", "zsh", "sh", "fish", "nu", "tmux"].contains(lower)
+    }
 }
 
 /// The tree's confirmations and sheets, on whichever page asked: a kill's
 /// dialog, a worktree's removal, a new agent task.
 ///
-/// The confirmations hang from the row whose menu asked (B498,
-/// ``NSHConfirmation``): a SwiftUI `confirmationDialog` on the page hung
-/// from the page, which from iOS 26 put an iPhone's popover near the top of
-/// the screen, over the toolbar, pointing at nothing.
+/// The confirmations show as Signal Room floating bottom sheets via ``NSHConfirmation``.
 struct HomeTreeDialogs: ViewModifier {
     @Binding var killTarget: HomeKillTarget?
     @Binding var worktreeTarget: ConnectionCard.WorktreeTarget?
@@ -170,7 +257,10 @@ struct HomeTreeDialogs: ViewModifier {
     private func confirmKill(_ target: HomeKillTarget) {
         let shown = NSHConfirmation.present(
             title: target.confirmTitle,
-            actions: [.init(title: target.label, destructive: true) {
+            message: target.message,
+            context: target.context,
+            symbol: target.symbol,
+            actions: [.init(title: target.label, symbol: "xmark.circle.fill", destructive: true) {
                 target.perform()
                 if killTarget?.id == target.id { killTarget = nil }
             }],
@@ -187,7 +277,9 @@ struct HomeTreeDialogs: ViewModifier {
         let shown = NSHConfirmation.present(
             title: String(localized: "Remove the worktree for \"\(target.sessionName)\"?"),
             message: String(localized: "Deletes the branch checkout under ~/.herdr/worktrees. \(target.repo) itself is untouched."),
-            actions: [.init(title: String(localized: "Remove"), destructive: true) { remove(target, force: false) }],
+            context: target.repo,
+            symbol: "folder.badge.minus",
+            actions: [.init(title: String(localized: "Remove"), symbol: "trash.fill", destructive: true) { remove(target, force: false) }],
             from: menus.openedView, over: menus.surfaceView,
             cancel: { if worktreeTarget?.id == target.id { worktreeTarget = nil } })
         if !shown { worktreeTarget = nil }
@@ -197,7 +289,9 @@ struct HomeTreeDialogs: ViewModifier {
         let shown = NSHConfirmation.present(
             title: String(localized: "\"\(target.sessionName)\" has uncommitted changes"),
             message: String(localized: "Those changes exist nowhere else. Removing the worktree throws them away."),
-            actions: [.init(title: String(localized: "Delete anyway"), destructive: true) { remove(target, force: true) }],
+            context: target.repo,
+            symbol: "exclamationmark.triangle.fill",
+            actions: [.init(title: String(localized: "Delete anyway"), symbol: "trash.fill", destructive: true) { remove(target, force: true) }],
             cancelTitle: String(localized: "Keep it"),
             from: menus.openedView, over: menus.surfaceView,
             cancel: { if worktreeForceTarget?.id == target.id { worktreeForceTarget = nil } })
@@ -215,7 +309,7 @@ struct HomeTreeDialogs: ViewModifier {
                 worktreeForceTarget = item
             case .failed(let message):
                 actions.present(ConnectionCard.Modal(kind: .notice(ConnectionCard.NoticeRequest(
-                    title: "Couldn't remove the worktree",
+                    title: String(localized: "Couldn't remove the worktree"),
                     message: message))))
             }
         }

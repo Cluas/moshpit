@@ -50,8 +50,9 @@ use crate::{
     nav_bar::{self, BarMetrics},
     screen::Screen,
     ui::{
-        alert::{AlertDialogOptions, alert_dialog, delete_title},
+        alert::{alert_dialog, delete_title},
         button::{Variant, button},
+        confirm::{ConfirmAction, ConfirmController, ConfirmSheet},
         empty::{empty, loaded, skeleton_list},
         feedback::{self, SpinnerSize, spinner},
         icon::{IconSize, Tone, icon},
@@ -181,7 +182,7 @@ pub fn last_component(path: &str) -> String {
 }
 
 /// The delete's question about `entry`.
-pub fn delete_question(entry: &Entry) -> AlertDialogOptions {
+pub fn delete_question(entry: &Entry) -> ConfirmSheet {
     let message = if entry.dir {
         t!(
             "“%@” and everything in it will be deleted from the host.",
@@ -190,12 +191,11 @@ pub fn delete_question(entry: &Entry) -> AlertDialogOptions {
     } else {
         t!("“%@” will be deleted from the host.", arg1 = entry.name)
     };
-    alert_dialog()
-        .title(delete_title(&entry.name))
-        .description(message)
-        .action_sheet()
-        .destructive("delete", t!("Delete"))
-        .cancel("cancel", t!("Cancel"))
+    ConfirmSheet::new(delete_title(&entry.name), t!("Cancel"))
+        .context(entry.path.clone())
+        .message(message)
+        .symbol("trash.fill")
+        .action(ConfirmAction::destructive("delete", t!("Delete")))
 }
 
 /// The grid's columns in `width` (`GridItem(.adaptive(minimum: 100,
@@ -253,6 +253,7 @@ pub fn RemoteFolderScreen(props: ScreenProps) -> impl IntoElement {
         })
     };
     let prompts = Prompts::default();
+    let confirm = ConfirmController::new();
     // The failures said so far, by number: each is said once.
     let saying = Rc::new(RefCell::new(Said::default()));
     {
@@ -269,7 +270,9 @@ pub fn RemoteFolderScreen(props: ScreenProps) -> impl IntoElement {
                     }
                     ready.set(true);
                 }
-                Message::Act { action, path } => act(action, &path, folder, &tell, &prompts),
+                Message::Act { action, path } => {
+                    act(action, &path, folder, &tell, &prompts, confirm)
+                }
                 Message::Prompted(answer) => prompts.answer(answer),
             },
         );
@@ -413,6 +416,7 @@ pub fn RemoteFolderScreen(props: ScreenProps) -> impl IntoElement {
         ))
         .child(navigation)
         .child(title_menu(bar, title, folder, tell))
+        .child(confirm.overlay())
 }
 
 /// The title, with the chevron of its menu (`toolbarTitleMenu`): the
@@ -783,7 +787,14 @@ fn rows(entries: Vec<Entry>, tell: Tell) -> AnyElement {
 }
 
 /// A menu's pick on `path`: go on, asking where it asks.
-fn act(action: Act, path: &str, folder: Signal<Folder>, tell: &Tell, prompts: &Prompts) {
+fn act(
+    action: Act,
+    path: &str,
+    folder: Signal<Folder>,
+    tell: &Tell,
+    prompts: &Prompts,
+    confirm: ConfirmController,
+) {
     let Some(entry) = folder.with_untracked(|f| {
         f.media
             .iter()
@@ -820,16 +831,13 @@ fn act(action: Act, path: &str, folder: Signal<Folder>, tell: &Tell, prompts: &P
             );
         }
         Act::Delete => {
-            let answer = delete_question(&entry).show();
+            let sheet = delete_question(&entry);
             let (tell, path) = (tell.clone(), entry.path.clone());
-            drop(spawn(async move {
-                if answer
-                    .await
-                    .is_ok_and(|r| r.action.as_deref() == Some("delete"))
-                {
+            confirm.ask(sheet, move |choice| {
+                if choice.as_deref() == Some("delete") {
                     tell(json!({"ev": "delete", "path": path}));
                 }
-            }));
+            });
         }
     }
 }

@@ -526,6 +526,31 @@ pub unsafe extern "C" fn mp_term_path_candidates(t: *const MpTerm) -> *mut c_cha
     })
 }
 
+/// The unconfirmed path candidate under a viewport cell: `F` or `D` (only as
+/// a folder), a tab, the token. NULL when the cell isn't on one or already
+/// carries a link; free with [`mp_string_free`].
+///
+/// # Safety
+/// `t` live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mp_term_path_candidate_at(
+    t: *const MpTerm,
+    row: u16,
+    col: u16,
+) -> *mut c_char {
+    let t = term!(t, std::ptr::null_mut());
+    guard(std::ptr::null_mut(), || {
+        let Some((token, folder)) = t.with(|term| term.path_candidate_at(row, col)) else {
+            return std::ptr::null_mut();
+        };
+        let mut out = String::with_capacity(2 + token.len());
+        out.push(if folder { 'D' } else { 'F' });
+        out.push('\t');
+        out.push_str(&token);
+        into_c(out)
+    })
+}
+
 /// The candidates the host confirmed, replacing those before: one per line,
 /// `F` or `D`, a tab, the token, a tab, the URI a tap opens. True when that
 /// changes what draws as a link (take a frame: it redraws the screen).
@@ -771,6 +796,33 @@ pub unsafe extern "C" fn mp_term_resize(t: *const MpTerm, cols: u16, rows: u16) 
     guard((), || match t {
         MpTerm::Pane(p) => p.resize(cols, rows),
         MpTerm::Bare(_) => t.with(|term| term.resize(cols, rows)),
+    });
+}
+
+/// Projects rendered frames to `(cols, rows)` without resizing the underlying
+/// terminal buffer.
+///
+/// # Safety
+/// `t` live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mp_term_set_preview_size(t: *const MpTerm, cols: u16, rows: u16) {
+    let t = term!(t);
+    guard((), || match t {
+        MpTerm::Pane(p) => p.set_preview_size(cols, rows),
+        MpTerm::Bare(_) => t.with(|term| term.set_preview_size(cols, rows)),
+    });
+}
+
+/// Clears any active transition preview size so frames reflect the authoritative grid.
+///
+/// # Safety
+/// `t` live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mp_term_clear_preview_size(t: *const MpTerm) {
+    let t = term!(t);
+    guard((), || match t {
+        MpTerm::Pane(p) => p.clear_preview_size(),
+        MpTerm::Bare(_) => t.with(|term| term.clear_preview_size()),
     });
 }
 
