@@ -250,6 +250,168 @@ impl CopyMode {
     }
 }
 
+/// Ordered terminal emission from `mosh_udp`: optional resize release mark,
+/// lossless host bytes in transport order, and optional echo ack mark.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct MoshOutputChunk {
+    apply_deferred_resize: bool,
+    bytes: Vec<u8>,
+    echo_ack: Option<u64>,
+}
+
+impl MoshOutputChunk {
+    fn is_empty(&self) -> bool {
+        !self.apply_deferred_resize && self.bytes.is_empty() && self.echo_ack.is_none()
+    }
+}
+
+#[derive(Debug)]
+struct PendingMoshResize {
+    cols: u16,
+    rows: u16,
+    matched: bool,
+    matched_at: Option<u64>,
+    settle_until: u64,
+    buffered: Vec<u8>,
+    echo_ack: Option<u64>,
+}
+
+/// Coalesces mosh's pre-SIGWINCH full-screen redraw with the remote program's
+/// post-SIGWINCH redraw without dropping or reordering any diff bytes.
+#[derive(Debug)]
+struct ResizeCoalescer {
+    last_grid: (u16, u16),
+    has_painted: bool,
+    pending: Option<PendingMoshResize>,
+}
+
+impl ResizeCoalescer {
+    fn new(grid: (u16, u16)) -> Self {
+        Self {
+            last_grid: grid,
+            has_painted: false,
+            pending: None,
+        }
+    }
+
+    fn request_resize(&mut self, cols: u16, rows: u16, now: u64) -> Option<MoshOutputChunk> {
+        if !self.has_painted || self.last_grid == (cols, rows) {
+            self.last_grid = (cols, rows);
+            let mut chunk = self.flush().unwrap_or_default();
+            chunk.apply_deferred_resize = true;
+            return Some(chunk);
+        }
+        let flushed = self.flush();
+        self.last_grid = (cols, rows);
+        self.pending = Some(PendingMoshResize {
+            cols,
+            rows,
+            matched: false,
+            matched_at: None,
+            settle_until: now.saturating_add(700),
+            buffered: Vec::new(),
+            echo_ack: None,
+        });
+        flushed
+    }
+
+    fn on_host_frame(
+        &mut self,
+        shown_size: (u16, u16),
+        bytes: Vec<u8>,
+        echo_ack: Option<u64>,
+        now: u64,
+    ) -> Option<MoshOutputChunk> {
+        if !bytes.is_empty() {
+            self.has_painted = true;
+        }
+        let Some(pr) = self.pending.as_mut() else {
+            let chunk = MoshOutputChunk {
+                apply_deferred_resize: false,
+                bytes,
+                echo_ack,
+            };
+            return (!chunk.is_empty()).then_some(chunk);
+        };
+        if !pr.matched && shown_size != (pr.cols, pr.rows) {
+            // In-flight old-size diff: pass through directly so local pre-resize
+            // buffer and mosh diff state stay synchronized.
+            let chunk = MoshOutputChunk {
+                apply_deferred_resize: false,
+                bytes,
+                echo_ack,
+            };
+            return (!chunk.is_empty()).then_some(chunk);
+        }
+        if !pr.matched {
+            pr.matched = true;
+            pr.matched_at = Some(now);
+            pr.buffered.extend_from_slice(&bytes);
+            pr.settle_until = now.saturating_add(130);
+        } else if !bytes.is_empty() {
+            pr.buffered.extend_from_slice(&bytes);
+            let matched_at = pr.matched_at.unwrap_or(now);
+            pr.settle_until = now.saturating_add(60).min(matched_at.saturating_add(280));
+        }
+        if let Some(ack) = echo_ack {
+            pr.echo_ack = Some(ack);
+        }
+        if pr.settle_until <= now {
+            return self.flush();
+        }
+        None
+    }
+
+    fn next_deadline(&self) -> Option<u64> {
+        self.pending.as_ref().map(|pr| pr.settle_until)
+    }
+
+    fn flush_if_due(&mut self, now: u64) -> Option<MoshOutputChunk> {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|pr| pr.settle_until <= now)
+        {
+            self.flush()
+        } else {
+            None
+        }
+    }
+
+    fn flush(&mut self) -> Option<MoshOutputChunk> {
+        let pr = self.pending.take()?;
+        Some(MoshOutputChunk {
+            apply_deferred_resize: true,
+            bytes: pr.buffered,
+            echo_ack: pr.echo_ack,
+        })
+    }
+}
+
+fn emit_mosh_chunk(chunk: MoshOutputChunk, output: &Arc<Stream>, painted: &Option<Painted>) {
+    if chunk.is_empty() {
+        return;
+    }
+    if chunk.apply_deferred_resize {
+        output.mark(Mark {
+            code: crate::tmux_leg::mark::APPLY_DEFERRED_RESIZE,
+            arg: 0,
+        });
+    }
+    if !chunk.bytes.is_empty() {
+        output.push(&chunk.bytes);
+        if let Some(painted) = painted {
+            painted.stamp.store((painted.clock)(), Ordering::Relaxed);
+        }
+    }
+    if let Some(covered) = chunk.echo_ack {
+        output.mark(Mark {
+            code: crate::tmux_leg::mark::ECHO_ACK,
+            arg: i64::try_from(covered).unwrap_or(i64::MAX),
+        });
+    }
+}
+
 /// What the mosh loop tells the session.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MoshNote {
@@ -464,6 +626,7 @@ async fn run(
 
     let mut buf = vec![0u8; 65_536];
     let mut echo = EchoOffsets::default();
+    let mut coalescer = ResizeCoalescer::new(start.grid);
     let mut first_contact = false;
     let mut commands_open = true;
     let mut metrics_sent: Option<(Instant, bool)> = None;
@@ -496,17 +659,12 @@ async fn run(
                     }
                 }
                 MoshEvent::HostFrame(frame) => {
-                    if !frame.bytes.is_empty() {
-                        output.push(&frame.bytes);
-                        if let Some(painted) = &start.painted {
-                            painted.stamp.store((painted.clock)(), Ordering::Relaxed);
-                        }
-                    }
-                    if let Some(covered) = echo.acked(frame.echo_ack) {
-                        output.mark(Mark {
-                            code: crate::tmux_leg::mark::ECHO_ACK,
-                            arg: i64::try_from(covered).unwrap_or(i64::MAX),
-                        });
+                    let echo_ack = echo.acked(frame.echo_ack);
+                    let shown_size = transport.shown_size();
+                    if let Some(chunk) =
+                        coalescer.on_host_frame(shown_size, frame.bytes, echo_ack, clock.now())
+                    {
+                        emit_mosh_chunk(chunk, &output, &start.painted);
                     }
                 }
                 MoshEvent::RebuildFlow | MoshEvent::RestartFlow => {
@@ -555,15 +713,28 @@ async fn run(
             typed_waits = waits;
             notes(MoshNote::TypedWaits(waits));
         }
+        if let Some(chunk) = coalescer.flush_if_due(clock.now()) {
+            emit_mosh_chunk(chunk, &output, &start.painted);
+        }
         if finished {
+            if let Some(chunk) = coalescer.flush() {
+                emit_mosh_chunk(chunk, &output, &start.painted);
+            }
             break;
         }
         if gone {
             log::info!("mosh: the server's port keeps refusing; mosh-server is gone");
+            if let Some(chunk) = coalescer.flush() {
+                emit_mosh_chunk(chunk, &output, &start.painted);
+            }
             notes(MoshNote::ServerGone);
             break;
         }
-        let deadline = transport.next_deadline().map(|ms| clock.instant(ms));
+        let deadline = [transport.next_deadline(), coalescer.next_deadline()]
+            .into_iter()
+            .flatten()
+            .min()
+            .map(|ms| clock.instant(ms));
         let woke = tokio::select! {
             received = recv_on(&flow, &mut buf) => match received {
                 Ok(len) => Woke::Datagram(len),
@@ -618,7 +789,10 @@ async fn run(
                 }
                 MoshCommand::CopyModeIs(in_mode) => copy.observe(in_mode, now),
                 MoshCommand::Resize { cols, rows } => {
-                    transport.resize(i32::from(cols), i32::from(rows), now)
+                    transport.resize(i32::from(cols), i32::from(rows), now);
+                    if let Some(chunk) = coalescer.request_resize(cols, rows, now) {
+                        emit_mosh_chunk(chunk, &output, &start.painted);
+                    }
                 }
                 // A long absence's return: a fresh flow, no forced repaint
                 // (B619).
@@ -649,7 +823,12 @@ async fn run(
                 commands_open = false;
                 transport.close();
             }
-            Woke::Timer => transport.on_timer(now),
+            Woke::Timer => {
+                transport.on_timer(now);
+                if let Some(chunk) = coalescer.flush_if_due(now) {
+                    emit_mosh_chunk(chunk, &output, &start.painted);
+                }
+            }
         }
     }
     notes(MoshNote::Finished);
@@ -1845,5 +2024,60 @@ mod tests {
         let sent = bench.net.sent_up();
         tokio::time::sleep(Duration::from_secs(30)).await;
         assert_eq!(bench.net.sent_up(), sent, "nothing after the close");
+    }
+
+    #[test]
+    fn resize_coalescer_buffers_matching_mosh_frames_losslessly_and_passes_old_size_diffs() {
+        let mut coalescer = ResizeCoalescer::new((80, 25));
+
+        // First painted frame establishes live state.
+        let initial = coalescer
+            .on_host_frame((80, 25), b"initial".to_vec(), None, 900)
+            .expect("initial frame passes through");
+        assert!(!initial.apply_deferred_resize);
+        assert_eq!(initial.bytes, b"initial");
+
+        // Request resize to (80, 45).
+        assert_eq!(coalescer.request_resize(80, 45, 1000), None);
+        assert_eq!(coalescer.next_deadline(), Some(1700));
+
+        // t=1010: in-flight old-size (80, 25) diff passes through immediately.
+        let old_diff = coalescer
+            .on_host_frame((80, 25), b"[old-diff]".to_vec(), Some(10), 1010)
+            .expect("old-size diff must pass through");
+        assert!(!old_diff.apply_deferred_resize);
+        assert_eq!(old_diff.bytes, b"[old-diff]");
+        assert_eq!(old_diff.echo_ack, Some(10));
+
+        // t=1030: pre-SIGWINCH full-screen redraw at new size (80, 45) is held for settle.
+        assert_eq!(
+            coalescer.on_host_frame((80, 45), b"[pre-sigwinch]".to_vec(), None, 1030),
+            None
+        );
+        assert_eq!(coalescer.next_deadline(), Some(1160));
+
+        // t=1085: post-SIGWINCH diff arrives and appends losslessly, extending settle by 60ms.
+        assert_eq!(
+            coalescer.on_host_frame((80, 45), b"[post-diff]".to_vec(), Some(42), 1085),
+            None
+        );
+        assert_eq!(coalescer.next_deadline(), Some(1145));
+        assert_eq!(coalescer.flush_if_due(1144), None);
+
+        // t=1145: deadline expires -> emits ApplyDeferredResize then all bytes in order + echo_ack.
+        let settled = coalescer
+            .flush_if_due(1145)
+            .expect("settled chunk fires at deadline");
+        assert!(settled.apply_deferred_resize);
+        assert_eq!(settled.bytes, b"[pre-sigwinch][post-diff]");
+        assert_eq!(settled.echo_ack, Some(42));
+        assert_eq!(coalescer.next_deadline(), None);
+
+        // Duplicate resize to same (80, 45) immediately emits ApplyDeferredResize.
+        let dup = coalescer
+            .request_resize(80, 45, 1200)
+            .expect("same-size resize must release immediately");
+        assert!(dup.apply_deferred_resize);
+        assert!(dup.bytes.is_empty());
     }
 }

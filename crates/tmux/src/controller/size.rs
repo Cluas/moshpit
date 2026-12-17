@@ -1790,6 +1790,11 @@ impl Controller {
         self.client_size_confirmed = true;
         self.last_client_size = (cols, rows);
         self.timers.cancel(&Slot::ResizeCapture);
+        self.timers.cancel(&Slot::SettleResync);
+        self.timers.cancel(&Slot::ConvergenceDebounce);
+        self.timers.cancel(&Slot::ConvergenceDeadline);
+        self.convergence_pending = false;
+        self.convergence_saw_output = false;
         self.resize_capture_floor = None;
         self.resize_capture_deadline = None;
         self.arm(Slot::PendingResize, 60, Action::CommitClientSize);
@@ -1799,6 +1804,7 @@ impl Controller {
     /// The settled size: tell tmux (`SIGWINCH`), re-pin the visible window, and
     /// schedule capture after a brief settle so we don't snapshot pre-SIGWINCH frames.
     pub(super) fn commit_client_size(&mut self) {
+        self.resize_epoch = self.resize_epoch.saturating_add(1);
         let (cols, rows) = self.last_client_size;
         self.send(format!("refresh-client -C {cols}x{rows}"));
         if !self.size.pins_released
@@ -1808,9 +1814,9 @@ impl Controller {
         }
         self.resize_committed_awaiting_capture
             .extend(self.pane_resize_awaiting_capture.iter().cloned());
-        self.resize_capture_floor = Some(self.now + 140);
-        self.resize_capture_deadline = Some(self.now + 320);
-        self.arm(Slot::ResizeCapture, 140, Action::ResizeCapture);
+        self.resize_capture_floor = Some(self.now + 160);
+        self.resize_capture_deadline = Some(self.now + 380);
+        self.arm(Slot::ResizeCapture, 160, Action::ResizeCapture);
     }
 
     // MARK: Reconnect handoff

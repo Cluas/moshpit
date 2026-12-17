@@ -430,9 +430,11 @@ enum Reply {
         pane: String,
         reveal: bool,
         sent_at: u64,
+        resize_epoch: u64,
     },
     ResyncCursor {
         pane: String,
+        resize_epoch: u64,
     },
     NewWindowId,
     NewSessionId {
@@ -637,6 +639,11 @@ pub struct Controller {
     /// Panes whose `refresh-client -C` already went out and whose `%output` is
     /// gated until `capture-pane` replaces the local pre-resize buffer.
     resize_committed_awaiting_capture: BTreeSet<String>,
+    /// Incremented each time `commit_client_size` sends `refresh-client -C`.
+    resize_epoch: u64,
+    /// Minimum `resize_epoch` a resync capture must have been issued at to
+    /// release a deferred resize on a given pane.
+    pane_resize_min_epoch: BTreeMap<String, u64>,
     /// Earliest timestamp for `Slot::ResizeCapture` (keeps base delay when early output arrives).
     resize_capture_floor: Option<u64>,
     /// Hard ceiling timestamp for `Slot::ResizeCapture` while `%output` keeps resetting settle.
@@ -746,6 +753,8 @@ impl Controller {
             convergence_saw_output: false,
             pane_resize_awaiting_capture: BTreeSet::new(),
             resize_committed_awaiting_capture: BTreeSet::new(),
+            resize_epoch: 0,
+            pane_resize_min_epoch: BTreeMap::new(),
             resize_capture_floor: None,
             resize_capture_deadline: None,
             last_pane_output_at: BTreeMap::new(),
@@ -1172,6 +1181,7 @@ impl Controller {
         }
         self.pane_resize_awaiting_capture.clear();
         self.resize_committed_awaiting_capture.clear();
+        self.pane_resize_min_epoch.clear();
         self.resize_capture_floor = None;
         self.resize_capture_deadline = None;
         let backfill_panes: Vec<String> = self.timers_for_panes();
@@ -1530,8 +1540,11 @@ impl Controller {
                 pane,
                 reveal,
                 sent_at,
-            } => self.resync_frame_answered(&pane, reveal, sent_at, response),
-            Reply::ResyncCursor { pane } => self.resync_cursor_answered(&pane, response),
+                resize_epoch,
+            } => self.resync_frame_answered(&pane, reveal, sent_at, resize_epoch, response),
+            Reply::ResyncCursor { pane, resize_epoch } => {
+                self.resync_cursor_answered(&pane, resize_epoch, response)
+            }
             Reply::NewWindowId => {
                 if response.is_error {
                     let message = response
@@ -2690,6 +2703,7 @@ impl Controller {
         self.held_grids.remove(pane);
         self.pane_resize_awaiting_capture.remove(pane);
         self.resize_committed_awaiting_capture.remove(pane);
+        self.pane_resize_min_epoch.remove(pane);
         self.open_sequences.remove(pane);
         self.pane_mode_watchers.remove(pane);
         if let Some(stream) = self.streams.remove(pane) {
@@ -3434,6 +3448,8 @@ impl Controller {
         }
         if defer {
             self.pane_resize_awaiting_capture.insert(pane.to_owned());
+            self.pane_resize_min_epoch
+                .insert(pane.to_owned(), self.resize_epoch + 1);
             self.arm(
                 Slot::DeferredResize(pane.to_owned()),
                 1500,
@@ -3453,7 +3469,9 @@ impl Controller {
     /// with tmux's model.
     pub fn view_input_mode_changed(&mut self, pane: &str, now: u64) {
         self.begin_input(now);
-        self.resync_pane(pane, true);
+        if !self.pane_resize_awaiting_capture.contains(pane) {
+            self.resync_pane(pane, true);
+        }
         self.finish_input();
     }
 

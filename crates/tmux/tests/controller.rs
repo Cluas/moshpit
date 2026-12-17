@@ -281,7 +281,7 @@ fn a_settled_resize_captures_the_frame_then_the_cursor() {
     rig.settle();
     let base = rig.commands.len();
     rig.with(|c, now| c.resize_client(35, 70, now));
-    rig.wait(200);
+    rig.wait(230);
     let since = rig.since(base);
     let capture = since
         .iter()

@@ -1519,6 +1519,14 @@ impl Transport {
         self.srtt
     }
 
+    /// Dimensions `(cols, rows)` of the newest host screen rendered to frames.
+    pub fn shown_size(&self) -> (u16, u16) {
+        (
+            u16::try_from(self.shown.width()).unwrap_or(u16::MAX),
+            u16::try_from(self.shown.height()).unwrap_or(u16::MAX),
+        )
+    }
+
     pub fn roaming(&self) -> bool {
         self.roaming
     }

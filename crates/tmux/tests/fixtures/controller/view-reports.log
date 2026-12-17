@@ -44,54 +44,28 @@
 @18 view-defer %0 70 30
 = defer 0
 @19 wait 200
-. view %0 extend 2.000
 > refresh-client -C 70x30
 > resize-window -t @0 -x 70 -y 30
 > list-clients -F '#{client_name}'
 > show-options -wqv -t @0 @moshpit_size_owner
-> capture-pane -p -e -t %0
-> display-message -p -t %0 '#{cursor_x} #{cursor_y} #{mouse_any_flag} #{alternate_on}'
 @20 settle
-. view %0 apply-resize
-. pane %0 \x1b[0m\x1b[H\x1b[K\x1b[2;1H\x1b[J\x1b[H$ ls\x0d\x0aREADY\x1b[0m
-. pane %0 \x1b[2;3H
 > set-option -w -t @0 @moshpit_size_owner "moshpit-a|iPhone|0"
 @21 view-grid %0 72 30
 @22 wait 200
-. view %0 extend 2.000
 > refresh-client -C 72x30
 > resize-window -t @0 -x 72 -y 30
 > list-clients -F '#{client_name}'
 > show-options -wqv -t @0 @moshpit_size_owner
-> capture-pane -p -e -t %0
-> display-message -p -t %0 '#{cursor_x} #{cursor_y} #{mouse_any_flag} #{alternate_on}'
 @23 settle
-. pane %0 \x1b[0m\x1b[H\x1b[K\x1b[2;1H\x1b[J\x1b[H$ ls\x0d\x0aREADY\x1b[0m
-. view %0 reveal
-. pane %0 \x1b[2;3H
-. pane %0 \x1b[0m\x1b[H\x1b[K\x1b[2;1H\x1b[J\x1b[H$ ls\x0d\x0aREADY\x1b[0m
-. pane %0 \x1b[2;3H
 > set-option -w -t @0 @moshpit_size_owner "moshpit-a|iPhone|0"
-> capture-pane -p -e -t %0
-> display-message -p -t %0 '#{cursor_x} #{cursor_y} #{mouse_any_flag} #{alternate_on}'
 @24 view-size %0 72 31
 @25 wait 200
-. view %0 extend 2.000
 > refresh-client -C 72x31
 > resize-window -t @0 -x 72 -y 31
 > list-clients -F '#{client_name}'
 > show-options -wqv -t @0 @moshpit_size_owner
-> capture-pane -p -e -t %0
-> display-message -p -t %0 '#{cursor_x} #{cursor_y} #{mouse_any_flag} #{alternate_on}'
 @26 settle
-. pane %0 \x1b[0m\x1b[H\x1b[K\x1b[2;1H\x1b[J\x1b[H$ ls\x0d\x0aREADY\x1b[0m
-. view %0 reveal
-. pane %0 \x1b[2;3H
-. pane %0 \x1b[0m\x1b[H\x1b[K\x1b[2;1H\x1b[J\x1b[H$ ls\x0d\x0aREADY\x1b[0m
-. pane %0 \x1b[2;3H
 > set-option -w -t @0 @moshpit_size_owner "moshpit-a|iPhone|0"
-> capture-pane -p -e -t %0
-> display-message -p -t %0 '#{cursor_x} #{cursor_y} #{mouse_any_flag} #{alternate_on}'
 @27 live 0
 @28 view-input %0 61
 @29 live 1
@@ -100,19 +74,15 @@
 > set-option -w -t @0 @moshpit_size_owner "moshpit-a|iPhone|1758000000"
 > send-keys -t %0 -H 62
 @31 view-mode %0
-> capture-pane -p -e -t %0
-> display-message -p -t %0 '#{cursor_x} #{cursor_y} #{mouse_any_flag} #{alternate_on}'
 @32 settle
-. pane %0 \x1b[0m\x1b[H\x1b[K\x1b[2;1H\x1b[J\x1b[H$ ls\x0d\x0aREADY\x1b[0m
-. view %0 reveal
-. pane %0 \x1b[2;3H
 @33 view-return %0
 @34 wait 500
+. view %0 extend 2.000
 > capture-pane -p -e -t %0
 > display-message -p -t %0 '#{cursor_x} #{cursor_y} #{mouse_any_flag} #{alternate_on}'
 @35 settle
+. view %0 apply-resize
 . pane %0 \x1b[0m\x1b[H\x1b[K\x1b[2;1H\x1b[J\x1b[H$ ls\x0d\x0aREADY\x1b[0m
-. view %0 reveal
 . pane %0 \x1b[2;3H
 . pane %0 \x1b[0m\x1b[H\x1b[K\x1b[2;1H\x1b[J\x1b[H$ ls\x0d\x0aREADY\x1b[0m
 . view %0 reveal

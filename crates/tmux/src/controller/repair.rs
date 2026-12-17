@@ -242,6 +242,11 @@ impl Controller {
     /// pair in flight per pane, with at most one more queued behind it — a
     /// burst of requests costs one capture that is current when it runs.
     pub(super) fn resync_pane(&mut self, pane: &str, reveal: bool) {
+        if self.pane_resize_awaiting_capture.contains(pane)
+            && self.timers.is_armed(&Slot::PendingResize)
+        {
+            return;
+        }
         if self.backfills_in_flight.contains(pane) {
             let parked = self.deferred_resyncs.get(pane).copied().unwrap_or(false);
             self.deferred_resyncs
@@ -270,6 +275,7 @@ impl Controller {
         // The pane's live screen is on its way in its own stream: an
         // overview picture asked before stands for nothing now (B751).
         self.supersede_snapshot(pane);
+        let resize_epoch = self.resize_epoch;
         // Frame first, cursor second: %output between the two replies lands
         // on the fresh frame and is already in the cursor's answer.
         self.send_command(
@@ -278,6 +284,7 @@ impl Controller {
                 pane: pane.to_owned(),
                 reveal,
                 sent_at: self.now,
+                resize_epoch,
             },
         );
         // The program's flags ride along (B363): known from the attach's own
@@ -288,6 +295,7 @@ impl Controller {
             ),
             Reply::ResyncCursor {
                 pane: pane.to_owned(),
+                resize_epoch,
             },
         );
     }
@@ -297,8 +305,16 @@ impl Controller {
         pane: &str,
         reveal: bool,
         sent_at: u64,
+        resize_epoch: u64,
         response: &CommandResponse,
     ) {
+        if self
+            .pane_resize_min_epoch
+            .get(pane)
+            .is_some_and(|&min| resize_epoch < min)
+        {
+            return;
+        }
         // The capture's round trip is the best live measure of the network
         // for every veil bound (`coverGrace`), in Swift's arithmetic:
         // whole seconds plus attoseconds.
@@ -339,7 +355,20 @@ impl Controller {
         }
     }
 
-    pub(super) fn resync_cursor_answered(&mut self, pane: &str, response: &CommandResponse) {
+    pub(super) fn resync_cursor_answered(
+        &mut self,
+        pane: &str,
+        resize_epoch: u64,
+        response: &CommandResponse,
+    ) {
+        if self
+            .pane_resize_min_epoch
+            .get(pane)
+            .is_some_and(|&min| resize_epoch < min)
+        {
+            self.finish_resync(pane);
+            return;
+        }
         // Fix (refused-capture): no cursor to restore from a refusal (Swift
         // moved the cursor home).
         if !response.is_error {
@@ -464,6 +493,7 @@ impl Controller {
     pub(super) fn release_deferred_resize(&mut self, pane: &str) {
         self.timers.cancel(&Slot::DeferredResize(pane.to_owned()));
         self.resize_committed_awaiting_capture.remove(pane);
+        self.pane_resize_min_epoch.remove(pane);
         if self.resize_committed_awaiting_capture.is_empty() {
             self.resize_capture_floor = None;
             self.resize_capture_deadline = None;
