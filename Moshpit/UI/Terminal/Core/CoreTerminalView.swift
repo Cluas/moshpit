@@ -360,7 +360,7 @@ final class CoreTerminalView: UIView {
     /// main thread never waits for a parse. A change of the view's own (a
     /// scroll, a selection, a new look, typed keys) is framed now
     /// (`fresh`): the next frame in order, then the change.
-    func takeFrame(fresh: Bool = true) {
+    func takeFrame(fresh: Bool = true, synchronized: Bool = false) {
         guard let term else { return }
         let start = CACurrentMediaTime()
         frameDue = false
@@ -373,7 +373,10 @@ final class CoreTerminalView: UIView {
         takeEvents()
         frameCosts.note(events: CACurrentMediaTime() - eventsAt)
         var next = fresh ? mp_term_frame(term) : mp_term_take_frame(term)
-        guard next != nil else { return }
+        guard next != nil else {
+            if synchronized { renderImmediatelyIfVisible(synchronized: true) }
+            return
+        }
         var changedAny = false
         var taken = 0
         while let frame = next {
@@ -426,7 +429,11 @@ final class CoreTerminalView: UIView {
             lastScrolledUp = scrolled
             onScrollbackChanged?(scrolled)
         }
-        requestRender()
+        if synchronized {
+            renderImmediatelyIfVisible(synchronized: true)
+        } else {
+            requestRender()
+        }
         onFrame?()
     }
 
@@ -610,11 +617,11 @@ final class CoreTerminalView: UIView {
 
     /// Commits a frame synchronously when visible geometry/drawableSize just changed,
     /// bypassing the soft pacer throttle while preserving ``mayAskForDrawable`` guards.
-    private func renderImmediatelyIfVisible() {
+    private func renderImmediatelyIfVisible(synchronized: Bool = false) {
         guard window != nil || canvas is CoreTermCGCanvas else { renderDue = true; return }
         guard !CoreTermMemory.inBackground || canvas is CoreTermCGCanvas else { renderDue = true; return }
         if inFlight.value > 0, CACurrentMediaTime() - lastRenderAt > 0.1 { inFlight.reset() }
-        render()
+        render(synchronized: synchronized)
     }
 
     /// Applies terminal and canvas geometry synchronously without inheriting an
@@ -637,7 +644,7 @@ final class CoreTerminalView: UIView {
 
     /// Draws; `paced`: asks the layer for a drawable only when
     /// ``CoreTermDrawablePacing`` says (B754), else the frame stays due.
-    private func render(paced: Bool = true) {
+    private func render(paced: Bool = true, synchronized: Bool = false) {
         if paced, let metal = canvas as? CoreTermMetalCanvas, !mayAskForDrawable(metal) { return }
         renderDue = false
         lastRenderAt = CACurrentMediaTime()
@@ -655,7 +662,7 @@ final class CoreTerminalView: UIView {
             }
             let frame = presentation.issue()
             let presentation = self.presentation, box = presentBox, stall = drawableStall
-            let drawn = metal.render(rows: rows, completion: { shown in
+            let drawn = metal.render(rows: rows, synchronized: synchronized, completion: { shown in
                 counter.add(-1)
                 if stall.value > 0 {
                     // A drawable came back while asks were getting none.
@@ -761,10 +768,14 @@ final class CoreTerminalView: UIView {
     /// Every row encoded again and drawn (B445): what the stage asks
     /// whenever it puts this terminal in a slot. Nothing is drawn while the
     /// app is in the background (``requestRender()``); the return draws.
-    func redrawAll() {
+    func redrawAll(synchronized: Bool = false) {
         canvas.update(rows, changed: [], all: true)
         fullRedraws += 1
-        requestRender()
+        if synchronized {
+            renderImmediatelyIfVisible(synchronized: true)
+        } else {
+            requestRender()
+        }
     }
 
     /// Times every row was encoded again for a whole redraw (tests).
@@ -1074,11 +1085,11 @@ final class CoreTerminalView: UIView {
         if shapeChanged {
             laidOutSize = target.size
             mp_term_set_preview_size(term, UInt16(clamping: c), UInt16(clamping: r))
-            takeFrame(fresh: true)
-            if renderDue { renderImmediatelyIfVisible() }
+            takeFrame(fresh: true, synchronized: frameChanged)
+            if !frameChanged, renderDue { renderImmediatelyIfVisible() }
         } else if frameChanged {
             laidOutSize = target.size
-            renderImmediatelyIfVisible()
+            renderImmediatelyIfVisible(synchronized: true)
         }
     }
 
@@ -1089,6 +1100,7 @@ final class CoreTerminalView: UIView {
         let c = max(1, Int(target.width / metrics.width))
         let r = max(1, Int(target.height / metrics.height))
         let sameGrid = c == cols && r == gridRows
+        let frameChanged = frame != target || canvas.view.frame != canvasFrame
         applyGeometryWithoutAnimation {
             if frame != target {
                 frame = target
@@ -1101,8 +1113,8 @@ final class CoreTerminalView: UIView {
         }
         if hadPreview, sameGrid, let term {
             mp_term_clear_preview_size(term)
-            takeFrame(fresh: true)
-            if renderDue { renderImmediatelyIfVisible() }
+            takeFrame(fresh: true, synchronized: frameChanged)
+            if !frameChanged, renderDue { renderImmediatelyIfVisible() }
         }
     }
 
@@ -1172,11 +1184,10 @@ final class CoreTerminalView: UIView {
             laidOutSize = bounds.size
             drawablePacing.noteReason()
             if previewGrid != nil {
-                takeFrame(fresh: true)
+                takeFrame(fresh: true, synchronized: true)
             } else {
-                redrawAll()
+                redrawAll(synchronized: true)
             }
-            if renderDue { renderImmediatelyIfVisible() }
         } else {
             requestRender()
         }

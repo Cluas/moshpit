@@ -634,6 +634,9 @@ pub struct Controller {
     convergence_pending: bool,
     convergence_saw_output: bool,
     pane_resize_awaiting_capture: BTreeSet<String>,
+    /// Panes whose `refresh-client -C` already went out and whose `%output` is
+    /// gated until `capture-pane` replaces the local pre-resize buffer.
+    resize_committed_awaiting_capture: BTreeSet<String>,
 
     last_pane_output_at: BTreeMap<String, Wall>,
     /// When each pane's output was last noted as activity (B739).
@@ -738,6 +741,7 @@ impl Controller {
             convergence_pending: false,
             convergence_saw_output: false,
             pane_resize_awaiting_capture: BTreeSet::new(),
+            resize_committed_awaiting_capture: BTreeSet::new(),
             last_pane_output_at: BTreeMap::new(),
             activity_noted: BTreeMap::new(),
             bell_detectors: BTreeMap::new(),
@@ -1001,6 +1005,7 @@ impl Controller {
     fn fire(&mut self, action: Action) {
         match action {
             Action::CommitClientSize => self.commit_client_size(),
+            Action::ResizeCapture => self.resync_active_pane_settling(),
             Action::SettledResync => {
                 let grace = self.cover_grace();
                 self.extend_active_cover_timeout(grace);
@@ -1156,6 +1161,7 @@ impl Controller {
             }
         }
         self.pane_resize_awaiting_capture.clear();
+        self.resize_committed_awaiting_capture.clear();
         let backfill_panes: Vec<String> = self.timers_for_panes();
         for pane in backfill_panes {
             self.timers.cancel(&Slot::BackfillTimeout(pane.clone()));
@@ -2657,6 +2663,8 @@ impl Controller {
     fn close_stream(&mut self, pane: &str) {
         self.pane_grids.remove(pane);
         self.held_grids.remove(pane);
+        self.pane_resize_awaiting_capture.remove(pane);
+        self.resize_committed_awaiting_capture.remove(pane);
         self.open_sequences.remove(pane);
         self.pane_mode_watchers.remove(pane);
         if let Some(stream) = self.streams.remove(pane) {

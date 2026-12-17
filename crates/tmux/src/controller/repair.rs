@@ -463,6 +463,7 @@ impl Controller {
     /// Apply a pane's held resize, if it holds one.
     pub(super) fn release_deferred_resize(&mut self, pane: &str) {
         self.timers.cancel(&Slot::DeferredResize(pane.to_owned()));
+        self.resize_committed_awaiting_capture.remove(pane);
         if self.pane_resize_awaiting_capture.remove(pane) {
             self.view(pane, ViewAction::ApplyDeferredResize);
             if let Some(grid) = self.held_grids.remove(pane) {

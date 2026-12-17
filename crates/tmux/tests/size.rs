@@ -1503,6 +1503,67 @@ fn a_held_resize_is_released_by_the_frame_that_answers_it() {
     );
 }
 
+#[test]
+fn deferred_resize_separates_sigwinch_from_capture_and_gates_mid_resize_output() {
+    let mut rig = Rig::new(Config::default());
+    rig.attach();
+    rig.push("%begin 1 1 1\n$0 1 main\n%end 1 1 1\n%begin 2 2 1\n$0 @0 0 81x24,0,0,0 1 1 main\n%end 2 2 1\n%begin 3 3 1\n%0 @0 0 80 24 1 0 0 bash\n%end 3 3 1\n\n");
+    rig.answered = 3;
+    rig.settle();
+
+    assert!(rig.with(|c, now| c.view_should_defer_resize("%0", 70, 30, now)));
+
+    let cmd_base = rig.commands.len();
+    let seen_before_capture = rig.seen.len();
+    rig.wait(80);
+    let mid_cmds = rig.since(cmd_base);
+    assert!(
+        mid_cmds.iter().any(|c| c == "refresh-client -C 70x30"),
+        "SIGWINCH should fire promptly after debounce: {mid_cmds:?}"
+    );
+    assert!(
+        !mid_cmds.iter().any(|c| c.starts_with("capture-pane")),
+        "capture-pane must wait briefly for remote SIGWINCH redraw: {mid_cmds:?}"
+    );
+
+    // Mid-resize %output arrives before capture lands: must be gated so the
+    // pre-resize preview buffer isn't overwritten with new-size diffs.
+    rig.push("%output %0 mid-resize-output\\015\\012\n");
+    let mid_pane_bytes = rig.seen[seen_before_capture..]
+        .iter()
+        .any(|s| matches!(s, moshpit_tmux::rig::Seen::Pane(p, b) if p == "%0" && b.windows(17).any(|w| w == b"mid-resize-output")));
+    assert!(
+        !mid_pane_bytes,
+        "mid-resize output should stay gated until capture"
+    );
+
+    // Once capture lands, ApplyDeferredResize fires and live %output resumes.
+    let release_base = rig.seen.len();
+    rig.wait(120);
+    rig.settle();
+    let settled = &rig.seen[release_base..];
+    assert!(
+        settled.iter().any(|s| matches!(
+            s,
+            moshpit_tmux::rig::Seen::View(
+                p,
+                moshpit_tmux::controller::ViewAction::ApplyDeferredResize
+            ) if p == "%0"
+        )),
+        "expected ApplyDeferredResize after ResizeCapture"
+    );
+
+    let live_base = rig.seen.len();
+    rig.push("%output %0 after-release-output\\015\\012\n");
+    let live_delivered = rig.seen[live_base..]
+        .iter()
+        .any(|s| matches!(s, moshpit_tmux::rig::Seen::Pane(p, b) if p == "%0" && b.windows(20).any(|w| w == b"after-release-output")));
+    assert!(
+        live_delivered,
+        "live output must resume after deferred resize settles"
+    );
+}
+
 // MARK: - Attaching unseen
 
 /// tmux answering discovery with one session, window and pane.
