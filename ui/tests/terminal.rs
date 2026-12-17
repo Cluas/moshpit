@@ -1369,3 +1369,123 @@ fn health_card_jump_host_picks_udp_route_inline_and_shows_switching_pill() {
     }
     channel.close();
 }
+
+#[test]
+fn iphone_landscape_keeps_shortcut_bar_visible_and_inside_safe_area() {
+    use nsh_core::{Edges, Points, Size, platform::Idiom};
+
+    let (mut app, channel, _) = common::start_observing_with(
+        Screen::Terminal,
+        Params::default(),
+        "terminal-screen",
+        |c| {
+            c.viewport = Size::new(Points(874.0), Points(402.0));
+            c.environment.idiom = Idiom::Phone;
+            c.environment.safe_area = Edges {
+                top: Points(0.0),
+                right: Points(62.0),
+                bottom: Points(21.0),
+                left: Points(62.0),
+            };
+        },
+    );
+    show(
+        &mut app,
+        &channel,
+        &with(chrome(), json!({ "compact": true })),
+    );
+    show(&mut app, &channel, &bar());
+    app.wait_for("id:keyboard-toggle").unwrap();
+
+    let bounds_of = |app: &mut common::App, id: &str| {
+        app.0
+            .screen()
+            .layout_nodes()
+            .into_iter()
+            .find(|n| n.test_id.as_deref() == Some(id))
+            .unwrap_or_else(|| panic!("missing layout node {id}"))
+            .bounds
+    };
+
+    let assert_visible_and_safe = |app: &mut common::App, why: &str| {
+        let bar_box = bounds_of(app, "terminal-shortcut-bar");
+        let keys_box = bounds_of(app, "terminal-shortcut-keys");
+        let toggle_box = bounds_of(app, "keyboard-toggle");
+        let top_bar_box = bounds_of(app, "terminal-top-bar");
+        assert!(
+            top_bar_box.origin.y.0 >= 0.0
+                && top_bar_box.origin.y.0 + top_bar_box.size.height.0 <= bar_box.origin.y.0 + 0.5,
+            "{why}: top_bar ({top_bar_box:?}) overlaps or pushes past shortcut_bar ({bar_box:?})"
+        );
+        assert!(
+            bar_box.origin.y.0 >= 0.0
+                && bar_box.origin.y.0 + bar_box.size.height.0 <= 402.0 + 0.5
+                && bar_box.size.height.0 >= 38.0,
+            "{why}: shortcut bar out of viewport: {bar_box:?}"
+        );
+        assert!(
+            keys_box.origin.x.0 >= 62.0 - 0.5
+                && toggle_box.origin.x.0 + toggle_box.size.width.0 <= 874.0 - 62.0 + 0.5,
+            "{why}: keys/toggle clipped into horizontal safe areas: keys={keys_box:?}, toggle={toggle_box:?}"
+        );
+    };
+
+    // 1. No keyboard.
+    assert_visible_and_safe(&mut app, "landscape no keyboard");
+
+    // 2. Normal landscape keyboard (216 pt).
+    app.set_environment("landscape keyboard 216", |e| {
+        e.keyboard_height = Points(216.0);
+    })
+    .unwrap();
+    let bar_216 = bounds_of(&mut app, "terminal-shortcut-bar");
+    assert!(
+        (bar_216.origin.y.0 + bar_216.size.height.0 - (402.0 - 216.0)).abs() <= 1.0,
+        "shortcut bar should sit flush above 216pt landscape keyboard: {bar_216:?}"
+    );
+    assert_visible_and_safe(&mut app, "landscape keyboard 216");
+
+    // 3. Stale/corrupted huge keyboard height from portrait or rotation race (346 / 694 pt).
+    for stale in [346.0_f32, 694.0_f32] {
+        app.set_environment("stale keyboard height", |e| {
+            e.keyboard_height = Points(stale);
+        })
+        .unwrap();
+        assert_visible_and_safe(&mut app, &format!("stale keyboard {stale}"));
+    }
+
+    // 4. Host keyboardInset override: fixes NSH 0->216 and stale 346->0.
+    app.set_environment("nsh missed landscape keyboard", |e| {
+        e.keyboard_height = Points(0.0);
+    })
+    .unwrap();
+    show(
+        &mut app,
+        &channel,
+        &with(bar(), json!({ "keyboardInset": 216.0 })),
+    );
+    let bar_override = bounds_of(&mut app, "terminal-shortcut-bar");
+    assert!(
+        (bar_override.origin.y.0 + bar_override.size.height.0 - (402.0 - 216.0)).abs() <= 1.0,
+        "host keyboardInset=216 should lift bar above keyboard when NSH reports 0: {bar_override:?}"
+    );
+    assert_visible_and_safe(&mut app, "host keyboardInset=216");
+
+    app.set_environment("nsh kept stale keyboard after dismiss", |e| {
+        e.keyboard_height = Points(346.0);
+    })
+    .unwrap();
+    show(
+        &mut app,
+        &channel,
+        &with(bar(), json!({ "keyboardDown": true, "keyboardInset": 0.0 })),
+    );
+    let bar_reset = bounds_of(&mut app, "terminal-shortcut-bar");
+    assert!(
+        (bar_reset.origin.y.0 + bar_reset.size.height.0 - 402.0).abs() <= 1.0,
+        "host keyboardInset=0 should drop bar back to bottom safe area even if NSH is stale: {bar_reset:?}"
+    );
+    assert_visible_and_safe(&mut app, "host keyboardInset=0");
+
+    channel.close();
+}

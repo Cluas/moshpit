@@ -176,17 +176,21 @@ pub(crate) fn top_bar(ctx: Ctx) -> AnyElement {
         .backdrop_blur(px(24.0))
         .bg(move || token("chrome"))
         .child(
-            view().pt_safe_area().child(
-                view()
-                    .h(move || px(height(compact.get())))
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .px(px(16.0))
-                    .child(leading_button(ctx.clone()))
-                    .child(breadcrumb(ctx.clone()))
-                    .child(trailing_actions(ctx.clone())),
-            ),
+            view()
+                .pt_safe_area()
+                .pl(move || px(safe_area().left.0))
+                .pr(move || px(safe_area().right.0))
+                .child(
+                    view()
+                        .h(move || px(height(compact.get())))
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .px(px(16.0))
+                        .child(leading_button(ctx.clone()))
+                        .child(breadcrumb(ctx.clone()))
+                        .child(trailing_actions(ctx.clone())),
+                ),
         )
         // The hairline at the bar's bottom, over it.
         .child(

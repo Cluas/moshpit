@@ -150,6 +150,10 @@ final class TerminalNSHModel {
     /// when the keyboard starts, not when its notification came. Off for
     /// one launch with `-MOSHPIT_NSH_KEYBOARD_ALIGN 0` (to measure NSH's own).
     @ObservationIgnored private(set) var keyboardAlign: NSHKeyboardAlign?
+    /// Reconciles real keyboard overlap against the surface after rotation or hide
+    /// so stale NSH keyboard heights cannot hide the shortcut bar.
+    @ObservationIgnored private var keyboardInsetMonitor: TerminalKeyboardInsetMonitor?
+    private(set) var keyboardInset: Double? = nil
     /// The panels' controllers, and what each panel was last told.
     @ObservationIgnored private weak var dictation: VoiceDictationController?
     @ObservationIgnored private weak var attachment: ImageAttachmentController?
@@ -185,6 +189,18 @@ final class TerminalNSHModel {
         let key = "MOSHPIT_NSH_KEYBOARD_ALIGN"
         let off = UserDefaults.standard.object(forKey: key) != nil && !UserDefaults.standard.bool(forKey: key)
         if !off { keyboardAlign = NSHKeyboardAlign(surface: surface) }
+        keyboardInset = nil
+        keyboardInsetMonitor = TerminalKeyboardInsetMonitor(surface: surface) { [weak self] next in
+            guard let self else { return }
+            let changed = switch (self.keyboardInset, next) {
+            case (nil, nil): false
+            case (.some(let a), .some(let b)): abs(a - b) > 0.5
+            default: true
+            }
+            if changed {
+                self.keyboardInset = next
+            }
+        }
         if let chrome { surface.post(chrome.message) }
         if let bar { surface.post(bar.message) }
         if let switcher { surface.post(switcher.message) }
@@ -224,6 +240,10 @@ final class TerminalNSHModel {
         guard bar != self.bar else { return }
         self.bar = bar
         surface?.post(bar.message)
+    }
+
+    func noteSurfaceSizeChanged() {
+        keyboardInsetMonitor?.noteGeometryChanged()
     }
 
     func update(_ switcher: TerminalNSHSwitcher) {
@@ -1058,3 +1078,126 @@ enum PaneSnapshotText {
 
 extension RustTmuxController: PaneSnapshotting {}
 extension RustHerdrController: PaneSnapshotting {}
+
+/// Measures actual keyboard overlap against the NSH surface on `didChangeFrame`,
+/// `didHide`, and geometry/orientation changes. Normal keyboard show/hide keeps
+/// `nil` so NSH's native `LayoutCurve::Keyboard` spring remains untouched.
+@MainActor
+final class TerminalKeyboardInsetMonitor {
+    private weak var surface: UIView?
+    private nonisolated(unsafe) var tokens: [NSObjectProtocol] = []
+    private nonisolated(unsafe) var settleTask: DispatchWorkItem?
+    private var lastScreenFrame: CGRect?
+    private var keyboardVisible = false
+    private var lastRotationAt: CFTimeInterval = 0
+    private let onInsetChange: (Double?) -> Void
+
+    init(surface: UIView, onInsetChange: @escaping (Double?) -> Void) {
+        self.surface = surface
+        self.onInsetChange = onInsetChange
+        let center = NotificationCenter.default
+        tokens.append(center.addObserver(
+            forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: nil
+        ) { [weak self] note in
+            MainActor.assumeIsolated { self?.handleWillChange(note) }
+        })
+        tokens.append(center.addObserver(
+            forName: UIResponder.keyboardDidChangeFrameNotification, object: nil, queue: nil
+        ) { [weak self] note in
+            MainActor.assumeIsolated { self?.handleDidChange(note) }
+        })
+        tokens.append(center.addObserver(
+            forName: UIResponder.keyboardWillHideNotification, object: nil, queue: nil
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.handleWillHide() }
+        })
+        tokens.append(center.addObserver(
+            forName: UIResponder.keyboardDidHideNotification, object: nil, queue: nil
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.handleDidHide() }
+        })
+    }
+
+    deinit {
+        settleTask?.cancel()
+        for token in tokens {
+            NotificationCenter.default.removeObserver(token)
+        }
+    }
+
+    /// Overlap (in points) of a screen-coordinate keyboard frame with `surface`.
+    static func overlap(screenFrame: CGRect, in surface: UIView) -> CGFloat {
+        guard let space = surface.window?.windowScene?.screen.coordinateSpace else { return 0 }
+        let frame = surface.convert(screenFrame, from: space)
+        let bounds = surface.bounds
+        let overlaps = frame.origin.x < bounds.size.width && frame.origin.x + frame.size.width > 0
+        guard overlaps else { return 0 }
+        return min(bounds.size.height, max(0, bounds.size.height - frame.origin.y))
+    }
+
+    private func handleWillChange(_ note: Notification) {
+        let wasVisible = keyboardVisible
+        var isShowing = false
+        if let end = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue {
+            lastScreenFrame = end
+            let overlaps = surface.map { Self.overlap(screenFrame: end, in: $0) > 1 } ?? (end.height > 1)
+            keyboardVisible = overlaps
+            isShowing = !wasVisible && overlaps
+        }
+        if isShowing || CACurrentMediaTime() - lastRotationAt > 0.6 {
+            onInsetChange(nil)
+        }
+    }
+
+    private func handleDidChange(_ note: Notification) {
+        guard let surface else { return }
+        if let end = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue {
+            lastScreenFrame = end
+            let measured = Self.overlap(screenFrame: end, in: surface)
+            keyboardVisible = measured > 1
+            if CACurrentMediaTime() - lastRotationAt <= 0.8 {
+                onInsetChange(Double(measured))
+            }
+        }
+    }
+
+    private func handleWillHide() {
+        if CACurrentMediaTime() - lastRotationAt > 0.6 {
+            onInsetChange(nil)
+        }
+    }
+
+    private func handleDidHide() {
+        keyboardVisible = false
+        lastScreenFrame = nil
+        onInsetChange(nil)
+    }
+
+    func noteGeometryChanged() {
+        lastRotationAt = CACurrentMediaTime()
+        reconcileOverlap()
+        settleTask?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated { self?.reconcileOverlap() }
+        }
+        settleTask = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
+    }
+
+    private func reconcileOverlap() {
+        guard let surface else { return }
+        guard keyboardVisible else {
+            onInsetChange(0)
+            return
+        }
+        if let host = NSHKeyboardAlign.keyboardHost(),
+           let space = host.window?.screen.coordinateSpace {
+            let screenFrame = host.convert(host.bounds, to: space)
+            let measured = Self.overlap(screenFrame: screenFrame, in: surface)
+            onInsetChange(Double(measured))
+        } else if let lastScreenFrame {
+            let measured = Self.overlap(screenFrame: lastScreenFrame, in: surface)
+            onInsetChange(Double(measured))
+        }
+    }
+}

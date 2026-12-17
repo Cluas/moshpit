@@ -104,16 +104,22 @@ pub(crate) fn shortcut_bar(ctx: Ctx) -> AnyElement {
         let ctx = ctx.clone();
         computed(move || ctx.compact())
     };
+    let keyboard_up = {
+        let ctx = ctx.clone();
+        computed(move || ctx.effective_keyboard_height() > 0.0)
+    };
     view()
         .relative()
         .w_full()
         .flex_shrink_0()
         .bg(bar_fill)
         .pt(px(2.0))
+        .pl(move || px(safe_area().left.0))
+        .pr(move || px(safe_area().right.0))
         // The home indicator's inset only while the keyboard is down: up,
         // the keyboard covers it (the column's margin is its height).
         .pb(move || {
-            px(if keyboard_height() > px(0.0) {
+            px(if keyboard_up.get() {
                 0.0
             } else {
                 safe_area().bottom.0
@@ -122,7 +128,7 @@ pub(crate) fn shortcut_bar(ctx: Ctx) -> AnyElement {
         .test_id("terminal-shortcut-bar")
         .child(
             view()
-                .h(move || px(height(compact.get(), keyboard_height() > px(0.0))))
+                .h(move || px(height(compact.get(), keyboard_up.get())))
                 .flex_row()
                 .items_center()
                 .test_id("terminal-shortcut-keys")
@@ -161,6 +167,7 @@ fn chip_row(ctx: Ctx) -> AnyElement {
                 mic_active: false,
                 ctrl_armed: false,
                 keyboard_down: false,
+                keyboard_inset: None,
                 ..b.clone()
             })
         })

@@ -228,6 +228,8 @@ struct TerminalScreen: View {
     /// that changes height mid keyboard transition would fight the frame-hold
     /// machinery in TerminalHostContainer.
     @State private var compactChrome = false
+    @State private var isLandscape = false
+    @State private var lastSurfaceSize: CGSize = .zero
 
     private var theme: TerminalTheme {
         themes.theme(id: settings.themeId)
@@ -586,20 +588,41 @@ struct TerminalScreen: View {
             // Tapping the terminal raises the keyboard directly — treat that as
             // "I want to type" so the toggle state can't fight it: with the flag
             // stale, the next snapshot-driven re-render force-resigned the
-            // keyboard mid-word. Ignore while dictation owns an in-panel editor.
-            if dictation == nil {
+            // keyboard mid-word. Only promote when the terminal itself holds
+            // first responder (ignore sheet editors or queued rotation shows).
+            if dictation == nil, !anySheetOpen, nshModel.stage.terminal?.isFirstResponder == true {
                 keyboardIntent = .up
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(
+            for: UIResponder.keyboardDidHideNotification)) { _ in
+            if !anySheetOpen, dictation == nil, keyboardIntent == .up,
+               nshModel.stage.terminal?.isFirstResponder != true {
+                keyboardIntent = .down
             }
         }
         // Navigation bar hiding is handled inside TerminalNSHPage via
         // `.toolbar(.hidden, for: .navigationBar)` so UIKit's native
         // interactive pop gesture stays enabled on iPhone (P1-1).
-        .onGeometryChange(for: Bool.self) { proxy in
-            UIDevice.current.userInterfaceIdiom == .pad
-                && proxy.size.width > proxy.size.height
-        } action: { compactChrome = $0 }
+        .onGeometryChange(for: CGSize.self) { proxy in
+            proxy.size
+        } action: { newSize in
+            let nowLandscape = newSize.width > newSize.height
+            compactChrome = nowLandscape
+            if lastSurfaceSize != .zero, lastSurfaceSize != newSize {
+                nshModel.noteSurfaceSizeChanged()
+            }
+            lastSurfaceSize = newSize
+            if UIDevice.current.userInterfaceIdiom == .phone, nowLandscape, !isLandscape {
+                keyboardIntent = .down
+                UIApplication.shared.sendAction(
+                    #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            }
+            isLandscape = nowLandscape
+        }
         .task {
-            if settings.raiseKeyboardOnOpen { keyboardIntent = .up }
+            let phoneLandscape = UIDevice.current.userInterfaceIdiom == .phone && isLandscape
+            if settings.raiseKeyboardOnOpen, !phoneLandscape { keyboardIntent = .up }
             await connectAndAttach()
         }
         .onDisappear {
@@ -2386,7 +2409,8 @@ extension TerminalScreen {
             camera: CameraCaptureView.isAvailable,
             sent: (active?.imageUploads.entries ?? []).map {
                 TerminalNSHBar.Sent(id: $0.id.uuidString, number: $0.number, filename: $0.filename)
-            })
+            },
+            keyboardInset: nshModel.keyboardInset)
     }
 
     /// What the pane area holds.
