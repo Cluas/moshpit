@@ -608,6 +608,28 @@ final class CoreTerminalView: UIView {
         render()
     }
 
+    /// Commits a frame synchronously when visible geometry/drawableSize just changed,
+    /// bypassing the soft pacer throttle while preserving ``mayAskForDrawable`` guards.
+    private func renderImmediatelyIfVisible() {
+        guard window != nil || canvas is CoreTermCGCanvas else { renderDue = true; return }
+        guard !CoreTermMemory.inBackground || canvas is CoreTermCGCanvas else { renderDue = true; return }
+        if inFlight.value > 0, CACurrentMediaTime() - lastRenderAt > 0.1 { inFlight.reset() }
+        render()
+    }
+
+    /// Applies terminal and canvas geometry synchronously without inheriting an
+    /// outer UIKit keyboard/sheet animation onto the Metal layer.
+    private func applyGeometryWithoutAnimation(_ body: () -> Void) {
+        UIView.performWithoutAnimation {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            defer { CATransaction.commit() }
+            layer.removeAllAnimations()
+            canvas.view.layer.removeAllAnimations()
+            body()
+        }
+    }
+
     /// The display's refresh interval.
     private var refreshInterval: CFTimeInterval {
         1.0 / Double(max(window?.screen.maximumFramesPerSecond ?? 60, 30))
@@ -1043,17 +1065,20 @@ final class CoreTerminalView: UIView {
         if frameChanged {
             suppressingGridSync = true
             defer { suppressingGridSync = false }
-            frame = target
-            canvas.view.frame = canvasFrame
-            canvas.view.layoutIfNeeded()
+            applyGeometryWithoutAnimation {
+                frame = target
+                canvas.view.frame = canvasFrame
+                canvas.view.layoutIfNeeded()
+            }
         }
         if shapeChanged {
             laidOutSize = target.size
             mp_term_set_preview_size(term, UInt16(clamping: c), UInt16(clamping: r))
             takeFrame(fresh: true)
+            if renderDue { renderImmediatelyIfVisible() }
         } else if frameChanged {
             laidOutSize = target.size
-            requestRender()
+            renderImmediatelyIfVisible()
         }
     }
 
@@ -1064,14 +1089,20 @@ final class CoreTerminalView: UIView {
         let c = max(1, Int(target.width / metrics.width))
         let r = max(1, Int(target.height / metrics.height))
         let sameGrid = c == cols && r == gridRows
-        if frame != target {
-            frame = target
+        applyGeometryWithoutAnimation {
+            if frame != target {
+                frame = target
+            }
+            syncGrid()
+            if canvas.view.frame != canvasFrame {
+                canvas.view.frame = canvasFrame
+            }
+            canvas.view.layoutIfNeeded()
         }
-        syncGrid()
-        canvas.view.frame = canvasFrame
         if hadPreview, sameGrid, let term {
             mp_term_clear_preview_size(term)
             takeFrame(fresh: true)
+            if renderDue { renderImmediatelyIfVisible() }
         }
     }
 
@@ -1145,6 +1176,7 @@ final class CoreTerminalView: UIView {
             } else {
                 redrawAll()
             }
+            if renderDue { renderImmediatelyIfVisible() }
         } else {
             requestRender()
         }

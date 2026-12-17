@@ -132,7 +132,7 @@ final class TerminalHostContainer: UIView {
             surface.commitAuthoritativeFrame(bounds)
             authoritativeSize = bounds.size
         } else {
-            authoritativeSize = terminal.frame.size
+            authoritativeSize = .zero
         }
         clipsToBounds = true
     }

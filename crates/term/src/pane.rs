@@ -127,6 +127,10 @@ const EVENTS_KEPT: usize = 256;
 /// refresh; a frame is published only once the view took the one before).
 pub const PUBLISH: Duration = Duration::from_millis(16);
 
+/// Maximum time to coalesce a bare `LOCAL_RESIZE` exiting a matching preview
+/// size so incoming remote repaint bytes land in the same published frame.
+pub const RESIZE_HOLD: Duration = Duration::from_millis(120);
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -379,12 +383,15 @@ fn run(inner: &Inner) {
     let mut buf = vec![0u8; READ];
     // Output parsed and not framed yet (implicit coalescing, crate::coalesce).
     let mut held = Coalescer::default();
+    let mut resize_hold_until: Option<Instant> = None;
     loop {
         // Wait for output, for a synchronized update's deadline, for held
         // output to be due (inside an update, the update's deadline rules),
         // or to close.
         {
-            let deadline = lock(&inner.term).sync_deadline().or(held.due());
+            let deadline = lock(&inner.term)
+                .sync_deadline()
+                .or_else(|| held.due().or(resize_hold_until));
             let mut s = lock(&inner.signal);
             while !s.pending && !s.closed {
                 match deadline {
@@ -413,6 +420,8 @@ fn run(inner: &Inner) {
 
         let mut published_at = Instant::now();
         let mut bytes = false;
+        let mut resized_from_preview = false;
+        let mut non_resize_mark = false;
         loop {
             let (n, mark) = view::read_marked(inner.id, &mut buf);
             bytes |= n > 0;
@@ -426,13 +435,21 @@ fn run(inner: &Inner) {
                 if let Some(mark) = mark {
                     match mark.code {
                         LOCAL_RESIZE if inner.kept.is_some() => {
-                            term.resize((mark.arg >> 16) as u16, mark.arg as u16)
+                            let cols = (mark.arg >> 16) as u16;
+                            let rows = mark.arg as u16;
+                            if term.preview_size() == Some((cols, rows)) {
+                                resized_from_preview = true;
+                            }
+                            term.resize(cols, rows);
                         }
                         LOCAL_DISCARD_INPUT if inner.kept.is_some() => term.discard_pending_input(),
                         LOCAL_ECHO_ACK if inner.kept.is_some() => {
                             term.predict_echo_ack(mark.arg.max(0) as u64)
                         }
-                        _ => (inner.callbacks.mark)(&mut term, mark),
+                        _ => {
+                            non_resize_mark = true;
+                            (inner.callbacks.mark)(&mut term, mark);
+                        }
                     }
                     keep_events(inner, &mut term);
                 }
@@ -482,12 +499,19 @@ fn run(inner: &Inner) {
                 }
             }
         }
+        if bytes || non_resize_mark {
+            resize_hold_until = None;
+        } else if resized_from_preview {
+            resize_hold_until = Some(now + RESIZE_HOLD);
+        } else if resize_hold_until.is_some_and(|at| at <= now) {
+            resize_hold_until = None;
+        }
         // The pass's frame (also when the view asked for the rest of one it
         // took, or a mark changed the screen), once the output it brought
         // is due: a redraw split across reads is framed once. Inside a
         // synchronized update the grid has not changed yet; a local pane's
         // view must still come for the replies it sends.
-        let due = held.due().is_none_or(|at| at <= now);
+        let due = resize_hold_until.is_none() && held.due().is_none_or(|at| at <= now);
         if due && !holding {
             held.framed();
         }

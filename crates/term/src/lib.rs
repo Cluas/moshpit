@@ -1662,6 +1662,11 @@ impl Terminal {
         }
     }
 
+    /// Returns the active transition preview target size, if any.
+    pub fn preview_size(&self) -> Option<(u16, u16)> {
+        self.preview
+    }
+
     /// Exits non-destructive transition preview mode.
     pub fn clear_preview_size(&mut self) {
         if self.preview.take().is_some() {

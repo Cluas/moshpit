@@ -560,7 +560,7 @@ struct KeysShortcutsSetupNSHTests {
         unsafeBitCast(block as AnyObject, to: Handler.self)(action)
     }
 
-    @Test("SSH Keys on a real surface: a key's row opens UIKit's action sheet, the alert's Delete reaches the host")
+    @Test("SSH Keys on a real surface: a key's row opens Signal Room sheet, Delete reaches the host")
     func keysSurface() async throws {
         let (surface, heard, done) = try Self.surface(running: .sshKeys)
         defer { done() }
@@ -572,26 +572,37 @@ struct KeysShortcutsSetupNSHTests {
         await NSHTouchAudit.pressablesTakeTouches(in: surface)
         #expect(add.accessibilityActivate())
         #expect(await heard.next()?["ev"] as? String == "add")
-        // The row's actions: UIKit's action sheet, Delete Key in red.
+        // The row's actions: Signal Room confirm sheet with Delete Key.
         #expect(row.accessibilityActivate())
-        let sheet = try #require(await Self.alert(over: surface, style: .actionSheet))
-        #expect(sheet.preferredStyle == .actionSheet)
-        #expect(sheet.actions.map(\.title) == [
+        let copyPublic = try #require(await SettingsNSHTests.view(
+            identified: "confirm-sheet-action-copy-public-key", in: surface))
+        let copyFingerprint = try #require(await SettingsNSHTests.view(
+            identified: "confirm-sheet-action-copy-fingerprint", in: surface))
+        let sharePublic = try #require(await SettingsNSHTests.view(
+            identified: "confirm-sheet-action-share-public-key", in: surface))
+        let confirmDelete = try #require(await SettingsNSHTests.view(
+            identified: "confirm-sheet-action-confirm-delete", in: surface))
+        let cancelSheet = try #require(await SettingsNSHTests.view(
+            identified: "confirm-sheet-cancel", in: surface))
+        let titles = [copyPublic, copyFingerprint, sharePublic, confirmDelete, cancelSheet].map {
+            $0.accessibilityLabel ?? ""
+        }
+        #expect(titles == [
             String(localized: "Copy Public Key"), String(localized: "Copy Fingerprint"),
             String(localized: "Share Public Key"), String(localized: "Delete Key"), String(localized: "Cancel"),
         ])
-        #expect(sheet.actions.first { $0.title == String(localized: "Delete Key") }?.style == .destructive)
-        await Self.press(sheet, String(localized: "Delete Key"))
+        #expect(confirmDelete.accessibilityActivate())
         let asked = try #require(await heard.next())
         #expect(asked["ev"] as? String == "confirm-delete")
         #expect(asked["id"] as? String == laptop.id.uuidString)
-        // The host asks: the system's alert, its Delete in red.
+        // The host asks: the Signal Room delete sheet, its Delete action.
         #expect(surface.post(.sshKeys(state: SSHKeysModel.state(
             SSHKeysSnapshot(device: [], imported: [laptop]), deleting: laptop.id))))
-        let alert = try #require(await Self.alert(over: surface, style: .alert))
-        #expect(alert.preferredStyle == .alert)
-        #expect(alert.actions.first { $0.title == String(localized: "Delete") }?.style == .destructive)
-        await Self.press(alert, String(localized: "Delete"))
+        let deleteButton = try #require(await SettingsNSHTests.view(
+            identified: "confirm-sheet-action-delete", in: surface))
+        let deleteLabel = deleteButton.accessibilityLabel
+        #expect(deleteLabel == String(localized: "Delete"))
+        #expect(deleteButton.accessibilityActivate())
         let delete = try #require(await heard.next())
         #expect(delete["ev"] as? String == "delete")
         #expect(delete["id"] as? String == laptop.id.uuidString)
