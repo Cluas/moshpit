@@ -122,17 +122,48 @@ final class TerminalNSHStage {
             self.terminal = surface.view
             self.coordinator = coordinator
             self.inset = inset
-            container.backgroundColor = .clear
+            container.backgroundColor = surface.backgroundColor
         }
 
         /// Fills `slot`, giving at least 4 pt horizontal breathing room from physical
         /// screen edges while preserving `inset` vertically (no line loss).
         func place(in slot: UIView) {
+            container.backgroundColor = surface.backgroundColor
             let horizontalInset = max(inset, 4)
             let box = slot.bounds.insetBy(dx: horizontalInset, dy: inset)
             guard box.width > 0, box.height > 0 else { return }
-            container.bounds = CGRect(origin: .zero, size: box.size)
-            container.center = CGPoint(x: box.midX, y: box.midY)
+            let targetBounds = CGRect(origin: .zero, size: box.size)
+            let targetCenter = CGPoint(x: box.midX, y: box.midY)
+            let slotAnim = (
+                slot.layer.animation(forKey: "bounds.size")
+                    ?? slot.layer.animation(forKey: "bounds")
+                    ?? slot.layer.animation(forKey: "position")
+            ) as? CABasicAnimation
+            if let slotAnim, container.bounds.size != .zero {
+                let fromBounds = container.layer.presentation()?.bounds ?? container.bounds
+                let fromPos = container.layer.presentation()?.position ?? container.center
+                UIView.performWithoutAnimation {
+                    container.bounds = targetBounds
+                    container.center = targetCenter
+                }
+                if fromBounds != targetBounds, let boundsAnim = slotAnim.copy() as? CABasicAnimation {
+                    boundsAnim.keyPath = "bounds"
+                    boundsAnim.fromValue = NSValue(cgRect: fromBounds)
+                    boundsAnim.toValue = NSValue(cgRect: targetBounds)
+                    boundsAnim.byValue = nil
+                    container.layer.add(boundsAnim, forKey: "bounds")
+                }
+                if fromPos != targetCenter, let posAnim = slotAnim.copy() as? CABasicAnimation {
+                    posAnim.keyPath = "position"
+                    posAnim.fromValue = NSValue(cgPoint: fromPos)
+                    posAnim.toValue = NSValue(cgPoint: targetCenter)
+                    posAnim.byValue = nil
+                    container.layer.add(posAnim, forKey: "position")
+                }
+            } else {
+                container.bounds = targetBounds
+                container.center = targetCenter
+            }
         }
 
         /// The terminal is still this host's (another screen's stage may

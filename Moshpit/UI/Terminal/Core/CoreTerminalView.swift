@@ -1059,6 +1059,56 @@ final class CoreTerminalView: UIView {
         }
     }
 
+    /// Vertical bottom edge (in view points) of the lowest visible non-blank row
+    /// or visible cursor row on the current screen.
+    var contentBottomY: CGFloat {
+        let count = min(rows.gridRows, rows.rows.count)
+        let cursorRow = rows.info.cursor.visible ? Int(rows.info.cursor.row) : -1
+        var bottomRow = cursorRow >= 0 && cursorRow < count ? cursorRow : -1
+        let defaultBg = style.background
+        for r in stride(from: count - 1, through: max(0, bottomRow + 1), by: -1) {
+            let row = rows.rows[r]
+            if !row.images.isEmpty || row.cells.contains(where: {
+                ($0.ch != 0x20 && $0.ch != 0) || $0.extra != 0 || $0.bg != defaultBg
+            }) {
+                bottomRow = r
+                break
+            }
+        }
+        guard bottomRow >= 0 else { return 0 }
+        return min(bounds.height, CGFloat(bottomRow + 1) * metrics.height)
+    }
+
+    /// Distance to slide the full pre-keyboard canvas up when shrinking from
+    /// `fromHeight` to `toHeight` so bottom content stays anchored above the
+    /// shortcut bar without pushing an upper-screen prompt off the top.
+    /// When `cellHeight > 0`, aligns the final bottom line to `newRows * cellHeight`
+    /// so the settle commit has zero sub-cell pixel jump.
+    nonisolated static func keyboardPushDistance(
+        contentBottomY: CGFloat, fromHeight: CGFloat, toHeight: CGFloat, cellHeight: CGFloat = 0
+    ) -> CGFloat {
+        guard fromHeight > toHeight else { return 0 }
+        let targetBottom = cellHeight > 0
+            ? CGFloat(max(1, Int(toHeight / cellHeight))) * cellHeight
+            : toHeight
+        let maxPush = max(0, fromHeight - targetBottom)
+        return min(maxPush, max(0, contentBottomY - targetBottom))
+    }
+
+    /// Marks the terminal as previewing `target`'s grid during an upward keyboard
+    /// push while keeping the pre-keyboard canvas size and pixels untouched.
+    func beginKeyboardPushUpPreview(for target: CGRect) {
+        guard term != nil, target.width > 0, target.height > 0 else { return }
+        let c = Int(target.width / metrics.width)
+        let r = Int(target.height / metrics.height)
+        guard c > 0, r > 0 else { return }
+        if c == cols && r == gridRows {
+            commitAuthoritativeFrame(target)
+            return
+        }
+        previewGrid = TerminalGrid(cols: c, rows: r)
+    }
+
     /// Renders a non-destructive Rust transition preview at `target` without resizing
     /// the underlying emulator grid or reporting a size change upstream.
     func applyPreview(bounds target: CGRect) {
@@ -1094,27 +1144,47 @@ final class CoreTerminalView: UIView {
     }
 
     /// Exits any active transition preview and adopts `target` as the authoritative frame.
-    func commitAuthoritativeFrame(_ target: CGRect) {
+    func commitAuthoritativeFrame(
+        _ target: CGRect,
+        preservePositionAnimation: Bool = false,
+        flushFrame: Bool = true
+    ) {
         let hadPreview = previewGrid != nil
         previewGrid = nil
         let c = max(1, Int(target.width / metrics.width))
         let r = max(1, Int(target.height / metrics.height))
         let sameGrid = c == cols && r == gridRows
-        let frameChanged = frame != target || canvas.view.frame != canvasFrame
-        applyGeometryWithoutAnimation {
-            if frame != target {
-                frame = target
+        let changed: Bool
+        if preservePositionAnimation && frame.size == target.size {
+            changed = canvas.view.frame != canvasFrame
+            UIView.performWithoutAnimation {
+                syncGrid()
+                if canvas.view.frame != canvasFrame {
+                    canvas.view.frame = canvasFrame
+                }
+                canvas.view.layoutIfNeeded()
             }
-            syncGrid()
-            if canvas.view.frame != canvasFrame {
-                canvas.view.frame = canvasFrame
+        } else {
+            changed = frame != target || canvas.view.frame != canvasFrame
+            applyGeometryWithoutAnimation {
+                if frame != target {
+                    frame = target
+                }
+                syncGrid()
+                if canvas.view.frame != canvasFrame {
+                    canvas.view.frame = canvasFrame
+                }
+                canvas.view.layoutIfNeeded()
             }
-            canvas.view.layoutIfNeeded()
         }
-        if hadPreview, sameGrid, let term {
-            mp_term_clear_preview_size(term)
-            takeFrame(fresh: true, synchronized: frameChanged)
-            if !frameChanged, renderDue { renderImmediatelyIfVisible() }
+        if hadPreview, let term {
+            if sameGrid {
+                mp_term_clear_preview_size(term)
+            }
+            if flushFrame {
+                takeFrame(fresh: true, synchronized: changed)
+                if !changed, renderDue { renderImmediatelyIfVisible() }
+            }
         }
     }
 

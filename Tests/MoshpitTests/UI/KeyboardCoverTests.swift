@@ -156,4 +156,156 @@ struct KeyboardCoverTests {
         #expect(settledRows < initialRows)
         #expect(settledFrame == targetSize)
     }
+
+    @Test("keyboardPushDistance keeps full screen bottom anchored and leaves upper prompts still")
+    func pushDistanceGeometry() {
+        let fullPush = CoreTerminalView.keyboardPushDistance(
+            contentBottomY: 480, fromHeight: 480, toHeight: 300)
+        let upperPromptPush = CoreTerminalView.keyboardPushDistance(
+            contentBottomY: 96, fromHeight: 480, toHeight: 300)
+        let midContentPush = CoreTerminalView.keyboardPushDistance(
+            contentBottomY: 360, fromHeight: 480, toHeight: 300)
+        let growPush = CoreTerminalView.keyboardPushDistance(
+            contentBottomY: 300, fromHeight: 300, toHeight: 480)
+        #expect(fullPush == 180)
+        #expect(upperPromptPush == 0)
+        #expect(midContentPush == 60)
+        #expect(growPush == 0)
+    }
+
+    @Test("Expanding keyboard preserves pre-keyboard canvas height and slides content upward")
+    func expandSlidesPreKeyboardCanvasUp() {
+        let (coordinator, container, terminal) = makeHostedPane()
+        let rowCount = terminal.rows.gridRows
+        let cursorText = String(repeating: "\r\n", count: max(0, rowCount - 1)) + "prompt> "
+        terminal.feed(Data(cursorText.utf8))
+        let ready = terminal.settle { $0.contentBottomY > 300 }
+        #expect(ready)
+        let bottomBefore = terminal.contentBottomY
+
+        coordinator.lockFrame(for: 0.25)
+        coordinator.coverForKeyboard(duration: 0.25, options: [])
+        container.frame.size.height = 300
+        container.layoutIfNeeded()
+
+        let expectedPush = CoreTerminalView.keyboardPushDistance(
+            contentBottomY: bottomBefore, fromHeight: 480, toHeight: 300)
+        let canvasHeightDuringMove = terminal.bounds.height
+        let centerYDuringMove = terminal.center.y
+        let previewActive = terminal.isPreviewingResize
+        #expect(expectedPush > 0)
+        #expect(previewActive)
+        #expect(canvasHeightDuringMove == 480)
+        #expect(abs(centerYDuringMove - (240 - expectedPush)) < 1)
+
+        coordinator.unlockFrame()
+        let settledHeight = terminal.bounds.height
+        let settledCenterY = terminal.center.y
+        #expect(settledHeight == 300)
+        #expect(settledCenterY == 150)
+    }
+
+    @Test("Dismissing keyboard expands preview height and returns center to rest")
+    func dismissPullsHistoryIntoExpandedPreview() {
+        let (coordinator, container, terminal) = makeHostedPane()
+        container.frame.size.height = 300
+        container.layoutIfNeeded()
+
+        coordinator.lockFrame(for: 0.25)
+        coordinator.coverForKeyboard(duration: 0.25, options: [])
+        container.frame.size.height = 480
+        container.layoutIfNeeded()
+
+        let heightDuringMove = terminal.bounds.height
+        let previewDuringMove = terminal.isPreviewingResize
+        let centerYDuringMove = terminal.center.y
+        #expect(previewDuringMove)
+        #expect(heightDuringMove == 480)
+        #expect(centerYDuringMove == 240)
+
+        coordinator.unlockFrame()
+        let previewAfterUnlock = terminal.isPreviewingResize
+        let settledHeight = terminal.bounds.height
+        #expect(!previewAfterUnlock)
+        #expect(settledHeight == 480)
+    }
+
+    @Test("keyboardPushDistance aligns bottom line to target grid rows when cellHeight is provided")
+    func pushDistanceAlignsToGridRows() {
+        let alignedPush = CoreTerminalView.keyboardPushDistance(
+            contentBottomY: 736, fromHeight: 740, toHeight: 412, cellHeight: 16)
+        #expect(alignedPush == 336)
+    }
+
+    @Test("Keyboard curve 7 is preserved verbatim in container animation options")
+    func keyboardCurve7PreservedInOptions() {
+        let coordinator = makeCoordinator()
+        post(begin: CGRect(x: 0, y: 800, width: 320, height: 300),
+             end: CGRect(x: 0, y: 500, width: 320, height: 300))
+        let rawOptions = coordinator.hostContainer?.keyboardTransitionOptions.rawValue ?? 0
+        #expect(rawOptions == (7 << 16))
+    }
+
+    @Test("TerminalKeyboardInsetMonitor keeps keyboardInset nil across normal show/hide notifications")
+    func insetMonitorStaysNilOnNormalKeyboardTransitions() {
+        let surface = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.addSubview(surface)
+        var emitted: [Double?] = []
+        let monitor = TerminalKeyboardInsetMonitor(surface: surface) { next in
+            emitted.append(next)
+        }
+        let userInfo: [AnyHashable: Any] = [
+            UIResponder.keyboardFrameBeginUserInfoKey: NSValue(cgRect: CGRect(x: 0, y: 844, width: 390, height: 300)),
+            UIResponder.keyboardFrameEndUserInfoKey: NSValue(cgRect: CGRect(x: 0, y: 544, width: 390, height: 300)),
+            UIResponder.keyboardAnimationDurationUserInfoKey: 0.25,
+            UIResponder.keyboardAnimationCurveUserInfoKey: 7,
+        ]
+        withExtendedLifetime(monitor) {
+            NotificationCenter.default.post(
+                name: UIResponder.keyboardWillChangeFrameNotification, object: nil, userInfo: userInfo)
+            NotificationCenter.default.post(
+                name: UIResponder.keyboardDidChangeFrameNotification, object: nil, userInfo: userInfo)
+            NotificationCenter.default.post(
+                name: UIResponder.keyboardWillHideNotification, object: nil, userInfo: userInfo)
+            NotificationCenter.default.post(
+                name: UIResponder.keyboardDidHideNotification, object: nil, userInfo: userInfo)
+        }
+        let nonNilCount = emitted.compactMap { $0 }.count
+        let emissionCount = emitted.count
+        #expect(nonNilCount == 0)
+        #expect(emissionCount > 0)
+    }
+
+    @Test("Dismissing keyboard keeps live preview until repair bytes arrive instead of flushing an unrepaired frame")
+    func dismissApplyDeferredResizeDoesNotFlushUnrepairedFrame() {
+        let (coordinator, container, terminal) = makeHostedPane()
+        let lines = (1...60).map { "line \($0)" }.joined(separator: "\r\n")
+        terminal.feed(Data(lines.utf8))
+        let historyReady = terminal.settle { $0.contentBottomY > 400 }
+        #expect(historyReady)
+
+        container.frame.size.height = 300
+        container.layoutIfNeeded()
+        let shrunkRows = terminal.grid.rows
+
+        coordinator.shouldDeferResize = { _, _ in true }
+        coordinator.lockFrame(for: 0.25)
+        coordinator.coverForKeyboard(duration: 0.25, options: [])
+        container.frame.size.height = 480
+        container.layoutIfNeeded()
+
+        let rendersBefore = terminal.renders
+        let framesBefore = terminal.framesTaken
+        coordinator.applyDeferredResize()
+
+        let rendersAfter = terminal.renders
+        let framesAfter = terminal.framesTaken
+        let updatedRows = terminal.grid.rows
+        let stillPreviewing = terminal.isPreviewingResize
+        #expect(rendersAfter == rendersBefore)
+        #expect(framesAfter == framesBefore)
+        #expect(updatedRows > shrunkRows)
+        #expect(!stillPreviewing)
+    }
 }

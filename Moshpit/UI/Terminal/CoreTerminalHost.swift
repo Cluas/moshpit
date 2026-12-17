@@ -52,13 +52,26 @@ final class TerminalHostContainer: UIView {
     /// The hosted terminal's view.
     var hostedView: UIView? { surface?.view }
 
-    /// While true, ``layoutSubviews`` leaves the terminal's frame alone.
-    /// Toggled by the coordinator around keyboard transitions.
+    /// While true, keyboard transitions drive live canvas sliding instead of
+    /// committing resizes mid-flight.
     var frameLocked = false {
         didSet {
-            if !frameLocked { setNeedsLayout() }
+            if !frameLocked {
+                keyboardSlideTargetHeight = nil
+                keyboardTransitionDuration = 0
+                keyboardTransitionOptions = []
+                keyboardTransitionBeganAt = 0
+                clearEarlyCommitSnapshot()
+                setNeedsLayout()
+            }
         }
     }
+
+    var keyboardTransitionDuration: TimeInterval = 0
+    var keyboardTransitionOptions: UIView.AnimationOptions = []
+    var keyboardTransitionBeganAt: CFTimeInterval = 0
+    private var keyboardSlideTargetHeight: CGFloat?
+    private var earlyCommitSnapshot: UIView?
 
     /// A second, independent hold on the frame, for a modal that is going to
     /// give the space back.
@@ -97,6 +110,94 @@ final class TerminalHostContainer: UIView {
     private var authoritativeSize: CGSize = .zero
     private var rotationCommit: DispatchWorkItem?
 
+    private func clearEarlyCommitSnapshot() {
+        guard let snap = earlyCommitSnapshot else { return }
+        earlyCommitSnapshot = nil
+        UIView.performWithoutAnimation {
+            snap.layer.removeAllAnimations()
+            snap.removeFromSuperview()
+        }
+    }
+
+    private func animateKeyboardPosition(from startCenter: CGPoint? = nil, to endCenter: CGPoint, on view: UIView) {
+        let fromPos = startCenter ?? view.layer.presentation()?.position ?? view.center
+        if abs(fromPos.x - endCenter.x) < 0.01 && abs(fromPos.y - endCenter.y) < 0.01 {
+            UIView.performWithoutAnimation { view.center = endCenter }
+            return
+        }
+        let parentAnim = (
+            superview?.layer.animation(forKey: "position")
+                ?? superview?.layer.animation(forKey: "bounds.size")
+                ?? superview?.layer.animation(forKey: "bounds")
+                ?? layer.animation(forKey: "position")
+        ) as? CABasicAnimation
+        if let parentAnim, window != nil, let copy = parentAnim.copy() as? CABasicAnimation {
+            UIView.performWithoutAnimation {
+                view.center = endCenter
+            }
+            copy.keyPath = "position"
+            copy.fromValue = NSValue(cgPoint: fromPos)
+            copy.toValue = NSValue(cgPoint: endCenter)
+            copy.byValue = nil
+            copy.fillMode = .backwards
+            view.layer.add(copy, forKey: "position")
+            return
+        }
+        if UIView.inheritedAnimationDuration > 0.001 {
+            if let startCenter {
+                UIView.performWithoutAnimation { view.center = startCenter }
+            }
+            view.center = endCenter
+            return
+        }
+        if keyboardTransitionDuration > 0.01, window != nil {
+            if let startCenter {
+                UIView.performWithoutAnimation { view.center = startCenter }
+            }
+            UIView.animate(
+                withDuration: keyboardTransitionDuration,
+                delay: 0,
+                options: [keyboardTransitionOptions, .beginFromCurrentState, .allowUserInteraction]
+            ) {
+                view.center = endCenter
+            }
+            if keyboardTransitionBeganAt > 0,
+               let anim = view.layer.animation(forKey: "position")?.copy() as? CAAnimation {
+                let elapsed = CACurrentMediaTime() - keyboardTransitionBeganAt
+                if elapsed > 0 && elapsed < keyboardTransitionDuration {
+                    anim.beginTime = view.layer.convertTime(keyboardTransitionBeganAt, from: nil)
+                    anim.fillMode = .backwards
+                    view.layer.add(anim, forKey: "position")
+                }
+            }
+            return
+        }
+        UIView.performWithoutAnimation {
+            view.center = endCenter
+        }
+    }
+
+    func remainingSlideTime() -> TimeInterval {
+        guard window != nil else { return 0 }
+        let nowGlobal = CACurrentMediaTime()
+        var maxRemaining: TimeInterval = 0
+        for candidate in [earlyCommitSnapshot, hostedView].compactMap({ $0 }) {
+            guard let anim = candidate.layer.animation(forKey: "position") else { continue }
+            let rem: TimeInterval
+            if anim.beginTime > 0 {
+                let nowLocal = candidate.layer.convertTime(nowGlobal, from: nil)
+                rem = max(0, min(0.25, anim.beginTime + anim.duration - nowLocal))
+            } else if keyboardTransitionBeganAt > 0 {
+                let elapsed = nowGlobal - keyboardTransitionBeganAt
+                rem = max(0, min(0.25, anim.duration - elapsed))
+            } else {
+                rem = 0
+            }
+            maxRemaining = max(maxRemaining, rem)
+        }
+        return maxRemaining
+    }
+
     /// Apply the size change that ``shouldDeferResize`` held back. Call this
     /// immediately BEFORE feeding the repaint that goes with it, so the two
     /// land in one turn and the lossy moment is never drawn. Returns whether
@@ -108,7 +209,32 @@ final class TerminalHostContainer: UIView {
         deferredGrid = nil
         rotationCommit?.cancel()
         rotationCommit = nil
-        surface.commitAuthoritativeFrame(target)
+        if surface.bounds.size == target.size {
+            if !frameLocked {
+                clearEarlyCommitSnapshot()
+            }
+            surface.commitAuthoritativeFrame(
+                target,
+                preservePositionAnimation: true,
+                flushFrame: false)
+            authoritativeSize = target.size
+            onTerminalLaidOut?(hostedView)
+            return true
+        }
+        if frameLocked {
+            clearEarlyCommitSnapshot()
+            let snap = surface.snapshot()
+            snap.isUserInteractionEnabled = false
+            snap.accessibilityElementsHidden = true
+            if let posAnim = surface.layer.animation(forKey: "position")?.copy() as? CAAnimation {
+                snap.layer.add(posAnim, forKey: "position")
+            }
+            addSubview(snap)
+            earlyCommitSnapshot = snap
+        } else {
+            clearEarlyCommitSnapshot()
+        }
+        surface.commitAuthoritativeFrame(target, flushFrame: false)
         authoritativeSize = target.size
         onTerminalLaidOut?(hostedView)
         return true
@@ -122,6 +248,8 @@ final class TerminalHostContainer: UIView {
     func host(_ surface: CoreTerminalView) {
         let terminal = surface.view
         guard terminal.superview !== self else { return }
+        clearEarlyCommitSnapshot()
+        keyboardSlideTargetHeight = nil
         self.surface = surface
         addSubview(terminal)
         // Only adopt the container's bounds when the container HAS bounds. A
@@ -153,7 +281,10 @@ final class TerminalHostContainer: UIView {
         rotationCommit = nil
         deferredResize = nil
         deferredGrid = nil
-        surface.commitAuthoritativeFrame(target)
+        keyboardSlideTargetHeight = nil
+        clearEarlyCommitSnapshot()
+        let preservePos = surface.bounds.size == target.size
+        surface.commitAuthoritativeFrame(target, preservePositionAnimation: preservePos)
         authoritativeSize = target.size
         onTerminalLaidOut?(terminalView)
     }
@@ -171,14 +302,72 @@ final class TerminalHostContainer: UIView {
         let sameDeferred = deferredGrid.map { $0.0 == grid.cols && $0.1 == grid.rows } ?? false
 
         if frameLocked {
-            // Keyboard transition in flight: render a 0ms Rust Metal preview at the
-            // new bounds and kick off remote resize (shouldDeferResize) immediately
-            // so network RTT hides behind the ~250ms keyboard curve.
-            if changed, grid.cols > 0, grid.rows > 0 {
-                surface.applyPreview(bounds: bounds)
+            let widthChanged = abs(bounds.width - surface.bounds.width) > 1
+            if widthChanged {
+                clearEarlyCommitSnapshot()
+                keyboardSlideTargetHeight = nil
+                if changed, grid.cols > 0, grid.rows > 0 {
+                    surface.applyPreview(bounds: bounds)
+                    if let shouldDeferResize, !sameDeferred,
+                       shouldDeferResize(grid.cols, grid.rows) {
+                        deferredResize = bounds
+                        deferredGrid = (grid.cols, grid.rows)
+                    }
+                }
+                return
+            }
+
+            if keyboardSlideTargetHeight == bounds.height {
+                return
+            }
+            guard grid.cols > 0, grid.rows > 0 else { return }
+            clearEarlyCommitSnapshot()
+            keyboardSlideTargetHeight = bounds.height
+
+            let targetBounds = bounds
+            let oldH = surface.bounds.height
+            let heightDiff = targetBounds.height - oldH
+            if abs(heightDiff) <= 0.5 {
+                animateKeyboardPosition(
+                    to: CGPoint(x: targetBounds.midX, y: targetBounds.midY),
+                    on: terminalView)
+                if targetBounds.size == authoritativeSize {
+                    deferredResize = nil
+                    deferredGrid = nil
+                } else if let shouldDeferResize, !sameDeferred,
+                          shouldDeferResize(grid.cols, grid.rows) {
+                    deferredResize = targetBounds
+                    deferredGrid = (grid.cols, grid.rows)
+                }
+            } else if heightDiff < 0 {
+                let pushUp = CoreTerminalView.keyboardPushDistance(
+                    contentBottomY: surface.contentBottomY,
+                    fromHeight: oldH,
+                    toHeight: targetBounds.height,
+                    cellHeight: surface.cellSize.height)
+                surface.beginKeyboardPushUpPreview(for: targetBounds)
+                animateKeyboardPosition(
+                    to: CGPoint(x: targetBounds.midX, y: oldH / 2 - pushUp),
+                    on: terminalView)
                 if let shouldDeferResize, !sameDeferred,
                    shouldDeferResize(grid.cols, grid.rows) {
-                    deferredResize = bounds
+                    deferredResize = targetBounds
+                    deferredGrid = (grid.cols, grid.rows)
+                }
+            } else {
+                let beforeBottomY = surface.contentBottomY
+                surface.applyPreview(bounds: targetBounds)
+                let afterBottomY = surface.contentBottomY
+                let pullDown = min(targetBounds.height, max(0, afterBottomY - beforeBottomY))
+                if pullDown > 0.5 {
+                    animateKeyboardPosition(
+                        from: CGPoint(x: targetBounds.midX, y: targetBounds.height / 2 - pullDown),
+                        to: CGPoint(x: targetBounds.midX, y: targetBounds.height / 2),
+                        on: terminalView)
+                }
+                if let shouldDeferResize, !sameDeferred,
+                   shouldDeferResize(grid.cols, grid.rows) {
+                    deferredResize = targetBounds
                     deferredGrid = (grid.cols, grid.rows)
                 }
             }
@@ -193,7 +382,9 @@ final class TerminalHostContainer: UIView {
         if let shouldDeferResize, grid.cols > 0, grid.rows > 0, bounds.size != authoritativeSize {
             if sameDeferred, deferredResize != nil {
                 deferredResize = bounds
-                surface.applyPreview(bounds: bounds)
+                if !(surface.isPreviewingResize && surface.bounds.height > bounds.height) {
+                    surface.applyPreview(bounds: bounds)
+                }
                 return
             }
             if shouldDeferResize(grid.cols, grid.rows) {
@@ -895,6 +1086,7 @@ enum CoreTerminalHost {
             onGridReport(grid.cols, grid.rows)
         }
         private var frameLockTimeout: DispatchWorkItem?
+        private var unlockSettleWork: DispatchWorkItem?
 
         // MARK: Keyboard transition
 
@@ -911,13 +1103,18 @@ enum CoreTerminalHost {
         /// via the Rust Metal preview layer rather than freezing a screenshot.
         private(set) var isTransitioningForKeyboard = false
 
-        /// Marks a real keyboard frame transition as active (live Metal preview
-        /// handles the intermediate bounds without blocking the main thread with
-        /// CPU CoreGraphics snapshots).
-        func coverForKeyboard(duration: TimeInterval, options: UIView.AnimationOptions) {
+        /// Marks a real keyboard frame transition as active and passes UIKit's
+        /// keyboard curve timing so the terminal canvas slides in lockstep.
+        func coverForKeyboard(
+            duration: TimeInterval,
+            options: UIView.AnimationOptions,
+            beganAt: CFTimeInterval = CACurrentMediaTime()
+        ) {
             coverRequests += 1
             isTransitioningForKeyboard = true
-            _ = (duration, options)
+            hostContainer?.keyboardTransitionDuration = duration
+            hostContainer?.keyboardTransitionOptions = options
+            hostContainer?.keyboardTransitionBeganAt = beganAt
         }
 
         /// How many keyboard moves were judged worth transitioning smoothly.
@@ -935,6 +1132,8 @@ enum CoreTerminalHost {
         /// interactive drag-dismiss keeps re-arming this until its final
         /// notification, so the lock follows the gesture.
         func lockFrame(for duration: TimeInterval) {
+            unlockSettleWork?.cancel()
+            unlockSettleWork = nil
             guard let hostContainer else { return }
             hostContainer.frameLocked = true
             frameLockTimeout?.cancel()
@@ -958,6 +1157,29 @@ enum CoreTerminalHost {
         /// Let the terminal adopt the container's (now settled) bounds — one
         /// resize, one reflow, one remote size report. Idempotent.
         func unlockFrame() {
+            frameLockTimeout?.cancel()
+            frameLockTimeout = nil
+            unlockSettleWork?.cancel()
+            unlockSettleWork = nil
+            isTransitioningForKeyboard = false
+            if let hostContainer, hostContainer.window != nil {
+                let remaining = hostContainer.remainingSlideTime()
+                if remaining > 0.008 {
+                    let work = DispatchWorkItem { [weak self] in
+                        MainActor.assumeIsolated {
+                            self?.finishUnlockFrame()
+                        }
+                    }
+                    unlockSettleWork = work
+                    DispatchQueue.main.asyncAfter(deadline: .now() + remaining + 0.01, execute: work)
+                    return
+                }
+            }
+            finishUnlockFrame()
+        }
+
+        private func finishUnlockFrame() {
+            unlockSettleWork = nil
             frameLockTimeout?.cancel()
             frameLockTimeout = nil
             isTransitioningForKeyboard = false
@@ -1205,9 +1427,9 @@ enum CoreTerminalHost {
             else { return }
             let duration = (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey]
                             as? TimeInterval) ?? 0.25
-            let curve = (note.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? Int)
-                .flatMap(UIView.AnimationCurve.init(rawValue:)) ?? .easeInOut
-            let options = UIView.AnimationOptions(rawValue: UInt(curve.rawValue) << 16)
+            let rawCurve = (note.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? Int) ?? 0
+            let options = UIView.AnimationOptions(rawValue: UInt(rawCurve & 0xf) << 16)
+            let beganAt = CACurrentMediaTime()
             lockFrame(for: duration)
             // Only cover a move that actually changes how much room the
             // terminal has. Switching input method (globe key) fires this
@@ -1224,7 +1446,7 @@ enum CoreTerminalHost {
                abs(begin.height - end.height) < 1 {
                 return
             }
-            coverForKeyboard(duration: duration, options: options)
+            coverForKeyboard(duration: duration, options: options, beganAt: beganAt)
         }
 
         // MARK: Upstream: keys, a paste, the terminal's replies
