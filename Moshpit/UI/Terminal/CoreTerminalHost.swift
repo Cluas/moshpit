@@ -93,6 +93,9 @@ final class TerminalHostContainer: UIView {
     /// So don't take the loss until the replacement is in hand.
     var shouldDeferResize: ((_ cols: Int, _ rows: Int) -> Bool)?
     private var deferredResize: CGRect?
+    private var deferredGrid: (Int, Int)?
+    private var authoritativeSize: CGSize = .zero
+    private var rotationCommit: DispatchWorkItem?
 
     /// Apply the size change that ``shouldDeferResize`` held back. Call this
     /// immediately BEFORE feeding the repaint that goes with it, so the two
@@ -100,17 +103,20 @@ final class TerminalHostContainer: UIView {
     /// there was one to apply.
     @discardableResult
     func applyDeferredResize() -> Bool {
-        guard let target = deferredResize, let hostedView else { return false }
+        guard let target = deferredResize, let surface, let hostedView else { return false }
         deferredResize = nil
-        hostedView.frame = target
+        deferredGrid = nil
+        rotationCommit?.cancel()
+        rotationCommit = nil
+        surface.commitAuthoritativeFrame(target)
+        authoritativeSize = target.size
         onTerminalLaidOut?(hostedView)
         return true
     }
 
     /// Whether the terminal has yet to take this container's size: a
     /// keyboard move is still in flight (``frameLocked``), or a resize is
-    /// held for the repaint that goes with it (``shouldDeferResize``). The
-    /// keyboard cover stays up until it has.
+    /// held for the repaint that goes with it (``shouldDeferResize``).
     var resizePending: Bool { frameLocked || deferredResize != nil }
 
     func host(_ surface: CoreTerminalView) {
@@ -120,17 +126,13 @@ final class TerminalHostContainer: UIView {
         addSubview(terminal)
         // Only adopt the container's bounds when the container HAS bounds. A
         // freshly created container is .zero until its first layout pass, and
-        // framing a REUSED terminal to .zero makes SwiftTerm reflow the whole
-        // buffer to a one-column grid — an xterm.js-style reflow that does not
-        // round-trip, so when the real size lands the screen stays garbled
-        // (2-character-wide shards of Claude Code's status line down the left
-        // edge; user screenshot, 2026-08-17). mosh then patches diffs against
-        // the server's un-resized model and the mess never self-corrects.
-        // Keeping the terminal's previous frame until layoutSubviews delivers
-        // real bounds means the common case (same device, same size) never
-        // reflows at all.
+        // framing a REUSED terminal to .zero makes the grid collapse to one
+        // column and lose scrollback layout fidelity.
         if bounds != .zero {
-            terminal.frame = bounds
+            surface.commitAuthoritativeFrame(bounds)
+            authoritativeSize = bounds.size
+        } else {
+            authoritativeSize = terminal.frame.size
         }
         clipsToBounds = true
     }
@@ -145,25 +147,85 @@ final class TerminalHostContainer: UIView {
     /// container.
     var onTerminalLaidOut: ((UIView) -> Void)?
 
+    private func commitAuthoritative(_ target: CGRect) {
+        guard let surface, let terminalView = hostedView else { return }
+        rotationCommit?.cancel()
+        rotationCommit = nil
+        deferredResize = nil
+        deferredGrid = nil
+        surface.commitAuthoritativeFrame(target)
+        authoritativeSize = target.size
+        onTerminalLaidOut?(terminalView)
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
-        guard let terminalView = hostedView, !frameLocked, !geometryHeld else { return }
+        guard let surface, let terminalView = hostedView, !geometryHeld else { return }
         // Same guard as host(): a transient zero-bounds pass (sheet
         // transitions, remounts) must not squeeze a live buffer through the
         // minimum grid — that reflow doesn't round-trip.
         guard bounds.width > 0, bounds.height > 0 else { return }
-        if terminalView.frame != bounds {
-            if terminalView.frame.size != bounds.size, let shouldDeferResize {
-                let cell = surface?.cellSize ?? .zero
-                let grid = TerminalCellGeometry.grid(for: bounds.size, cell: cell)
-                if grid.cols > 0, grid.rows > 0, shouldDeferResize(grid.cols, grid.rows) {
+
+        let grid = TerminalCellGeometry.grid(for: bounds.size, cell: surface.cellSize)
+        let changed = bounds.size != authoritativeSize || surface.isPreviewingResize
+        let sameDeferred = deferredGrid.map { $0.0 == grid.cols && $0.1 == grid.rows } ?? false
+
+        if frameLocked {
+            // Keyboard transition in flight: render a 0ms Rust Metal preview at the
+            // new bounds and kick off remote resize (shouldDeferResize) immediately
+            // so network RTT hides behind the ~250ms keyboard curve.
+            if changed, grid.cols > 0, grid.rows > 0 {
+                surface.applyPreview(bounds: bounds)
+                if let shouldDeferResize, !sameDeferred,
+                   shouldDeferResize(grid.cols, grid.rows) {
                     deferredResize = bounds
-                    return
+                    deferredGrid = (grid.cols, grid.rows)
                 }
             }
-            terminalView.frame = bounds
+            return
         }
-        onTerminalLaidOut?(terminalView)
+
+        if !changed {
+            onTerminalLaidOut?(terminalView)
+            return
+        }
+
+        if let shouldDeferResize, grid.cols > 0, grid.rows > 0, bounds.size != authoritativeSize {
+            if sameDeferred, deferredResize != nil {
+                deferredResize = bounds
+                surface.applyPreview(bounds: bounds)
+                return
+            }
+            if shouldDeferResize(grid.cols, grid.rows) {
+                deferredResize = bounds
+                deferredGrid = (grid.cols, grid.rows)
+                surface.applyPreview(bounds: bounds)
+                return
+            }
+        }
+
+        // Plain SSH / mosh / herdr orientation change in a real window: render
+        // Rust preview immediately at 0ms and batch rapid rotation passes before
+        // committing the authoritative resize + SIGWINCH.
+        let isWidthRotation = window != nil
+            && authoritativeSize.width > 0
+            && abs(bounds.width - authoritativeSize.width) > 1
+        if isWidthRotation {
+            surface.applyPreview(bounds: bounds)
+            rotationCommit?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, !self.frameLocked, !self.geometryHeld else { return }
+                    guard self.bounds.width > 0, self.bounds.height > 0 else { return }
+                    self.commitAuthoritative(self.bounds)
+                }
+            }
+            rotationCommit = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
+            return
+        }
+
+        commitAuthoritative(bounds)
     }
 }
 
@@ -830,28 +892,8 @@ enum CoreTerminalHost {
         }
         private var frameLockTimeout: DispatchWorkItem?
 
-        // MARK: Keyboard cover
+        // MARK: Keyboard transition
 
-        /// A still image of the pane, laid over it for the length of a
-        /// keyboard transition.
-        ///
-        /// The flicker a keyboard resize produces is NOT ours to fix in the
-        /// renderer. Measured server-side against a real Claude Code pane: on
-        /// resize, tmux's OWN copy of the pane loses its footer for about
-        /// 50ms while the app redraws — and our immediate capture-pane lands
-        /// inside that window, so we faithfully paint a screen the app had
-        /// half-erased, and the corrected one arrives with the settled pass
-        /// ~700ms later. Every attempt to hold or reorder the local resize
-        /// left that intact, because the repaint we were waiting for was
-        /// itself the broken frame.
-        ///
-        /// So stop showing the transition. A snapshot costs one frame to
-        /// take, holds still (see ``coverForKeyboard(duration:options:)``),
-        /// and comes off once the terminal has been resized for the move and
-        /// the pane has stopped repainting underneath it. What happens in
-        /// between is nobody's business.
-        private var keyboardCover: UIView?
-        private var coverRelease: DispatchWorkItem?
         /// When output last landed (`CACurrentMediaTime`).
         private var lastFedAt: CFTimeInterval = 0
 
@@ -860,126 +902,29 @@ enum CoreTerminalHost {
         func fedAgo(now: CFTimeInterval = CACurrentMediaTime()) -> TimeInterval? {
             lastFedAt > 0 ? now - lastFedAt : nil
         }
-        /// When the terminal last took a new size from its container: at the
-        /// end of a keyboard move (``unlockFrame()``), or when a resize held
-        /// for its repaint is applied (``applyDeferredResize()``). The remote
-        /// repaints for the new size after it, so the cover's quiet beat
-        /// counts from here too.
-        private var resizedAt: CFTimeInterval = 0
-        /// When the cover that is up comes off whatever the pane does:
-        /// ``coverCap`` after it went up. Fixed then, not recomputed by each
-        /// later check — a deadline that moved with every check never came
-        /// while output kept the pane from going quiet, and an agent's spinner
-        /// repaints every ~100 ms: the frozen picture stayed up for as long as
-        /// the agent ran.
-        private var coverDeadline: CFTimeInterval = 0
 
-        /// Quiet this long under the cover and the pane is done repainting.
-        private static let coverQuiet: TimeInterval = 0.15
-        /// …but never hold the cover longer than this, counted from when it
-        /// went up, whatever the pane does (an agent that streams forever must
-        /// not be hidden forever).
-        private static let coverCap: TimeInterval = 1.6
+        /// Whether a keyboard move has asked the host container to transition
+        /// via the Rust Metal preview layer rather than freezing a screenshot.
+        private(set) var isTransitioningForKeyboard = false
 
-        /// Put the cover up (or keep the existing one) for a keyboard move.
-        ///
-        /// The snapshot does not MOVE, and that is a deliberate correction.
-        /// Sliding it to track the container's bottom edge — the Messages
-        /// motion, and the one that was asked for — assumes the content is
-        /// bottom-anchored. A TUI's is not: Claude Code pins its footer to
-        /// the bottom but keeps the conversation at the top with blank filler
-        /// between, so bottom-aligning the old picture slid that blank filler
-        /// into view and looked exactly like the content vanishing (verified
-        /// frame by frame — the first attempt at this made the flash worse,
-        /// not better). No rigid transform can stand in for a reflow, so the
-        /// cover holds still and cross-fades to the settled screen instead:
-        /// no flicker, and no motion that lies about what happened.
+        /// Marks a real keyboard frame transition as active (live Metal preview
+        /// handles the intermediate bounds without blocking the main thread with
+        /// CPU CoreGraphics snapshots).
         func coverForKeyboard(duration: TimeInterval, options: UIView.AnimationOptions) {
             coverRequests += 1
-            guard let terminalView = withSurface({ $0.view }), let container = hostContainer
-            else { return }
-            if keyboardCover == nil {
-                // The terminal's own picture (the core draws one: a Metal
-                // layer's snapshot is not to be trusted).
-                guard let snapshot = withSurface({ $0.snapshotView() }) ?? nil else { return }
-                // A backing plate under the snapshot, filling the container.
-                // When the keyboard LEAVES, the container grows past what the
-                // snapshot covers, and the strip below it would show the live
-                // pane mid-redraw — the very thing the cover exists to hide.
-                // Flat background there instead.
-                let plate = UIView(frame: container.bounds)
-                plate.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-                plate.backgroundColor = terminalView.backgroundColor ?? .black
-                plate.isUserInteractionEnabled = false
-                snapshot.frame = terminalView.frame
-                plate.addSubview(snapshot)
-                container.addSubview(plate)
-                keyboardCover = plate
-                coverDeadline = CACurrentMediaTime() + Self.coverCap
-            }
+            isTransitioningForKeyboard = true
             _ = (duration, options)
-            // Not when the keyboard's animation ends. The terminal takes its
-            // new size only when the move is over — `unlockFrame()`, at
-            // didChangeFrame or the lock's timeout, 0.4–0.52 s in on an iPad
-            // after a 0.25 s animation — and the remote repaints after that.
-            // A cover that came off at `duration` showed the reflow and the
-            // repaint it was there to hide (spike G5: 24 of 24 transitions
-            // jumped in the open; 0 of 24 with the cover waiting for the
-            // resize, off ~670 ms in). The checks wait for the resize; a
-            // further move keeps the deadline the cover went up with.
-            scheduleCoverRelease(after: Self.coverQuiet)
         }
 
-        /// Take the cover down once the terminal has its size for the move
-        /// and the pane has been quiet for a beat since, or at
-        /// ``coverDeadline``, whichever comes first.
-        private func scheduleCoverRelease(after delay: TimeInterval) {
-            coverRelease?.cancel()
-            guard keyboardCover != nil else { return }
-            let work = DispatchWorkItem { [weak self] in
-                guard let self, self.keyboardCover != nil else { return }
-                let now = CACurrentMediaTime()
-                let left = self.coverDeadline - now
-                guard left > 0 else { return self.releaseKeyboardCover() }
-                // Not before the terminal has the size the move left it…
-                if self.hostContainer?.resizePending == true {
-                    return self.scheduleCoverRelease(after: min(Self.coverQuiet, left))
-                }
-                // …and not before a quiet beat after that resize and after the
-                // last output: the repaint the resize asks for is in hand.
-                let quietFor = now - max(self.lastFedAt, self.resizedAt)
-                if quietFor < Self.coverQuiet {
-                    return self.scheduleCoverRelease(after: min(Self.coverQuiet - quietFor, left))
-                }
-                self.releaseKeyboardCover()
-            }
-            coverRelease = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + max(delay, 0.01), execute: work)
-        }
-
-        /// How many keyboard moves have been judged worth covering. The
-        /// DECISION is what matters and what the test pins; whether a
-        /// snapshot could actually be taken depends on having a rendered
-        /// window, which a test host does not.
+        /// How many keyboard moves were judged worth transitioning smoothly.
         private(set) var coverRequests = 0
 
         func releaseKeyboardCover() {
-            coverRelease?.cancel()
-            coverRelease = nil
-            guard let cover = keyboardCover else { return }
-            keyboardCover = nil
-            UIView.animate(withDuration: 0.18, animations: { cover.alpha = 0 },
-                           completion: { _ in cover.removeFromSuperview() })
+            isTransitioningForKeyboard = false
         }
 
-        /// Keep the terminal at its current size through a keyboard
-        /// show/hide/height transition. SwiftUI shoves the host through
-        /// PARTIAL sizes during the animation; letting each one hit SwiftTerm
-        /// means several buffer reflows painting garbled intermediate frames
-        /// (rows duplicated/overlapped — the "输入法/键盘切换画面乱码" bug) plus a
-        /// resize storm at the remote. Locked, the content stays pixel-stable
-        /// (clipped by the container) and ``unlockFrame()`` applies the final
-        /// size in ONE step.
+        /// Keep the terminal at its current authoritative grid through a keyboard
+        /// show/hide/height transition while rendering live Rust previews on Metal.
         ///
         /// `duration` comes from the keyboard notification's animation
         /// duration; the safety timeout adds headroom for the settle. An
@@ -1003,9 +948,7 @@ enum CoreTerminalHost {
 
         /// Apply a held-back resize, immediately before feeding its repaint.
         func applyDeferredResize() {
-            if hostContainer?.applyDeferredResize() == true {
-                resizedAt = CACurrentMediaTime()
-            }
+            _ = hostContainer?.applyDeferredResize()
         }
 
         /// Let the terminal adopt the container's (now settled) bounds — one
@@ -1013,15 +956,11 @@ enum CoreTerminalHost {
         func unlockFrame() {
             frameLockTimeout?.cancel()
             frameLockTimeout = nil
+            isTransitioningForKeyboard = false
             guard let hostContainer else { return }
             hostContainer.frameLocked = false
-            // The resize now rather than at the next layout pass, so the
-            // cover's quiet beat starts after it and the repaint it asks for.
+            // Settle immediately rather than waiting for the next layout pass.
             hostContainer.layoutIfNeeded()
-            resizedAt = CACurrentMediaTime()
-            if keyboardCover != nil {
-                scheduleCoverRelease(after: Self.coverQuiet)
-            }
         }
 
         private func mountTransitionCover(on tv: UIView) {

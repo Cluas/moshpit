@@ -347,6 +347,17 @@ impl Pane {
         view::resize(self.inner.id, cols, rows);
     }
 
+    /// Projects future frames at `(cols, rows)` without altering the core's
+    /// authoritative grid until [`Pane::resize`] arrives.
+    pub fn set_preview_size(&self, cols: u16, rows: u16) {
+        self.with(|t| t.set_preview_size(cols, rows));
+    }
+
+    /// Exits non-destructive transition preview mode.
+    pub fn clear_preview_size(&self) {
+        self.with(|t| t.clear_preview_size());
+    }
+
     /// Keystrokes and pastes, encoded by the view: the same input queue.
     pub fn write(&self, bytes: &[u8]) -> bool {
         view::write(self.inner.id, bytes)

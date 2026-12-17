@@ -47,6 +47,10 @@ final class CoreTerminalView: UIView {
     /// The grid the view asked the core for.
     private(set) var cols: Int
     private(set) var gridRows: Int
+    /// Non-destructive transition grid while a keyboard/rotation resize is in flight.
+    private(set) var previewGrid: TerminalGrid?
+    var isPreviewingResize: Bool { previewGrid != nil }
+    private var suppressingGridSync = false
     let scrollbackLines: Int
 
     // Frame pacing.
@@ -999,7 +1003,8 @@ final class CoreTerminalView: UIView {
     /// The grid the bounds hold, to the core (after the bytes pushed so far)
     /// and to the owner.
     private func syncGrid() {
-        guard bounds.width > 0, bounds.height > 0, term != nil else { return }
+        guard !suppressingGridSync, previewGrid == nil, bounds.width > 0, bounds.height > 0,
+              term != nil else { return }
         let c = max(1, Int(bounds.width / metrics.width))
         let r = max(1, Int(bounds.height / metrics.height))
         guard c != cols || r != gridRows else { return }
@@ -1021,6 +1026,55 @@ final class CoreTerminalView: UIView {
         }
     }
 
+    /// Renders a non-destructive Rust transition preview at `target` without resizing
+    /// the underlying emulator grid or reporting a size change upstream.
+    func applyPreview(bounds target: CGRect) {
+        guard let term, target.width > 0, target.height > 0 else { return }
+        let c = Int(target.width / metrics.width)
+        let r = Int(target.height / metrics.height)
+        guard c > 0, r > 0 else { return }
+        if c == cols && r == gridRows {
+            commitAuthoritativeFrame(target)
+            return
+        }
+        let shapeChanged = previewGrid?.cols != c || previewGrid?.rows != r
+        let frameChanged = frame != target
+        previewGrid = TerminalGrid(cols: c, rows: r)
+        if frameChanged {
+            suppressingGridSync = true
+            defer { suppressingGridSync = false }
+            frame = target
+            canvas.view.frame = canvasFrame
+            canvas.view.layoutIfNeeded()
+        }
+        if shapeChanged {
+            laidOutSize = target.size
+            mp_term_set_preview_size(term, UInt16(clamping: c), UInt16(clamping: r))
+            takeFrame(fresh: true)
+        } else if frameChanged {
+            laidOutSize = target.size
+            requestRender()
+        }
+    }
+
+    /// Exits any active transition preview and adopts `target` as the authoritative frame.
+    func commitAuthoritativeFrame(_ target: CGRect) {
+        let hadPreview = previewGrid != nil
+        previewGrid = nil
+        let c = max(1, Int(target.width / metrics.width))
+        let r = max(1, Int(target.height / metrics.height))
+        let sameGrid = c == cols && r == gridRows
+        if frame != target {
+            frame = target
+        }
+        syncGrid()
+        canvas.view.frame = canvasFrame
+        if hadPreview, sameGrid, let term {
+            mp_term_clear_preview_size(term)
+            takeFrame(fresh: true)
+        }
+    }
+
     /// Commits a grid size change that was deferred during pinch-to-zoom.
     func commitDeferredSize() {
         deferSizeNotify = false
@@ -1037,7 +1091,8 @@ final class CoreTerminalView: UIView {
     /// to point mapping goes through it (``cell(at:)``, ``edge(at:)``,
     /// ``x(ofColumn:)``, the canvas, the snapshot).
     var gridOriginX: CGFloat {
-        Self.gridOrigin(width: bounds.width, cols: cols, cellWidth: metrics.width, scale: metrics.scale)
+        let activeCols = previewGrid?.cols ?? cols
+        return Self.gridOrigin(width: bounds.width, cols: activeCols, cellWidth: metrics.width, scale: metrics.scale)
     }
 
     /// The grid's left edge in a view `width` wide holding `cols` columns
@@ -1085,7 +1140,11 @@ final class CoreTerminalView: UIView {
             // sends no other).
             laidOutSize = bounds.size
             drawablePacing.noteReason()
-            redrawAll()
+            if previewGrid != nil {
+                takeFrame(fresh: true)
+            } else {
+                redrawAll()
+            }
         } else {
             requestRender()
         }

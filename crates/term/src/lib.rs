@@ -72,6 +72,7 @@ mod palette;
 pub mod pane;
 pub mod paths;
 pub mod predict;
+mod preview;
 pub mod scroll;
 mod select;
 
@@ -677,6 +678,8 @@ pub struct Terminal {
     /// Something the emulator does not track changed (the selection, a
     /// search match, the palette, the size).
     full_damage: bool,
+    /// Non-destructive transition target (`cols, rows`) while a resize is in flight.
+    preview: Option<(u16, u16)>,
     images: ImageCache,
     /// Rows below the viewport the frames carry too (a view scrolling by
     /// pixels shows part of the row under its last one).
@@ -793,6 +796,7 @@ impl Terminal {
             frame_alt: false,
             frame_cursor: None,
             full_damage: true,
+            preview: None,
             extra_rows: 0,
             ime: Ime::new(),
             scroll: scroll::Scroll::default(),
@@ -1186,6 +1190,7 @@ impl Terminal {
     /// each end's place in its logical line; one with an end that can't be
     /// placed (its line left the history) goes, as a block's does.
     pub fn resize(&mut self, cols: u16, rows: u16) {
+        self.preview = None;
         let reading = self.reading_place();
         let found = self.found_place();
         let selected = if cols != self.size().0 {
@@ -1647,6 +1652,23 @@ impl Terminal {
         }
     }
 
+    /// Renders subsequent frames projected to `(cols, rows)` without resizing
+    /// the emulator buffer; cleared automatically on the next [`Terminal::resize`].
+    pub fn set_preview_size(&mut self, cols: u16, rows: u16) {
+        let next = (cols >= 1 && rows >= 1 && (cols, rows) != self.size()).then_some((cols, rows));
+        if self.preview != next {
+            self.preview = next;
+            self.full_damage = true;
+        }
+    }
+
+    /// Exits non-destructive transition preview mode.
+    pub fn clear_preview_size(&mut self) {
+        if self.preview.take().is_some() {
+            self.full_damage = true;
+        }
+    }
+
     /// The rows that changed since the last frame (all of them after a
     /// resize, a scroll of the view or the screen, a selection or search
     /// change), copied, with the images on them, and the cursor. Resets
@@ -1659,16 +1681,25 @@ impl Terminal {
         let sel = self.selection_range();
         self.check_found();
         let (cols, rows) = self.size();
+        let preview_target = self
+            .preview
+            .filter(|&(pc, pr)| pc >= 1 && pr >= 1 && (pc, pr) != (cols, rows));
+        let previewing = preview_target.is_some();
         let top = self.view_top();
         let alt = self.term.is_alt_screen_active();
         let seqno = self.frame_seqno;
-        let span = rows + self.extra_rows;
+        let span = if previewing {
+            rows
+        } else {
+            rows + self.extra_rows
+        };
         // The view moved by whole rows since the last frame (output scrolled
         // the screen under a view following it, or the view scrolled): what
         // was drawn moves with it, and only the rows it uncovers are new.
         let shift: i32 = match self.frame_top {
             Some(ft)
-                if !self.full_damage
+                if !previewing
+                    && !self.full_damage
                     && self.frame_alt == alt
                     && ft != top
                     && (top - ft).unsigned_abs() < span as usize =>
@@ -1677,7 +1708,8 @@ impl Terminal {
             }
             _ => 0,
         };
-        let full = self.full_damage
+        let full = previewing
+            || self.full_damage
             || self.frame_alt != alt
             || (self.frame_top != Some(top) && shift == 0);
 
@@ -1743,128 +1775,84 @@ impl Terminal {
         let reverse_video = self.term.get_reverse_video();
         let mut links = Vec::new();
         let mut images: Vec<DecodedImage> = Vec::new();
+        let blank = self.draw_cell(
+            &palette,
+            reverse_video,
+            &CellAttributes::blank(),
+            " ",
+            false,
+            false,
+            false,
+            &mut links,
+            &mut Vec::new(),
+        );
+        let mut history_above = Vec::new();
+        if let Some((pcols, prows)) = preview_target
+            && !alt
+            && self.view_top.is_none()
+        {
+            let need = if pcols != cols {
+                prows as usize * 2
+            } else {
+                (prows as usize).saturating_sub(rows as usize)
+            };
+            if need > 0 {
+                let first_kept = self.first_row();
+                let mut h_start = (top - need as StableRowIndex).max(first_kept);
+                if pcols != cols {
+                    while h_start > first_kept
+                        && self
+                            .with_line(h_start - 1, |l| l.last_cell_was_wrapped())
+                            .unwrap_or(false)
+                    {
+                        h_start -= 1;
+                    }
+                }
+                for h_row in h_start..top {
+                    history_above.push(self.encode_frame_row(
+                        h_row,
+                        (h_row - h_start) as u16,
+                        cols,
+                        &palette,
+                        reverse_video,
+                        blank,
+                        &sel,
+                        None,
+                        &mut links,
+                        &mut images,
+                    ));
+                }
+            }
+        }
         let mut out = Vec::with_capacity(wanted.len());
         for r in wanted {
             let row = top + r as StableRowIndex;
-            let mut frame_row = FrameRow {
-                row: r,
-                ..FrameRow::default()
-            };
-            let blank = self.draw_cell(
+            out.push(self.encode_frame_row(
+                row,
+                r,
+                cols,
                 &palette,
                 reverse_video,
-                &CellAttributes::blank(),
-                " ",
-                false,
-                false,
-                false,
+                blank,
+                &sel,
+                Some(&overlay),
                 &mut links,
-                &mut Vec::new(),
-            );
-            frame_row.cells = vec![blank; cols as usize];
-            let mut image_cells: Vec<(usize, Vec<wezterm_term::image::ImageCell>)> = Vec::new();
-            let mut extra = Vec::new();
-            let wrapped = self
-                .with_line(row, |line| {
-                    for cell in line.visible_cells() {
-                        let idx = cell.cell_index();
-                        if idx >= cols as usize {
-                            break;
-                        }
-                        let width = cell.width().max(1);
-                        let selected = sel.as_ref().is_some_and(|s| s.contains(row, idx, width));
-                        let matched = self
-                            .found
-                            .is_some_and(|f| select::in_range((f.0, f.1), (f.2, f.3), row, idx));
-                        let d = self.draw_cell(
-                            &palette,
-                            reverse_video,
-                            cell.attrs(),
-                            cell.str(),
-                            width > 1,
-                            selected,
-                            matched,
-                            &mut links,
-                            &mut extra,
-                        );
-                        frame_row.cells[idx] = d;
-                        for w in 1..width {
-                            if idx + w < cols as usize {
-                                let mut spacer = d;
-                                spacer.ch = ' ' as u32;
-                                spacer.extra = 0;
-                                spacer.flags = (d.flags & !cell_flags::WIDE) | cell_flags::SPACER;
-                                frame_row.cells[idx + w] = spacer;
-                            }
-                        }
-                        if let Some(imgs) = cell.attrs().images() {
-                            image_cells.push((idx, imgs));
-                        }
-                    }
-                    line.last_cell_was_wrapped()
-                })
-                .unwrap_or(false);
-            frame_row.wrapped = wrapped;
-            // Links nobody declared: detected URLs draw as links (V34),
-            // looked for only in the rows this frame carries.
-            let continues = wrapped
-                || self
-                    .with_line(row - 1, |l| l.last_cell_was_wrapped())
-                    .unwrap_or(false);
-            let has_http = frame_row
-                .cells
-                .windows(4)
-                .any(|w| w.iter().map(|c| c.ch).eq("http".chars().map(|c| c as u32)));
-            // The rest of a URL a program broke at the edge of the row before.
-            if continues || has_http || self.may_hold_url_tail(row) {
-                for (a, b) in self.detected_link_cols(row) {
-                    for c in a..=b.min(cols as usize - 1) {
-                        frame_row.cells[c].flags |= cell_flags::LINK;
-                    }
-                }
-            }
-            // Paths the host confirmed (there is never one before the host
-            // has confirmed something).
-            if !self.path_links.is_empty()
-                && (continues
-                    || frame_row
-                        .cells
-                        .iter()
-                        .any(|c| c.ch == '/' as u32 || c.ch == '.' as u32)
-                    || self.may_hold_path_tail(row))
-            {
-                for (a, b) in self.path_link_cols(row) {
-                    for c in a..=b.min(cols as usize - 1) {
-                        frame_row.cells[c].flags |= cell_flags::LINK;
-                    }
-                }
-            }
-            for (_, c, cell) in overlay.cells.iter().filter(|(pr, _, _)| *pr == r as usize) {
-                if *c < cols as usize {
-                    frame_row.cells[*c] = self.draw_cell(
-                        &palette,
-                        reverse_video,
-                        &cell.attrs,
-                        &cell.text,
-                        false,
-                        false,
-                        false,
-                        &mut links,
-                        &mut extra,
-                    );
-                }
-            }
-            frame_row.extra = extra;
-            frame_row.images = self.image_runs(image_cells, &mut images);
-            out.push(frame_row);
+                &mut images,
+            ));
         }
 
-        self.frame_seqno = self.term.current_seqno();
-        self.frame_top = Some(top);
-        self.frame_alt = alt;
-        self.frame_cursor = Some(cursor);
-        self.predicted_rows = predicted;
-        self.full_damage = false;
+        if !previewing {
+            self.frame_seqno = self.term.current_seqno();
+            self.frame_top = Some(top);
+            self.frame_alt = alt;
+            self.frame_cursor = Some(cursor);
+            self.predicted_rows = predicted;
+            self.full_damage = false;
+        } else {
+            // Keep full_damage armed while previewing so any subsequent update or exit
+            // repaints every authoritative row cleanly.
+            self.full_damage = true;
+        }
         let (shape, blinking) = match c.shape {
             CursorShape::Default => (0, false),
             CursorShape::BlinkingBlock => (0, true),
@@ -1874,7 +1862,7 @@ impl Terminal {
             CursorShape::BlinkingBar => (2, true),
             CursorShape::SteadyBar => (2, false),
         };
-        Frame {
+        let frame = Frame {
             cols,
             rows,
             full,
@@ -1894,7 +1882,134 @@ impl Terminal {
             background: rgb_u32(palette::from_tuple(palette.background)),
             images,
             marks: std::mem::take(&mut self.marks),
+        };
+        if let Some((pcols, prows)) = preview_target {
+            preview::project_frame(frame, history_above, pcols, prows, alt, blank)
+        } else {
+            frame
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn encode_frame_row(
+        &mut self,
+        row: StableRowIndex,
+        screen_row: u16,
+        cols: u16,
+        palette: &ColorPalette,
+        reverse_video: bool,
+        blank: DrawCell,
+        sel: &Option<select::Range>,
+        overlay: Option<&predict::Overlay>,
+        links: &mut Vec<String>,
+        images: &mut Vec<DecodedImage>,
+    ) -> FrameRow {
+        let mut frame_row = FrameRow {
+            row: screen_row,
+            ..FrameRow::default()
+        };
+        frame_row.cells = vec![blank; cols as usize];
+        let mut image_cells: Vec<(usize, Vec<wezterm_term::image::ImageCell>)> = Vec::new();
+        let mut extra = Vec::new();
+        let wrapped = self
+            .with_line(row, |line| {
+                for cell in line.visible_cells() {
+                    let idx = cell.cell_index();
+                    if idx >= cols as usize {
+                        break;
+                    }
+                    let width = cell.width().max(1);
+                    let selected = sel.as_ref().is_some_and(|s| s.contains(row, idx, width));
+                    let matched = self
+                        .found
+                        .is_some_and(|f| select::in_range((f.0, f.1), (f.2, f.3), row, idx));
+                    let d = self.draw_cell(
+                        palette,
+                        reverse_video,
+                        cell.attrs(),
+                        cell.str(),
+                        width > 1,
+                        selected,
+                        matched,
+                        links,
+                        &mut extra,
+                    );
+                    frame_row.cells[idx] = d;
+                    for w in 1..width {
+                        if idx + w < cols as usize {
+                            let mut spacer = d;
+                            spacer.ch = ' ' as u32;
+                            spacer.extra = 0;
+                            spacer.flags = (d.flags & !cell_flags::WIDE) | cell_flags::SPACER;
+                            frame_row.cells[idx + w] = spacer;
+                        }
+                    }
+                    if let Some(imgs) = cell.attrs().images() {
+                        image_cells.push((idx, imgs));
+                    }
+                }
+                line.last_cell_was_wrapped()
+            })
+            .unwrap_or(false);
+        frame_row.wrapped = wrapped;
+        // Links nobody declared: detected URLs draw as links (V34),
+        // looked for only in the rows this frame carries.
+        let continues = wrapped
+            || self
+                .with_line(row - 1, |l| l.last_cell_was_wrapped())
+                .unwrap_or(false);
+        let has_http = frame_row
+            .cells
+            .windows(4)
+            .any(|w| w.iter().map(|c| c.ch).eq("http".chars().map(|c| c as u32)));
+        // The rest of a URL a program broke at the edge of the row before.
+        if continues || has_http || self.may_hold_url_tail(row) {
+            for (a, b) in self.detected_link_cols(row) {
+                for c in a..=b.min(cols as usize - 1) {
+                    frame_row.cells[c].flags |= cell_flags::LINK;
+                }
+            }
+        }
+        // Paths the host confirmed (there is never one before the host
+        // has confirmed something).
+        if !self.path_links.is_empty()
+            && (continues
+                || frame_row
+                    .cells
+                    .iter()
+                    .any(|c| c.ch == '/' as u32 || c.ch == '.' as u32)
+                || self.may_hold_path_tail(row))
+        {
+            for (a, b) in self.path_link_cols(row) {
+                for c in a..=b.min(cols as usize - 1) {
+                    frame_row.cells[c].flags |= cell_flags::LINK;
+                }
+            }
+        }
+        if let Some(overlay) = overlay {
+            for (_, c, cell) in overlay
+                .cells
+                .iter()
+                .filter(|(pr, _, _)| *pr == screen_row as usize)
+            {
+                if *c < cols as usize {
+                    frame_row.cells[*c] = self.draw_cell(
+                        palette,
+                        reverse_video,
+                        &cell.attrs,
+                        &cell.text,
+                        false,
+                        false,
+                        false,
+                        links,
+                        &mut extra,
+                    );
+                }
+            }
+        }
+        frame_row.extra = extra;
+        frame_row.images = self.image_runs(image_cells, images);
+        frame_row
     }
 
     /// The images on one row's cells as runs: one per image and stretch of

@@ -799,6 +799,33 @@ pub unsafe extern "C" fn mp_term_resize(t: *const MpTerm, cols: u16, rows: u16) 
     });
 }
 
+/// Projects rendered frames to `(cols, rows)` without resizing the underlying
+/// terminal buffer.
+///
+/// # Safety
+/// `t` live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mp_term_set_preview_size(t: *const MpTerm, cols: u16, rows: u16) {
+    let t = term!(t);
+    guard((), || match t {
+        MpTerm::Pane(p) => p.set_preview_size(cols, rows),
+        MpTerm::Bare(_) => t.with(|term| term.set_preview_size(cols, rows)),
+    });
+}
+
+/// Clears any active transition preview size so frames reflect the authoritative grid.
+///
+/// # Safety
+/// `t` live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mp_term_clear_preview_size(t: *const MpTerm) {
+    let t = term!(t);
+    guard((), || match t {
+        MpTerm::Pane(p) => p.clear_preview_size(),
+        MpTerm::Bare(_) => t.with(|term| term.clear_preview_size()),
+    });
+}
+
 /// The next frame, copied (free with [`mp_frame_free`]): the one the
 /// terminal's thread published if it waits (then what changed after it is
 /// framed now and left for [`mp_term_take_frame`]), else what changed since

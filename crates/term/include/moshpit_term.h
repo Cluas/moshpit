@@ -190,6 +190,9 @@ bool mp_term_push_mark(const MpTerm *_Nonnull t, uint32_t code, int64_t arg);
 /// The view's size in cells. An opened terminal's grid follows at once and
 /// the core hears of it; a local one's follows after the bytes pushed so far.
 void mp_term_resize(const MpTerm *_Nonnull t, uint16_t cols, uint16_t rows);
+/// Non-destructive transition preview projection for keyboard/orientation changes.
+void mp_term_set_preview_size(const MpTerm *_Nonnull t, uint16_t cols, uint16_t rows);
+void mp_term_clear_preview_size(const MpTerm *_Nonnull t);
 /// Forgets a half-read sequence (a reconnect); a local terminal after the
 /// bytes pushed so far.
 void mp_term_discard_pending_input(const MpTerm *_Nonnull t);
