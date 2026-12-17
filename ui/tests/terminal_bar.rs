@@ -606,3 +606,52 @@ fn the_breadcrumb_hugs_its_segments() {
     );
     channel.close();
 }
+
+#[test]
+fn the_transport_pill_keeps_its_transport_label_while_reconnecting_and_offline() {
+    let (mut app, channel, _) = phone();
+    let mut ssh_chrome = chrome();
+    ssh_chrome["mosh"] = json!(false);
+    ssh_chrome["pill"] = json!("ssh");
+    ssh_chrome["state"] = json!("live");
+    post(&mut app.0, &channel, &ssh_chrome.to_string());
+    app.0.wait_for("id:terminal-transport-switch").unwrap();
+    let pill_bounds = |app: &App| {
+        app.0
+            .screen()
+            .layout_nodes()
+            .into_iter()
+            .find(|n| n.test_id.as_deref() == Some("terminal-transport-switch"))
+            .unwrap()
+            .bounds
+    };
+    let live_width = pill_bounds(&app).size.width.0;
+    assert!(app.0.screen().shows("SSH"), "{:?}", app.0.screen().texts());
+
+    for link_state in ["reconnecting", "offline"] {
+        ssh_chrome["state"] = json!(link_state);
+        post(&mut app.0, &channel, &ssh_chrome.to_string());
+        common::steady(&mut app.0);
+        assert!(
+            app.0.screen().shows("SSH"),
+            "{link_state}: {:?}",
+            app.0.screen().texts()
+        );
+        assert!(
+            !app.0.screen().shows("reconnecting"),
+            "{link_state}: {:?}",
+            app.0.screen().texts()
+        );
+        assert!(
+            !app.0.screen().shows("offline"),
+            "{link_state}: {:?}",
+            app.0.screen().texts()
+        );
+        let width = pill_bounds(&app).size.width.0;
+        assert!(
+            (width - live_width).abs() < 0.01,
+            "{link_state}: pill width jumped {live_width} -> {width}"
+        );
+    }
+    channel.close();
+}

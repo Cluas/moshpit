@@ -75,7 +75,7 @@ fn a_reconnect_shows_the_capsule_and_never_the_poster() {
     );
     app.wait_for("id:terminal-reconnect-capsule").unwrap();
     assert!(
-        app.screen().shows("Reconnecting…"),
+        !app.screen().shows("Reconnecting…"),
         "{:?}",
         app.screen().texts()
     );
@@ -93,10 +93,11 @@ fn a_reconnect_shows_the_capsule_and_never_the_poster() {
     );
     // The kept frame stays in its slot under the veil.
     assert_eq!(natives.count("moshpit/terminal"), 1);
-    // The capsule: 32 tall, centered over the pane, near its top.
+    // The capsule: 32x32 circular badge while reconnecting, centered over the pane, near its top.
     let (_, pane) = bounds(&app, "terminal-pane-area").unwrap();
     let (_, capsule) = bounds(&app, "terminal-reconnect-capsule").unwrap();
     assert_eq!(capsule.size.height.0, 32.0);
+    assert_eq!(capsule.size.width.0, 32.0);
     let middle = capsule.origin.x.0 + capsule.size.width.0 / 2.0;
     let pane_middle = pane.origin.x.0 + pane.size.width.0 / 2.0;
     assert!(

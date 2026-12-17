@@ -264,17 +264,23 @@ pub(crate) fn chrome_text(token: TextToken, content: impl IntoReactive<SharedStr
     )
 }
 
-/// What a status capsule says over a cover (`ReconnectVeil.label`, in the
-/// design's words): an ended session says so; with nothing being
-/// attempted the phone waits for a network; otherwise it reconnects.
-pub(crate) fn capsule_label(state: LinkState, ended: bool) -> String {
+/// What a status capsule says over a cover (`ReconnectVeil.label`): an ended
+/// session says so, and with nothing being attempted the phone waits for a
+/// network; while reconnecting/connecting, the capsule stays icon-only.
+pub(crate) fn capsule_label(state: LinkState, ended: bool) -> Option<String> {
     if ended {
-        t!("Session ended")
+        Some(t!("Session ended"))
     } else if state == LinkState::Offline {
-        t!("Waiting for network…")
+        Some(t!("Waiting for network…"))
     } else {
-        t!("Reconnecting…")
+        None
     }
+}
+
+/// What screen readers announce for the status capsule even when visual words
+/// are omitted while reconnecting.
+fn capsule_a11y(state: LinkState, ended: bool) -> String {
+    capsule_label(state, ended).unwrap_or_else(|| t!("Reconnecting…"))
 }
 
 /// What leads a status capsule's words: the spinner while something is
@@ -287,19 +293,24 @@ fn capsule_status(state: LinkState, ended: bool) -> Status {
     }
 }
 
-/// A status capsule (§4.19): glass, 32 tall, the status's dot (or the
-/// spinner) and the words in `text-subhead`. A change of words rises 4 pt
-/// into place as it fades in (`fast`).
-fn status_capsule(lead: Memo<Status>, label: Memo<String>, still: Memo<bool>) -> View {
+/// A status capsule (§4.19): glass, 32 tall, compact icon-only circle while
+/// reconnecting, or padded dot + `text-subhead` words when stopped/ended.
+/// A change of words rises 4 pt into place as it fades in (`fast`).
+fn status_capsule(
+    lead: Memo<Status>,
+    label: Memo<Option<String>>,
+    a11y: Memo<String>,
+    still: Memo<bool>,
+) -> View {
     let reduced = reduce_motion();
     let first = stored(true);
     view()
         .relative()
         .flex_row()
         .items_center()
-        .gap(px(8.0))
+        .justify_center()
         .h(px(CAPSULE_HEIGHT))
-        .px(px(14.0))
+        .min_w(px(CAPSULE_HEIGHT))
         .rounded_full()
         .border_curve(BorderCurve::Continuous)
         // The bar's capsules' look (UI-DESIGN §6.3, the mockup's
@@ -309,29 +320,37 @@ fn status_capsule(lead: Memo<Status>, label: Memo<String>, still: Memo<bool>) ->
         .bg(move || token("chrome"))
         .border(px(0.5))
         .border_color(move || token("border-strong"))
+        .label(move || a11y.get())
         .child(dynamic(move || {
             let status = lead.get();
-            untracked(move || status_dot(status).into_element())
-        }))
-        .child(dynamic(move || {
             let label = label.get();
             let changed = !first.replace(false);
-            untracked(move || {
-                let mut words = view().child(
-                    chrome_text(TextToken::Subhead, label)
-                        .number_of_lines(1u32)
-                        .text_color(move || token("foreground")),
-                );
-                // A switch's capsule changes its words at once.
-                if changed && !reduced && !still.get_untracked() {
-                    let rise = MotionSpec::new(
-                        KeyframeTiming::new(Duration::Fast.nominal_ms()).easing(ENTER),
-                    )
-                    .values(MotionChannel::Opacity, [0.0, 1.0])
-                    .values(MotionChannel::TranslateY, [distance::RISE, 0.0]);
-                    words = words.bind_motion(&motion().entering(rise));
+            untracked(move || match label {
+                None => status_dot(status).into_element(),
+                Some(text) => {
+                    let mut words = view().child(
+                        chrome_text(TextToken::Subhead, text)
+                            .number_of_lines(1u32)
+                            .text_color(move || token("foreground")),
+                    );
+                    // A switch's capsule changes its words at once.
+                    if changed && !reduced && !still.get_untracked() {
+                        let rise = MotionSpec::new(
+                            KeyframeTiming::new(Duration::Fast.nominal_ms()).easing(ENTER),
+                        )
+                        .values(MotionChannel::Opacity, [0.0, 1.0])
+                        .values(MotionChannel::TranslateY, [distance::RISE, 0.0]);
+                        words = words.bind_motion(&motion().entering(rise));
+                    }
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .px(px(14.0))
+                        .child(status_dot(status))
+                        .child(words)
+                        .into_element()
                 }
-                words.into_element()
             })
         }))
 }
@@ -358,11 +377,15 @@ fn veil_view(ctx: Ctx) -> AnyElement {
         let (state, ended) = said.get();
         capsule_label(state, ended)
     });
+    let a11y = computed(move || {
+        let (state, ended) = said.get();
+        capsule_a11y(state, ended)
+    });
     let still = {
         let ctx = ctx.clone();
         computed(move || ctx.still())
     };
-    let mut capsule = status_capsule(lead, label, still)
+    let mut capsule = status_capsule(lead, label, a11y, still)
         .mt(px(VEIL_TOP))
         .test_id("terminal-reconnect-capsule");
     // A switch's capsule is there at once, as its veil is.

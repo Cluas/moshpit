@@ -472,7 +472,7 @@ fn a_first_connect_has_no_cover_and_a_reconnect_only_the_veil() {
     );
     app.wait_for("id:terminal-reconnect-veil").unwrap();
     app.wait_for("id:terminal-reconnect-capsule").unwrap();
-    assert!(app.screen().shows("Reconnecting…"));
+    assert!(!app.screen().shows("Reconnecting…"));
     // Nothing being attempted: the phone waits for a network; an ended
     // session says so.
     show(
@@ -1332,7 +1332,7 @@ fn health_card_jump_host_picks_udp_route_inline_and_shows_switching_pill() {
     );
     assert_eq!(next_intent(&heard), json!({"ev": "diagnostics-dismiss"}));
 
-    // Optimistic pill feedback shows `mosh…` immediately without 500 ms debounce.
+    // Optimistic pill feedback shows the target transport `mosh` immediately (with spinner).
     show(
         &mut app,
         &channel,
@@ -1345,7 +1345,7 @@ fn health_card_jump_host_picks_udp_route_inline_and_shows_switching_pill() {
             }),
         ),
     );
-    app.wait_for("text:mosh…").unwrap();
+    app.wait_for("text:mosh").unwrap();
 
     // While a switch is in flight, reopening the card locks Switch to prevent double triggers.
     show(

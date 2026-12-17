@@ -16,8 +16,6 @@
 //! no ＋ of its own. The colors are tokens: the page is light on a light
 //! terminal theme ([`crate::screen::Params::terminal`]).
 
-use std::time::Duration;
-
 use nsh_core::prelude::*;
 
 use super::{
@@ -340,16 +338,12 @@ fn pill_status(kind: PillKind, state: LinkState) -> Status {
     }
 }
 
-/// How long a dropped state must stand before the capsule's word says so:
-/// 500 ms lets transient handshakes stay calm while giving 0.5 s status
-/// clarity on real stalls or drops.
-const LABEL_DEBOUNCE: Duration = Duration::from_millis(500);
-
-/// The transport capsule (`TransportPill`, StatusCapsule): the dot follows
-/// the link at once; the word and surface tint distinguish live, roaming /
-/// reconnecting, and offline within 500 ms. A press opens the unified
-/// connection health card when enabled (or asks to switch SSH ⇄ mosh);
-/// held, opens diagnostics.
+/// The transport capsule (`TransportPill`, StatusCapsule): the word always
+/// names the transport (`SSH` or `mosh`) so the top bar never jumps width;
+/// the leading dot/spinner and surface tint distinguish live, roaming /
+/// reconnecting, and offline. VoiceOver still announces the full link state.
+/// A press opens the unified connection health card when enabled (or asks to
+/// switch SSH ⇄ mosh); held, opens diagnostics.
 fn pill(ctx: Ctx) -> AnyElement {
     let kind = {
         let ctx = ctx.clone();
@@ -359,40 +353,29 @@ fn pill(ctx: Ctx) -> AnyElement {
         let ctx = ctx.clone();
         computed(move || ctx.chrome.with(|c| c.state))
     };
-    // The state the word shows, lagging a drop by LABEL_DEBOUNCE.
-    let shown = signal(LinkState::Live);
-    let pending = stored(None::<Spawned<()>>);
-    effect(move || {
-        let state = state.get();
-        if let Some(timer) = pending.replace(None) {
-            timer.cancel();
-        }
-        match state {
-            LinkState::Live | LinkState::Connecting => shown.set(state),
-            LinkState::Reconnecting | LinkState::Offline => {
-                pending.replace(Some(set_timeout(LABEL_DEBOUNCE, move || shown.set(state))));
-            }
-        }
-    });
     let switching_to = {
         let ctx = ctx.clone();
         computed(move || ctx.chrome.with(|c| c.switching_to))
     };
     let word = computed(move || {
-        if let Some(target) = switching_to.get() {
-            return format!("{}…", pill_word(target));
-        }
-        match shown.get() {
-            LinkState::Offline => t!("offline"),
-            LinkState::Reconnecting => t!("reconnecting"),
-            _ => pill_word(kind.get()).to_owned(),
-        }
+        let target = switching_to.get().unwrap_or_else(|| kind.get());
+        pill_word(target).to_owned()
     });
     let visual_state = computed(move || {
         if switching_to.get().is_some() {
             LinkState::Connecting
         } else {
             state.get()
+        }
+    });
+    let a11y_label = computed(move || {
+        let transport = word.get();
+        match visual_state.get() {
+            LinkState::Live => transport,
+            LinkState::Connecting | LinkState::Reconnecting => {
+                format!("{transport}, {}", t!("reconnecting"))
+            }
+            LinkState::Offline => format!("{transport}, {}", t!("offline")),
         }
     });
     let mosh = {
@@ -439,7 +422,7 @@ fn pill(ctx: Ctx) -> AnyElement {
         })
         .gap(px(6.0))
         .role(AccessibilityRole::Button)
-        .label(move || word.get())
+        .label(move || a11y_label.get())
         .hint(move || {
             if health_card.get() {
                 t!("Shows connection health and transport options")
