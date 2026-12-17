@@ -737,7 +737,7 @@ struct TerminalScreen: View {
         .photosPicker(isPresented: $photoPickerPresented,
                       selection: $photoSelection,
                       maxSelectionCount: 10,
-                      matching: .images)
+                      matching: .any(of: [.images, .videos]))
         .appFullScreenCover(isPresented: $showCamera) {
             // Full screen, not a sheet — the camera IS a full-screen surface,
             // and UIImagePickerController inside a medium sheet misplaces its
@@ -1598,17 +1598,24 @@ struct TerminalScreen: View {
 
     // MARK: - Image attachment
 
-    /// Load the picked items' bytes and start the process → upload flow.
-    /// `loadTransferable(type: Data.self)` hands over the original file bytes
-    /// (HEIC included) without a photo-library permission prompt — PHPicker
-    /// runs out of process and only the selection crosses back.
+    /// Load the picked items' bytes (or video temp URL) and start the process → upload flow.
+    /// `loadTransferable` hands over the original asset without a photo-library
+    /// permission prompt — PHPicker runs out of process and only the selection
+    /// crosses back.
     private func beginImageAttachment(_ items: [PhotosPickerItem]) {
         guard let controller = makeImageAttachmentController() else { return }
         Task {
-            var picked: [Data] = []
+            var picked: [PickedAttachment] = []
             for item in items {
+                let isVideo = item.supportedContentTypes.contains { $0.conforms(to: .movie) }
+                    && !item.supportedContentTypes.contains { $0.conforms(to: .image) }
+                if isVideo,
+                   let video = try? await item.loadTransferable(type: VideoAttachmentTransferable.self) {
+                    picked.append(.videoFile(video.url, ext: video.ext))
+                    continue
+                }
                 if let data = try? await item.loadTransferable(type: Data.self) {
-                    picked.append(data)
+                    picked.append(.imageData(data))
                 }
             }
             guard !picked.isEmpty else {
@@ -1616,7 +1623,7 @@ struct TerminalScreen: View {
                 UINotificationFeedbackGenerator().notificationOccurred(.warning)
                 return
             }
-            controller.start(pickedData: picked)
+            controller.start(picked: picked)
         }
     }
 

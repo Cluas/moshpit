@@ -205,6 +205,14 @@ final class BorrowedHost: HostConnection {
         }
     }
 
+    func uploadFileToUploadsDirectory(_ localURL: URL, named filename: String,
+                                      progress: (@Sendable (Double) -> Void)?) async throws -> String {
+        let relay = ProgressRelay(progress)
+        return try await core(writing: true, stop: { relay.stop() }) {
+            try await $0.uploadFileToUploadsDirectory(local: localURL.path, filename: filename, progress: relay)
+        }
+    }
+
     // MARK: Calling the core
 
     /// `work`'s answer, on the connection bound to a token of its own that

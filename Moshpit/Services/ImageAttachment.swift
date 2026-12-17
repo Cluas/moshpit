@@ -1,3 +1,5 @@
+import AVFoundation
+import CoreTransferable
 import Foundation
 import ImageIO
 import Observation
@@ -128,6 +130,39 @@ enum ImageAttachmentPipeline {
         return "IMG-\(formatter.string(from: date))-\(suffix).\(ext)"
     }
 
+    /// `VID-20260815-142033-a3f2.mp4` — sortable, collision-free, and free of
+    /// the local photo-library name.
+    static func videoFilename(date: Date = Date(),
+                              suffix: String = Self.randomSuffix(),
+                              ext: String = "mp4") -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        return "VID-\(formatter.string(from: date))-\(suffix).\(sanitizedVideoExtension(ext))"
+    }
+
+    static func sanitizedVideoExtension(_ ext: String) -> String {
+        let cleaned = ext.trimmingCharacters(in: CharacterSet(charactersIn: ". ")).lowercased()
+        guard (1...8).contains(cleaned.count),
+              cleaned.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else {
+            return "mp4"
+        }
+        return cleaned
+    }
+
+    static func videoThumbnail(at url: URL,
+                               maxSize: CGSize = CGSize(width: 176, height: 176)) -> UIImage? {
+        let asset = AVURLAsset(url: url)
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = maxSize
+        var actualTime: CMTime = .zero
+        guard let cgImage = try? generator.copyCGImage(at: .zero, actualTime: &actualTime) else {
+            return nil
+        }
+        return UIImage(cgImage: cgImage)
+    }
+
     static func randomSuffix() -> String {
         String(format: "%04x", UInt16.random(in: .min ... .max))
     }
@@ -212,6 +247,29 @@ enum ClipboardImageReader {
     }
 }
 
+enum PickedAttachment: Sendable {
+    case imageData(Data)
+    case videoFile(URL, ext: String)
+}
+
+struct VideoAttachmentTransferable: Transferable {
+    let url: URL
+    let ext: String
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .movie) { received in
+            let ext = ImageAttachmentPipeline.sanitizedVideoExtension(received.file.pathExtension)
+            let copyURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("moshpit-picked-\(UUID().uuidString).\(ext)")
+            if FileManager.default.fileExists(atPath: copyURL.path) {
+                try? FileManager.default.removeItem(at: copyURL)
+            }
+            try FileManager.default.copyItem(at: received.file, to: copyURL)
+            return Self(url: copyURL, ext: ext)
+        }
+    }
+}
+
 // MARK: - Upload transport seam
 
 /// What the attachment flow needs from a transport: one call that lands bytes
@@ -223,6 +281,21 @@ protocol FileUploader: Sendable {
         _ data: Data,
         named filename: String,
         progress: (@Sendable (Double) -> Void)?) async throws -> String
+
+    func uploadFileToUploadsDirectory(
+        _ localURL: URL,
+        named filename: String,
+        progress: (@Sendable (Double) -> Void)?) async throws -> String
+}
+
+extension FileUploader {
+    func uploadFileToUploadsDirectory(
+        _ localURL: URL,
+        named filename: String,
+        progress: (@Sendable (Double) -> Void)?) async throws -> String {
+        let data = try Data(contentsOf: localURL)
+        return try await uploadToUploadsDirectory(data, named: filename, progress: progress)
+    }
 }
 
 // MARK: - Controller
@@ -272,22 +345,52 @@ final class ImageAttachmentController {
     /// because a pure-mosh session dials an SSH connection on demand (the
     /// session has none to reuse). A throw here lands in `.failed` with the
     /// transport's own user-facing message.
+    private enum PreparedPayload {
+        case data(Data)
+        case file(URL)
+    }
+
+    private struct PreparedItem {
+        let filename: String
+        let byteCount: Int
+        let payload: PreparedPayload
+    }
+
     @ObservationIgnored private let uploaderProvider: () async throws -> any FileUploader
     @ObservationIgnored private var work: Task<Void, Never>?
     @ObservationIgnored private let flow = ImageAttachmentsHandle()
-    /// Processed images held for retry — a failed upload shouldn't re-run
+    /// Processed items held for retry — a failed upload shouldn't re-run
     /// the pipeline, and the model never re-uploads the files that landed.
-    @ObservationIgnored private var processed: [ImageAttachmentPipeline.Processed] = []
+    @ObservationIgnored private var prepared: [PreparedItem] = []
+    @ObservationIgnored private var tempFileURLs: [URL] = []
 
     init(uploaderProvider: @escaping () async throws -> any FileUploader) {
         self.uploaderProvider = uploaderProvider
     }
 
+    deinit {
+        for url in tempFileURLs {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    private func cleanupTempFiles() {
+        for url in tempFileURLs {
+            try? FileManager.default.removeItem(at: url)
+        }
+        tempFileURLs.removeAll()
+    }
+
     /// Kick off processing + upload for the picked images. UI state flows
     /// through `phase`; the caller only comes back for `insertText()`.
     func start(pickedData: [Data]) {
+        start(picked: pickedData.map { .imageData($0) })
+    }
+
+    /// Kick off processing + upload for picked images and/or video files.
+    func start(picked: [PickedAttachment]) {
         work = Task { [weak self] in
-            await self?.run(pickedData: pickedData)
+            await self?.run(picked: picked)
         }
     }
 
@@ -303,6 +406,7 @@ final class ImageAttachmentController {
 
     func cancel() {
         work?.cancel()
+        cleanupTempFiles()
     }
 
     /// The paste payload — nil until every upload landed. `style` follows
@@ -329,27 +433,51 @@ final class ImageAttachmentController {
         }
     }
 
-    private func run(pickedData: [Data]) async {
+    private func run(picked: [PickedAttachment]) async {
+        for case .videoFile(let url, _) in picked {
+            tempFileURLs.append(url)
+        }
         do {
-            // Process off the main actor — ImageIO decode of a 48MP photo is
-            // real work — then upload one at a time (the model's rule).
-            var items: [ImageAttachmentPipeline.Processed] = []
-            for raw in pickedData {
+            // Process off the main actor — ImageIO decode of a 48MP photo or
+            // AVFoundation first-frame extraction is real work — then upload one
+            // at a time (the model's rule).
+            var items: [(PreparedItem, UIImage?)] = []
+            for entry in picked {
                 try Task.checkCancellation()
-                let item = try await Task.detached(priority: .userInitiated) {
-                    try ImageAttachmentPipeline.process(raw)
+                let preparedEntry: (PreparedItem, UIImage?) = try await Task.detached(priority: .userInitiated) {
+                    switch entry {
+                    case .imageData(let raw):
+                        let processed = try ImageAttachmentPipeline.process(raw)
+                        let thumb = UIImage(data: processed.data)?
+                            .preparingThumbnail(of: CGSize(width: 88, height: 88))
+                        return (
+                            PreparedItem(filename: processed.filename,
+                                         byteCount: processed.data.count,
+                                         payload: .data(processed.data)),
+                            thumb
+                        )
+                    case .videoFile(let url, let ext):
+                        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize)
+                            ?? ((try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0)
+                        let thumb = ImageAttachmentPipeline.videoThumbnail(at: url)
+                        return (
+                            PreparedItem(filename: ImageAttachmentPipeline.videoFilename(ext: ext),
+                                         byteCount: size,
+                                         payload: .file(url)),
+                            thumb
+                        )
+                    }
                 }.value
-                items.append(item)
+                items.append(preparedEntry)
             }
-            processed = items
-            attachments = items.map { item in
-                Attachment(thumbnail: UIImage(data: item.data)?
-                               .preparingThumbnail(of: CGSize(width: 88, height: 88)),
-                           byteCount: item.data.count)
+            prepared = items.map(\.0)
+            attachments = items.map { item, thumb in
+                Attachment(thumbnail: thumb, byteCount: item.byteCount)
             }
-            flow.processed(sizes: items.map { UInt64($0.data.count) })
+            flow.processed(sizes: prepared.map { UInt64($0.byteCount) })
             sync()
         } catch is CancellationError {
+            cleanupTempFiles()
             return  // the overlay is already gone; nothing to show
         } catch {
             flow.failed(why: error.localizedDescription)
@@ -368,17 +496,24 @@ final class ImageAttachmentController {
                 sync()
                 try Task.checkCancellation()
                 let index = Int(next)
-                guard index < processed.count else { break }
-                let item = processed[index]
-                let path = try await uploader.uploadToUploadsDirectory(
-                    item.data, named: item.filename,
-                    progress: { [weak self] fraction in
-                        Task { @MainActor [weak self] in
-                            // The model never goes back past a later report.
-                            _ = self?.flow.progress(index: next, fraction: fraction)
-                            self?.sync()
-                        }
-                    })
+                guard index < prepared.count else { break }
+                let item = prepared[index]
+                let reportProgress: @Sendable (Double) -> Void = { [weak self] fraction in
+                    Task { @MainActor [weak self] in
+                        // The model never goes back past a later report.
+                        _ = self?.flow.progress(index: next, fraction: fraction)
+                        self?.sync()
+                    }
+                }
+                let path: String
+                switch item.payload {
+                case .data(let data):
+                    path = try await uploader.uploadToUploadsDirectory(
+                        data, named: item.filename, progress: reportProgress)
+                case .file(let url):
+                    path = try await uploader.uploadFileToUploadsDirectory(
+                        url, named: item.filename, progress: reportProgress)
+                }
                 if flow.landed(index: next, path: path) {
                     let paths = flow.remotePaths().compactMap { $0 }
                     if let numbers = onReady?(paths) {
@@ -388,7 +523,11 @@ final class ImageAttachmentController {
                 sync()
             }
             sync()
+            if case .ready = phase {
+                cleanupTempFiles()
+            }
         } catch is CancellationError {
+            cleanupTempFiles()
             // The overlay is already gone; nothing to show.
         } catch {
             flow.failed(why: error.localizedDescription)

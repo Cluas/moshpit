@@ -1852,6 +1852,13 @@ public protocol BorrowedSshProtocol: AnyObject, Sendable {
     func sftpWrite(remote: String, data: Data, permissions: UInt32) async throws 
     
     /**
+     * Streams local file `local` into `~/.moshpit/uploads/<filename>`
+     * (directory 700, file 600) over SFTP, or exec channels without SFTP,
+     * returning the absolute remote path.
+     */
+    func uploadFileToUploadsDirectory(local: String, filename: String, progress: TransferProgress?) async throws  -> String
+    
+    /**
      * `data` into `~/.moshpit/uploads/<filename>` (directory 700, file
      * 600) over SFTP, or over exec channels on a host without it; the
      * absolute remote path (what an image attachment types into the pane).
@@ -2167,6 +2174,28 @@ open func sftpWrite(remote: String, data: Data, permissions: UInt32)async throws
             completeFunc: ffi_moshpit_ffi_rust_future_complete_void,
             freeFunc: ffi_moshpit_ffi_rust_future_free_void,
             liftFunc: { $0 },
+            errorHandler: FfiConverterTypeBorrowFailure_lift
+        )
+}
+    
+    /**
+     * Streams local file `local` into `~/.moshpit/uploads/<filename>`
+     * (directory 700, file 600) over SFTP, or exec channels without SFTP,
+     * returning the absolute remote path.
+     */
+open func uploadFileToUploadsDirectory(local: String, filename: String, progress: TransferProgress?)async throws  -> String  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_moshpit_ffi_fn_method_borrowedssh_upload_file_to_uploads_directory(
+                    self.uniffiCloneHandle(),
+                    FfiConverterString.lower(local),FfiConverterString.lower(filename),FfiConverterOptionTypeTransferProgress.lower(progress)
+                )
+            },
+            pollFunc: ffi_moshpit_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_moshpit_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_moshpit_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterString.lift,
             errorHandler: FfiConverterTypeBorrowFailure_lift
         )
 }
@@ -33191,6 +33220,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_moshpit_ffi_checksum_method_borrowedssh_sftp_write() != 896) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_moshpit_ffi_checksum_method_borrowedssh_upload_file_to_uploads_directory() != 29200) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_moshpit_ffi_checksum_method_borrowedssh_upload_to_uploads_directory() != 29662) {

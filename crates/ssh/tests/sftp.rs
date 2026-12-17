@@ -750,3 +750,58 @@ async fn the_preview_session_is_reused() {
     assert!(fresh.is_alive());
     fresh.stat("f").await.unwrap();
 }
+
+/// Video and screen-recording attachments stream from disk into `~/.moshpit/uploads`
+/// over SFTP (and exec when SFTP is unavailable) with mode 0600 and monotonic progress.
+#[tokio::test]
+async fn file_upload_to_uploads_directory_streams_over_sftp_and_exec() {
+    let local = std::env::temp_dir().join(format!("moshpit-vid-test-{}.mp4", std::process::id()));
+    let payload = noise(ExecUploadPlan::CHUNK_BYTES * 2 + 1234, 19);
+    std::fs::write(&local, &payload).unwrap();
+
+    // SFTP path
+    let sftp_host = Host::start(Bench::default()).await;
+    let sftp_ssh = connect(&sftp_host).await;
+    let mut sftp_progress = Vec::new();
+    let remote = sftp_ssh
+        .upload_file_to_uploads_directory(&local, "VID-1.mp4", &mut |f| {
+            sftp_progress.push(f);
+            true
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        remote,
+        sftp_host
+            .home
+            .join(".moshpit/uploads/VID-1.mp4")
+            .to_string_lossy()
+    );
+    assert!(std::fs::read(&remote).unwrap() == payload);
+    assert_eq!(mode(std::path::Path::new(&remote)), 0o600);
+    assert_eq!(sftp_progress.last().copied(), Some(1.0));
+    assert!(sftp_progress.windows(2).all(|w| w[0] <= w[1]));
+
+    // Exec fallback path
+    let exec_host = Host::start(Bench {
+        sftp: false,
+        shell_commands: true,
+        ..Default::default()
+    })
+    .await;
+    let exec_ssh = connect(&exec_host).await;
+    let mut exec_progress = Vec::new();
+    let exec_remote = exec_ssh
+        .upload_file_to_uploads_directory(&local, "VID-2.mp4", &mut |f| {
+            exec_progress.push(f);
+            true
+        })
+        .await
+        .unwrap();
+    assert!(exec_remote.ends_with("/.moshpit/uploads/VID-2.mp4"));
+    assert!(std::fs::read(&exec_remote).unwrap() == payload);
+    assert_eq!(mode(std::path::Path::new(&exec_remote)), 0o600);
+    assert_eq!(exec_progress.last().copied(), Some(1.0));
+    assert!(exec_progress.windows(2).all(|w| w[0] <= w[1]));
+    let _ = std::fs::remove_file(&local);
+}
