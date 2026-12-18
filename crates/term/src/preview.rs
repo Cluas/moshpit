@@ -14,6 +14,7 @@ use crate::{CursorView, DrawCell, Frame, FrameRow, ImageRun, cell_flags};
 pub(crate) fn project_frame(
     mut base: Frame,
     history_above: Vec<FrameRow>,
+    pre_shrink_top: &[FrameRow],
     dst_cols: u16,
     dst_rows: u16,
     alt_screen: bool,
@@ -36,6 +37,7 @@ pub(crate) fn project_frame(
         project_same_width(
             &src_view,
             &history_above,
+            pre_shrink_top,
             dst_c,
             dst_r,
             base.cursor,
@@ -306,6 +308,82 @@ fn detect_split(
     None
 }
 
+fn row_trimmed_text(row: &FrameRow) -> String {
+    let mut s = String::new();
+    for cell in &row.cells {
+        if (cell.flags & cell_flags::SPACER) != 0 {
+            continue;
+        }
+        if let Some(ch) = char::from_u32(cell.ch) {
+            s.push(ch);
+        }
+    }
+    s.trim().to_owned()
+}
+
+fn history_duplicates_screen(
+    src: &[FrameRow],
+    history_above: &[FrameRow],
+    default_bg: u32,
+) -> bool {
+    let candidates: Vec<String> = src
+        .iter()
+        .rev()
+        .filter(|row| {
+            !is_row_blank(row, default_bg) && is_horizontal_rule(row, default_bg).is_none()
+        })
+        .map(row_trimmed_text)
+        .filter(|text| text.chars().count() >= 8)
+        .take(3)
+        .collect();
+    let Some(last_line) = candidates.first() else {
+        return false;
+    };
+    let history_lines: Vec<String> = history_above
+        .iter()
+        .filter(|row| {
+            !is_row_blank(row, default_bg) && is_horizontal_rule(row, default_bg).is_none()
+        })
+        .map(row_trimmed_text)
+        .filter(|text| text.chars().count() >= 8)
+        .collect();
+    if history_lines.iter().any(|h| h == last_line) {
+        return true;
+    }
+    let matches = candidates
+        .iter()
+        .filter(|c| history_lines.iter().any(|h| h == *c))
+        .count();
+    matches >= 2
+}
+
+fn detect_rule_split(
+    rows: &[FrameRow],
+    cursor_row: Option<usize>,
+    dst_rows: usize,
+    default_bg: u32,
+) -> Option<SplitLayout> {
+    let last_non_blank = (0..rows.len())
+        .rev()
+        .find(|&r| !is_row_blank(&rows[r], default_bg))?;
+    let footer_end = match cursor_row {
+        Some(cr) if cr < rows.len() => last_non_blank.max(cr),
+        _ => last_non_blank,
+    };
+    let max_footer = dst_rows.clamp(3, 12);
+    let min_start = (footer_end + 1).saturating_sub(max_footer).max(1);
+    let footer_start =
+        (min_start..footer_end).find(|&r| is_horizontal_rule(&rows[r], default_bg).is_some())?;
+    let top_end = (0..footer_start)
+        .rev()
+        .find(|&k| !is_row_blank(&rows[k], default_bg))?;
+    Some(SplitLayout {
+        top_end,
+        footer_start,
+        footer_end,
+    })
+}
+
 fn map_cursor(
     mut cursor: CursorView,
     col: usize,
@@ -438,6 +516,7 @@ fn project_alt_screen(
 fn project_same_width(
     src: &[FrameRow],
     history_above: &[FrameRow],
+    pre_shrink_top: &[FrameRow],
     dst_cols: usize,
     dst_rows: usize,
     cursor: CursorView,
@@ -477,6 +556,34 @@ fn project_same_width(
     }
 
     // Growing vertically:
+    let duplicated_history =
+        !history_above.is_empty() && history_duplicates_screen(src, history_above, default_bg);
+    let effective_history: &[FrameRow] = if !history_above.is_empty() && !duplicated_history {
+        history_above
+    } else if !pre_shrink_top.is_empty()
+        && !history_duplicates_screen(src, pre_shrink_top, default_bg)
+    {
+        pre_shrink_top
+    } else {
+        &[]
+    };
+
+    if !effective_history.is_empty()
+        && bottom_content.is_some_and(|b| b + 1 >= src_len.saturating_sub(1))
+    {
+        let extra = dst_rows - src_len;
+        let pull = extra.min(effective_history.len());
+        let mut out = Vec::with_capacity(dst_rows);
+        let h_start = effective_history.len() - pull;
+        for row in &effective_history[h_start..] {
+            out.push(crop_or_pad_row(row, dst_cols, default_bg, blank, None).0);
+        }
+        let shift_down = out.len();
+        out.extend_from_slice(src);
+        let mapped = cursor_row.map(|r| r + shift_down);
+        return (out, map_cursor(cursor, cursor_col, mapped, dst_rows));
+    }
+
     // 1. If split (top conversation + blank gap + sticky footer), keep top at top & footer at bottom.
     if let Some(split) = detect_split(src, cursor_row, dst_rows, default_bg) {
         return assemble_split(
@@ -484,27 +591,17 @@ fn project_same_width(
         );
     }
 
-    // 2. If screen was densely filled (or cursor near bottom) and scrollback exists above,
-    //    pull up real history lines to fill the newly uncovered rows.
-    let extra = dst_rows - src_len;
-    let pull = if !history_above.is_empty()
-        && bottom_content.is_some_and(|b| b + 1 >= src_len.saturating_sub(1))
+    if duplicated_history
+        && let Some(split) = detect_rule_split(src, cursor_row, dst_rows, default_bg)
     {
-        extra.min(history_above.len())
-    } else {
-        0
-    };
-    let mut out = Vec::with_capacity(dst_rows);
-    if pull > 0 {
-        let h_start = history_above.len() - pull;
-        for row in &history_above[h_start..] {
-            out.push(crop_or_pad_row(row, dst_cols, default_bg, blank, None).0);
-        }
+        return assemble_split(
+            src, split, dst_cols, dst_rows, cursor, cursor_row, default_bg, blank,
+        );
     }
-    let shift_down = out.len();
+
+    let mut out = Vec::with_capacity(dst_rows);
     out.extend_from_slice(src);
-    let mapped = cursor_row.map(|r| r + shift_down);
-    (out, map_cursor(cursor, cursor_col, mapped, dst_rows))
+    (out, map_cursor(cursor, cursor_col, cursor_row, dst_rows))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -927,7 +1024,7 @@ mod tests {
         };
 
         // Keyboard up: shrink from 10 to 6 rows -> top stays, blank gap collapses, footer hugs bottom.
-        let shrunk = project_frame(frame.clone(), Vec::new(), 20, 6, false, blank());
+        let shrunk = project_frame(frame.clone(), Vec::new(), &[], 20, 6, false, blank());
         assert_eq!(shrunk.rows, 6);
         assert_eq!(row_text(&shrunk.changed[0]), "Assistant reply");
         assert_eq!(row_text(&shrunk.changed[1]), "Second line");
@@ -939,7 +1036,7 @@ mod tests {
         assert_eq!((shrunk.cursor.col, shrunk.cursor.row), (7, 4));
 
         // Keyboard down: grow from 10 to 13 rows -> footer pins to row 10..=12, gap expands.
-        let grown = project_frame(frame, Vec::new(), 20, 13, false, blank());
+        let grown = project_frame(frame, Vec::new(), &[], 20, 13, false, blank());
         assert_eq!(grown.rows, 13);
         assert_eq!(row_text(&grown.changed[0]), "Assistant reply");
         assert_eq!(row_text(&grown.changed[10]), "-".repeat(cols));
@@ -976,14 +1073,14 @@ mod tests {
             ..Frame::default()
         };
 
-        let grown = project_frame(frame.clone(), history, 16, 6, false, blank());
+        let grown = project_frame(frame.clone(), history, &[], 16, 6, false, blank());
         assert_eq!(
             grown.changed.iter().map(row_text).collect::<Vec<_>>(),
             vec!["hist-0", "hist-1", "line-2", "line-3", "line-4", "$ prompt"]
         );
         assert_eq!((grown.cursor.col, grown.cursor.row), (8, 5));
 
-        let shrunk = project_frame(frame, Vec::new(), 16, 2, false, blank());
+        let shrunk = project_frame(frame, Vec::new(), &[], 16, 2, false, blank());
         assert_eq!(
             shrunk.changed.iter().map(row_text).collect::<Vec<_>>(),
             vec!["line-4", "$ prompt"]
@@ -1012,15 +1109,63 @@ mod tests {
         };
 
         // Landscape: width 12 -> merges back into a single row!
-        let wide = project_frame(frame.clone(), Vec::new(), 12, 3, false, blank());
+        let wide = project_frame(frame.clone(), Vec::new(), &[], 12, 3, false, blank());
         assert_eq!(row_text(&wide.changed[0]), "你好world");
         assert_eq!((wide.cursor.col, wide.cursor.row), (9, 0));
 
         // Narrower width 5 -> "你好w" (4+1=5), "orld" -> no CJK char split!
-        let narrow = project_frame(frame, Vec::new(), 5, 3, false, blank());
+        let narrow = project_frame(frame, Vec::new(), &[], 5, 3, false, blank());
         assert_eq!(row_text(&narrow.changed[0]), "你好w");
         assert_eq!(row_text(&narrow.changed[1]), "orld");
         assert!((narrow.changed[0].cells[0].flags & cell_flags::WIDE) != 0);
         assert!((narrow.changed[0].cells[1].flags & cell_flags::SPACER) != 0);
+    }
+
+    #[test]
+    fn grow_preview_skips_duplicated_mosh_scrollback_and_docks_rule_footer() {
+        let cols = 24;
+        let history = vec![
+            make_row(0, "old top line", cols, false),
+            make_row(1, "--------------------", cols, false),
+            make_row(2, "> old input", cols, false),
+            make_row(3, "esc to cancel   auto", cols, false),
+        ];
+        let changed = vec![
+            make_row(0, "Reply line 1", cols, false),
+            make_row(1, "Reply line 2", cols, false),
+            make_row(2, "Reply line 3", cols, false),
+            make_row(3, "Reply line 4", cols, false),
+            make_row(4, "", cols, false),
+            make_row(5, "--------------------", cols, false),
+            make_row(6, "> input", cols, false),
+            make_row(7, "esc to cancel   auto", cols, false),
+        ];
+        let frame = Frame {
+            cols: cols as u16,
+            rows: 8,
+            full: true,
+            changed,
+            cursor: CursorView {
+                col: 7,
+                row: 6,
+                visible: true,
+                ..CursorView::default()
+            },
+            background: 0x101010,
+            ..Frame::default()
+        };
+
+        let grown = project_frame(frame, history, &[], cols as u16, 14, false, blank());
+        let rows: Vec<String> = grown.changed.iter().map(row_text).collect();
+        let footer_count = rows
+            .iter()
+            .filter(|line| line.as_str() == "esc to cancel   auto")
+            .count();
+        assert_eq!(footer_count, 1, "must not duplicate footer: {rows:?}");
+        assert_eq!(rows[0], "Reply line 1");
+        assert_eq!(rows[11], "--------------------");
+        assert_eq!(rows[12], "> input");
+        assert_eq!(rows[13], "esc to cancel   auto");
+        assert_eq!((grown.cursor.col, grown.cursor.row), (7, 12));
     }
 }

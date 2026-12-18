@@ -308,4 +308,82 @@ struct KeyboardCoverTests {
         #expect(updatedRows > shrunkRows)
         #expect(!stillPreviewing)
     }
+
+    @Test("Late applyDeferredResize after unlock bridges with a snapshot until the authoritative frame renders")
+    func lateDeferredResizeAfterUnlockBridgesWithSnapshotUntilAuthoritativeFrame() {
+        let (coordinator, container, terminal) = makeHostedPane()
+        let rowCount = terminal.rows.gridRows
+        let cursorText = String(repeating: "\r\n", count: max(0, rowCount - 1)) + "prompt> "
+        terminal.feed(Data(cursorText.utf8))
+        let ready = terminal.settle { $0.contentBottomY > 300 }
+        #expect(ready)
+
+        coordinator.shouldDeferResize = { _, _ in true }
+        coordinator.lockFrame(for: 0.25)
+        coordinator.coverForKeyboard(duration: 0.25, options: [])
+        container.frame.size.height = 300
+        container.layoutIfNeeded()
+        coordinator.unlockFrame()
+
+        let redrawsBefore = terminal.fullRedraws
+        coordinator.applyDeferredResize()
+        let pendingAfterApply = container.resizePending
+        let extraDuring = container.subviews.filter { $0 !== terminal }
+        let redrawsDuring = terminal.fullRedraws
+        let targetRows = terminal.grid.rows
+        #expect(!pendingAfterApply)
+        #expect(extraDuring.count == 1)
+        #expect(redrawsDuring == redrawsBefore)
+
+        terminal.feed(Data("\u{1b}[2J\u{1b}[1;1Hsettled".utf8))
+        let renderedAuthoritative = terminal.settle {
+            $0.rows.gridRows == targetRows && container.subviews.count == 1
+        }
+        let extraAfter = container.subviews.filter { $0 !== terminal }
+        #expect(renderedAuthoritative)
+        #expect(extraAfter.isEmpty)
+    }
+
+    @Test("Rapid expand then immediate dismiss before capture re-defers back to the original size")
+    func rapidExpandThenDismissBeforeCaptureReDefersBackToAuthoritativeSize() {
+        let (coordinator, container, terminal) = makeHostedPane()
+        let rowCount = terminal.rows.gridRows
+        let cursorText = String(repeating: "\r\n", count: max(0, rowCount - 1)) + "prompt> "
+        terminal.feed(Data(cursorText.utf8))
+        let ready = terminal.settle { $0.contentBottomY > 300 }
+        #expect(ready)
+
+        var deferredSizes: [(Int, Int)] = []
+        coordinator.shouldDeferResize = { cols, rows in
+            deferredSizes.append((cols, rows))
+            return true
+        }
+
+        // Expand keyboard (480 -> 300): defers shrunk size while frameLocked.
+        coordinator.lockFrame(for: 0.25)
+        coordinator.coverForKeyboard(duration: 0.25, options: [])
+        container.frame.size.height = 300
+        container.layoutIfNeeded()
+        let afterExpandCount = deferredSizes.count
+        #expect(afterExpandCount == 1)
+
+        // Immediately dismiss keyboard (300 -> 480) before the 300-row capture lands.
+        container.frame.size.height = 480
+        container.layoutIfNeeded()
+        let afterReverseCount = deferredSizes.count
+        let reversedRows = deferredSizes.last?.1 ?? 0
+        #expect(afterReverseCount == 2)
+        #expect(reversedRows == rowCount)
+
+        // Unlocking must keep the reversed resize gated until applyDeferredResize() runs.
+        coordinator.unlockFrame()
+        let pendingAfterUnlock = container.resizePending
+        #expect(pendingAfterUnlock)
+
+        coordinator.applyDeferredResize()
+        let pendingAfterApply = container.resizePending
+        let finalRows = terminal.grid.rows
+        #expect(!pendingAfterApply)
+        #expect(finalRows == rowCount)
+    }
 }

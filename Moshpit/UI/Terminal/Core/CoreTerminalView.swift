@@ -374,7 +374,9 @@ final class CoreTerminalView: UIView {
         frameCosts.note(events: CACurrentMediaTime() - eventsAt)
         var next = fresh ? mp_term_frame(term) : mp_term_take_frame(term)
         guard next != nil else {
-            if synchronized { renderImmediatelyIfVisible(synchronized: true) }
+            if synchronized && awaitingAuthoritativeSize == nil {
+                renderImmediatelyIfVisible(synchronized: true)
+            }
             return
         }
         var changedAny = false
@@ -429,7 +431,15 @@ final class CoreTerminalView: UIView {
             lastScrolledUp = scrolled
             onScrollbackChanged?(scrolled)
         }
-        if synchronized {
+        if let want = awaitingAuthoritativeSize {
+            if Int(rows.info.cols) == want.cols && Int(rows.info.rows) == want.rows {
+                awaitingAuthoritativeSize = nil
+                renderImmediatelyIfVisible(synchronized: true)
+                let cb = onAuthoritativeSizeRendered
+                onAuthoritativeSizeRendered = nil
+                cb?()
+            }
+        } else if synchronized {
             renderImmediatelyIfVisible(synchronized: true)
         } else {
             requestRender()
@@ -781,6 +791,25 @@ final class CoreTerminalView: UIView {
     /// Times every row was encoded again for a whole redraw (tests).
     private(set) var fullRedraws = 0
 
+    /// Target grid awaited from the core after an un-flushed authoritative
+    /// resize, so stale pre-resize frames are not rendered onto the resized
+    /// canvas while a transition snapshot covers the view.
+    private var awaitingAuthoritativeSize: (cols: Int, rows: Int)?
+
+    /// Invoked once the first frame matching ``awaitingAuthoritativeSize`` has
+    /// rendered synchronously onto the canvas.
+    var onAuthoritativeSizeRendered: (() -> Void)?
+
+    /// Cancels waiting for an authoritative new-size frame, optionally
+    /// redrawing the current rows immediately as a fallback.
+    func clearAwaitingAuthoritativeSize(redraw: Bool = false) {
+        awaitingAuthoritativeSize = nil
+        onAuthoritativeSizeRendered = nil
+        if redraw {
+            redrawAll(synchronized: true)
+        }
+    }
+
     /// A new Metal canvas in place of the one there, everything encoded
     /// again from the rows (B386). What a redial cured, without one: a
     /// terminal blank after the background had its rows right (the keyboard
@@ -1098,6 +1127,7 @@ final class CoreTerminalView: UIView {
     /// Marks the terminal as previewing `target`'s grid during an upward keyboard
     /// push while keeping the pre-keyboard canvas size and pixels untouched.
     func beginKeyboardPushUpPreview(for target: CGRect) {
+        clearAwaitingAuthoritativeSize()
         guard term != nil, target.width > 0, target.height > 0 else { return }
         let c = Int(target.width / metrics.width)
         let r = Int(target.height / metrics.height)
@@ -1112,6 +1142,7 @@ final class CoreTerminalView: UIView {
     /// Renders a non-destructive Rust transition preview at `target` without resizing
     /// the underlying emulator grid or reporting a size change upstream.
     func applyPreview(bounds target: CGRect) {
+        clearAwaitingAuthoritativeSize()
         guard let term, target.width > 0, target.height > 0 else { return }
         let c = Int(target.width / metrics.width)
         let r = Int(target.height / metrics.height)
@@ -1154,6 +1185,12 @@ final class CoreTerminalView: UIView {
         let c = max(1, Int(target.width / metrics.width))
         let r = max(1, Int(target.height / metrics.height))
         let sameGrid = c == cols && r == gridRows
+        if !flushFrame && !sameGrid && term != nil {
+            awaitingAuthoritativeSize = (c, r)
+        } else {
+            awaitingAuthoritativeSize = nil
+            onAuthoritativeSizeRendered = nil
+        }
         let changed: Bool
         if preservePositionAnimation && frame.size == target.size {
             changed = canvas.view.frame != canvasFrame
@@ -1255,10 +1292,10 @@ final class CoreTerminalView: UIView {
             drawablePacing.noteReason()
             if previewGrid != nil {
                 takeFrame(fresh: true, synchronized: true)
-            } else {
+            } else if awaitingAuthoritativeSize == nil {
                 redrawAll(synchronized: true)
             }
-        } else {
+        } else if awaitingAuthoritativeSize == nil {
             requestRender()
         }
     }

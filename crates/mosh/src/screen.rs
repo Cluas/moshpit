@@ -506,6 +506,22 @@ impl Framebuffer {
         &self.rows[row]
     }
 
+    /// Last visible row containing non-blank text, non-default background, or inverse cells.
+    pub fn bottom_non_blank_row(&self) -> Option<usize> {
+        self.rows.iter().rposition(|row| {
+            row.cells.iter().any(|cell| {
+                (!cell.contents.is_empty() && cell.contents.as_bytes() != b" ")
+                    || cell.renditions.bg != 0
+                    || (cell.renditions.attrs & INVERSE) != 0
+            })
+        })
+    }
+
+    /// True when no cell in the framebuffer holds visible ink.
+    pub fn is_blank(&self) -> bool {
+        self.bottom_non_blank_row().is_none()
+    }
+
     /// Row `row` as text, blank cells as spaces, wide cells once.
     pub fn row_text(&self, row: usize) -> String {
         let mut text = String::new();

@@ -269,6 +269,9 @@ impl MoshOutputChunk {
 struct PendingMoshResize {
     cols: u16,
     rows: u16,
+    prev_rows: u16,
+    was_bottom_anchored: bool,
+    latest_bottom_row: Option<u16>,
     matched: bool,
     matched_at: Option<u64>,
     settle_until: u64,
@@ -281,6 +284,7 @@ struct PendingMoshResize {
 #[derive(Debug)]
 struct ResizeCoalescer {
     last_grid: (u16, u16),
+    last_bottom_row: Option<u16>,
     has_painted: bool,
     pending: Option<PendingMoshResize>,
 }
@@ -289,6 +293,7 @@ impl ResizeCoalescer {
     fn new(grid: (u16, u16)) -> Self {
         Self {
             last_grid: grid,
+            last_bottom_row: None,
             has_painted: false,
             pending: None,
         }
@@ -302,10 +307,18 @@ impl ResizeCoalescer {
             return Some(chunk);
         }
         let flushed = self.flush();
+        let prev_rows = self.last_grid.1;
+        let was_bottom_anchored = rows > prev_rows
+            && self
+                .last_bottom_row
+                .is_some_and(|b| b.saturating_add(2) >= prev_rows);
         self.last_grid = (cols, rows);
         self.pending = Some(PendingMoshResize {
             cols,
             rows,
+            prev_rows,
+            was_bottom_anchored,
+            latest_bottom_row: None,
             matched: false,
             matched_at: None,
             settle_until: now.saturating_add(700),
@@ -318,6 +331,7 @@ impl ResizeCoalescer {
     fn on_host_frame(
         &mut self,
         shown_size: (u16, u16),
+        bottom_row: Option<u16>,
         bytes: Vec<u8>,
         echo_ack: Option<u64>,
         now: u64,
@@ -326,6 +340,9 @@ impl ResizeCoalescer {
             self.has_painted = true;
         }
         let Some(pr) = self.pending.as_mut() else {
+            if shown_size == self.last_grid && bottom_row.is_some() {
+                self.last_bottom_row = bottom_row;
+            }
             let chunk = MoshOutputChunk {
                 apply_deferred_resize: false,
                 bytes,
@@ -334,6 +351,9 @@ impl ResizeCoalescer {
             return (!chunk.is_empty()).then_some(chunk);
         };
         if !pr.matched && shown_size != (pr.cols, pr.rows) {
+            if bottom_row.is_some() {
+                self.last_bottom_row = bottom_row;
+            }
             // In-flight old-size diff: pass through directly so local pre-resize
             // buffer and mosh diff state stay synchronized.
             let chunk = MoshOutputChunk {
@@ -343,15 +363,21 @@ impl ResizeCoalescer {
             };
             return (!chunk.is_empty()).then_some(chunk);
         }
+        pr.latest_bottom_row = bottom_row;
+        let incomplete = bottom_row.is_none()
+            || (pr.was_bottom_anchored && bottom_row.is_some_and(|b| b < pr.prev_rows));
         if !pr.matched {
             pr.matched = true;
             pr.matched_at = Some(now);
             pr.buffered.extend_from_slice(&bytes);
-            pr.settle_until = now.saturating_add(130);
+            pr.settle_until = now.saturating_add(if incomplete { 350 } else { 130 });
         } else if !bytes.is_empty() {
             pr.buffered.extend_from_slice(&bytes);
             let matched_at = pr.matched_at.unwrap_or(now);
-            pr.settle_until = now.saturating_add(60).min(matched_at.saturating_add(280));
+            let extend = if incomplete { 200 } else { 60 };
+            pr.settle_until = now
+                .saturating_add(extend)
+                .min(matched_at.saturating_add(600));
         }
         if let Some(ack) = echo_ack {
             pr.echo_ack = Some(ack);
@@ -380,6 +406,9 @@ impl ResizeCoalescer {
 
     fn flush(&mut self) -> Option<MoshOutputChunk> {
         let pr = self.pending.take()?;
+        if let Some(bottom) = pr.latest_bottom_row {
+            self.last_bottom_row = Some(bottom);
+        }
         Some(MoshOutputChunk {
             apply_deferred_resize: true,
             bytes: pr.buffered,
@@ -661,9 +690,14 @@ async fn run(
                 MoshEvent::HostFrame(frame) => {
                     let echo_ack = echo.acked(frame.echo_ack);
                     let shown_size = transport.shown_size();
-                    if let Some(chunk) =
-                        coalescer.on_host_frame(shown_size, frame.bytes, echo_ack, clock.now())
-                    {
+                    let bottom_row = transport.shown_bottom_non_blank_row();
+                    if let Some(chunk) = coalescer.on_host_frame(
+                        shown_size,
+                        bottom_row,
+                        frame.bytes,
+                        echo_ack,
+                        clock.now(),
+                    ) {
                         emit_mosh_chunk(chunk, &output, &start.painted);
                     }
                 }
@@ -2030,9 +2064,9 @@ mod tests {
     fn resize_coalescer_buffers_matching_mosh_frames_losslessly_and_passes_old_size_diffs() {
         let mut coalescer = ResizeCoalescer::new((80, 25));
 
-        // First painted frame establishes live state.
+        // First painted frame establishes live state (shell prompt near top, row 4).
         let initial = coalescer
-            .on_host_frame((80, 25), b"initial".to_vec(), None, 900)
+            .on_host_frame((80, 25), Some(4), b"initial".to_vec(), None, 900)
             .expect("initial frame passes through");
         assert!(!initial.apply_deferred_resize);
         assert_eq!(initial.bytes, b"initial");
@@ -2043,7 +2077,7 @@ mod tests {
 
         // t=1010: in-flight old-size (80, 25) diff passes through immediately.
         let old_diff = coalescer
-            .on_host_frame((80, 25), b"[old-diff]".to_vec(), Some(10), 1010)
+            .on_host_frame((80, 25), Some(4), b"[old-diff]".to_vec(), Some(10), 1010)
             .expect("old-size diff must pass through");
         assert!(!old_diff.apply_deferred_resize);
         assert_eq!(old_diff.bytes, b"[old-diff]");
@@ -2051,14 +2085,14 @@ mod tests {
 
         // t=1030: pre-SIGWINCH full-screen redraw at new size (80, 45) is held for settle.
         assert_eq!(
-            coalescer.on_host_frame((80, 45), b"[pre-sigwinch]".to_vec(), None, 1030),
+            coalescer.on_host_frame((80, 45), Some(4), b"[pre-sigwinch]".to_vec(), None, 1030),
             None
         );
         assert_eq!(coalescer.next_deadline(), Some(1160));
 
         // t=1085: post-SIGWINCH diff arrives and appends losslessly, extending settle by 60ms.
         assert_eq!(
-            coalescer.on_host_frame((80, 45), b"[post-diff]".to_vec(), Some(42), 1085),
+            coalescer.on_host_frame((80, 45), Some(4), b"[post-diff]".to_vec(), Some(42), 1085),
             None
         );
         assert_eq!(coalescer.next_deadline(), Some(1145));
@@ -2079,5 +2113,44 @@ mod tests {
             .expect("same-size resize must release immediately");
         assert!(dup.apply_deferred_resize);
         assert!(dup.bytes.is_empty());
+    }
+
+    #[test]
+    fn resize_coalescer_waits_through_half_empty_and_all_blank_grow_frames() {
+        let mut coalescer = ResizeCoalescer::new((80, 25));
+        // Full-screen TUI with footer anchored at the bottom row (24).
+        let initial = coalescer
+            .on_host_frame((80, 25), Some(24), b"tui-25".to_vec(), None, 900)
+            .expect("initial frame passes through");
+        assert_eq!(initial.bytes, b"tui-25");
+
+        // Keyboard dismiss grows to 46 rows.
+        assert_eq!(coalescer.request_resize(80, 46, 1000), None);
+
+        // t=1030: first new-size frame still ends at row 24 (bottom half black) -> hold 350ms.
+        assert_eq!(
+            coalescer.on_host_frame((80, 46), Some(24), b"[half-empty]".to_vec(), None, 1030),
+            None
+        );
+        assert_eq!(coalescer.flush_if_due(1160), None);
+
+        // t=1250: mosh samples an intermediate all-blank clear frame -> keep waiting.
+        assert_eq!(
+            coalescer.on_host_frame((80, 46), None, b"[clear-blank]".to_vec(), None, 1250),
+            None
+        );
+        assert_eq!(coalescer.flush_if_due(1280), None);
+
+        // t=1290: full 46-row repaint lands (footer at row 45) -> flush 60ms later at t=1350.
+        assert_eq!(
+            coalescer.on_host_frame((80, 46), Some(45), b"[full-46]".to_vec(), None, 1290),
+            None
+        );
+        assert_eq!(coalescer.flush_if_due(1349), None);
+        let settled = coalescer
+            .flush_if_due(1350)
+            .expect("complete repaint must release atomically after short settle");
+        assert!(settled.apply_deferred_resize);
+        assert_eq!(settled.bytes, b"[half-empty][clear-blank][full-46]");
     }
 }

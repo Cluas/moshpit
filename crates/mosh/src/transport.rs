@@ -1527,6 +1527,18 @@ impl Transport {
         )
     }
 
+    /// True when the newest rendered host screen is completely blank.
+    pub fn shown_is_blank(&self) -> bool {
+        self.shown.is_blank()
+    }
+
+    /// Last row index with visible ink on the newest rendered host screen.
+    pub fn shown_bottom_non_blank_row(&self) -> Option<u16> {
+        self.shown
+            .bottom_non_blank_row()
+            .map(|row| u16::try_from(row).unwrap_or(u16::MAX))
+    }
+
     pub fn roaming(&self) -> bool {
         self.roaming
     }

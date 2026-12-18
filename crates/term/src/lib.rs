@@ -680,6 +680,9 @@ pub struct Terminal {
     full_damage: bool,
     /// Non-destructive transition target (`cols, rows`) while a resize is in flight.
     preview: Option<(u16, u16)>,
+    /// Top viewport rows cached right before a same-width vertical shrink, used to
+    /// bridge vertical grow previews cleanly when scrollback is empty or duplicated.
+    pre_shrink_top: Option<(u16, Vec<FrameRow>)>,
     images: ImageCache,
     /// Rows below the viewport the frames carry too (a view scrolling by
     /// pixels shows part of the row under its last one).
@@ -797,6 +800,7 @@ impl Terminal {
             frame_cursor: None,
             full_damage: true,
             preview: None,
+            pre_shrink_top: None,
             extra_rows: 0,
             ime: Ime::new(),
             scroll: scroll::Scroll::default(),
@@ -1191,6 +1195,57 @@ impl Terminal {
     /// placed (its line left the history) goes, as a block's does.
     pub fn resize(&mut self, cols: u16, rows: u16) {
         self.preview = None;
+        let (old_cols, old_rows) = self.size();
+        if !self.term.is_alt_screen_active()
+            && self.view_top.is_none()
+            && cols == old_cols
+            && rows < old_rows
+        {
+            let count = old_rows - rows;
+            let top = self.screen_top();
+            let palette = self.term.palette();
+            let reverse_video = self.term.get_reverse_video();
+            let mut links = Vec::new();
+            let mut images = Vec::new();
+            let blank = self.draw_cell(
+                &palette,
+                reverse_video,
+                &CellAttributes::blank(),
+                " ",
+                false,
+                false,
+                false,
+                &mut links,
+                &mut Vec::new(),
+            );
+            let mut captured = Vec::with_capacity(count as usize);
+            let mut has_ink = false;
+            for r in 0..count {
+                let mut row = self.encode_frame_row(
+                    top + r as StableRowIndex,
+                    r,
+                    old_cols,
+                    &palette,
+                    reverse_video,
+                    blank,
+                    &None,
+                    None,
+                    &mut links,
+                    &mut images,
+                );
+                row.images.clear();
+                for c in &mut row.cells {
+                    c.link = 0;
+                    if (c.ch != ' ' as u32 && c.ch != 0) || c.extra != 0 || c.bg != blank.bg {
+                        has_ink = true;
+                    }
+                }
+                captured.push(row);
+            }
+            self.pre_shrink_top = has_ink.then_some((cols, captured));
+        } else if cols != old_cols || rows > old_rows || self.term.is_alt_screen_active() {
+            self.pre_shrink_top = None;
+        }
         let reading = self.reading_place();
         let found = self.found_place();
         let selected = if cols != self.size().0 {
@@ -1674,6 +1729,54 @@ impl Terminal {
         }
     }
 
+    /// Live viewport ink extent: `(non_blank_rows, bottom_non_blank_row, total_rows)`.
+    /// Returns full-screen extent while previewing so transition previews are never stalled.
+    pub fn screen_ink_extent(&self) -> (usize, Option<usize>, usize) {
+        let (cols, rows) = self.size();
+        let total = rows as usize;
+        if self.preview.is_some() {
+            return (total, total.checked_sub(1), total);
+        }
+        let top = self.view_top();
+        let mut count = 0usize;
+        let mut bottom = None;
+        for r in 0..rows {
+            let has_ink = self
+                .with_line(top + r as StableRowIndex, |line| {
+                    line.visible_cells().any(|cell| {
+                        if cell.cell_index() >= cols as usize {
+                            return false;
+                        }
+                        let s = cell.str();
+                        let attrs = cell.attrs();
+                        (!s.is_empty() && s != " ")
+                            || attrs.background() != ColorAttribute::Default
+                            || attrs.reverse()
+                            || attrs.images().is_some_and(|imgs| !imgs.is_empty())
+                    })
+                })
+                .unwrap_or(false);
+            if has_ink {
+                count += 1;
+                bottom = Some(r as usize);
+            }
+        }
+        (count, bottom, total)
+    }
+
+    /// Count of live viewport rows holding visible text, non-default
+    /// background, inverse video, or inline images (returns full height
+    /// while previewing).
+    pub fn screen_non_blank_rows(&self) -> usize {
+        self.screen_ink_extent().0
+    }
+
+    /// True when no live viewport cell holds visible text, non-default
+    /// background, inverse video, or inline images (and not previewing).
+    pub fn screen_is_blank(&self) -> bool {
+        self.screen_ink_extent().0 == 0
+    }
+
     /// The rows that changed since the last frame (all of them after a
     /// resize, a scroll of the view or the screen, a selection or search
     /// change), copied, with the images on them, and the cursor. Resets
@@ -1889,7 +1992,13 @@ impl Terminal {
             marks: std::mem::take(&mut self.marks),
         };
         if let Some((pcols, prows)) = preview_target {
-            preview::project_frame(frame, history_above, pcols, prows, alt, blank)
+            let pre_shrink = self
+                .pre_shrink_top
+                .as_ref()
+                .filter(|(c, _)| *c == cols)
+                .map(|(_, rows)| rows.as_slice())
+                .unwrap_or(&[]);
+            preview::project_frame(frame, history_above, pre_shrink, pcols, prows, alt, blank)
         } else {
             frame
         }

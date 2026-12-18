@@ -1584,6 +1584,11 @@ impl Controller {
         self.timers.cancel(&Slot::SettleResync);
         self.resize_committed_awaiting_capture.clear();
         self.resize_capture_floor = None;
+        self.resize_capture_hard_deadline = None;
+        self.resize_commit_at = None;
+        self.pane_resize_prev_rows.clear();
+        self.last_gated_output_ms.clear();
+        self.skip_resync_cursor.clear();
         self.resize_capture_deadline = None;
         if !self.snapshot.is_attached {
             self.size.pins_released = true;
@@ -1758,7 +1763,10 @@ impl Controller {
     /// size, its output is laid out for a grid that is not ours: not painted
     /// (only scanned for bells).
     pub(super) fn output_gated(&self, pane: &str) -> bool {
-        if self.size.pins_released || self.resize_committed_awaiting_capture.contains(pane) {
+        if self.size.pins_released
+            || self.pane_resize_awaiting_capture.contains(pane)
+            || self.resize_committed_awaiting_capture.contains(pane)
+        {
             return true;
         }
         self.size.follow.as_ref().is_some_and(|follow| {
@@ -1796,6 +1804,10 @@ impl Controller {
         self.convergence_pending = false;
         self.convergence_saw_output = false;
         self.resize_capture_floor = None;
+        self.resize_capture_hard_deadline = None;
+        self.resize_commit_at = None;
+        self.last_gated_output_ms.clear();
+        self.skip_resync_cursor.clear();
         self.resize_capture_deadline = None;
         self.arm(Slot::PendingResize, 60, Action::CommitClientSize);
         true
@@ -1814,9 +1826,17 @@ impl Controller {
         }
         self.resize_committed_awaiting_capture
             .extend(self.pane_resize_awaiting_capture.iter().cloned());
-        self.resize_capture_floor = Some(self.now + 160);
+        let rtt_ms = (self.last_resync_round_trip * 1000.0).round() as u64;
+        let base_delay = if rtt_ms > 60 {
+            rtt_ms.saturating_add(120).clamp(160, 280)
+        } else {
+            160
+        };
+        self.resize_capture_floor = Some(self.now + base_delay);
         self.resize_capture_deadline = Some(self.now + 380);
-        self.arm(Slot::ResizeCapture, 160, Action::ResizeCapture);
+        self.resize_capture_hard_deadline = Some(self.now + 1150);
+        self.resize_commit_at = Some(self.now);
+        self.arm(Slot::ResizeCapture, base_delay, Action::ResizeCapture);
     }
 
     // MARK: Reconnect handoff

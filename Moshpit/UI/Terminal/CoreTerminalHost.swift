@@ -61,7 +61,7 @@ final class TerminalHostContainer: UIView {
                 keyboardTransitionDuration = 0
                 keyboardTransitionOptions = []
                 keyboardTransitionBeganAt = 0
-                clearEarlyCommitSnapshot()
+                clearEarlyCommitSnapshotIfReady()
                 setNeedsLayout()
             }
         }
@@ -72,6 +72,8 @@ final class TerminalHostContainer: UIView {
     var keyboardTransitionBeganAt: CFTimeInterval = 0
     private var keyboardSlideTargetHeight: CGFloat?
     private var earlyCommitSnapshot: UIView?
+    private var awaitingAuthoritativeFrame = false
+    private var snapshotFallback: DispatchWorkItem?
 
     /// A second, independent hold on the frame, for a modal that is going to
     /// give the space back.
@@ -111,12 +113,50 @@ final class TerminalHostContainer: UIView {
     private var rotationCommit: DispatchWorkItem?
 
     private func clearEarlyCommitSnapshot() {
+        snapshotFallback?.cancel()
+        snapshotFallback = nil
+        awaitingAuthoritativeFrame = false
+        surface?.onAuthoritativeSizeRendered = nil
         guard let snap = earlyCommitSnapshot else { return }
         earlyCommitSnapshot = nil
         UIView.performWithoutAnimation {
             snap.layer.removeAllAnimations()
             snap.removeFromSuperview()
         }
+    }
+
+    private func clearEarlyCommitSnapshotIfReady() {
+        guard !frameLocked && !awaitingAuthoritativeFrame else { return }
+        clearEarlyCommitSnapshot()
+    }
+
+    private func armAuthoritativeWait(for surface: CoreTerminalView, dismissSnapshot: Bool) {
+        snapshotFallback?.cancel()
+        if dismissSnapshot {
+            awaitingAuthoritativeFrame = true
+        }
+        surface.onAuthoritativeSizeRendered = { [weak self] in
+            guard let self else { return }
+            self.snapshotFallback?.cancel()
+            self.snapshotFallback = nil
+            if dismissSnapshot {
+                self.awaitingAuthoritativeFrame = false
+                self.clearEarlyCommitSnapshotIfReady()
+            }
+        }
+        let fallback = DispatchWorkItem { [weak self, weak surface] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.snapshotFallback = nil
+                surface?.clearAwaitingAuthoritativeSize(redraw: true)
+                if dismissSnapshot {
+                    self.awaitingAuthoritativeFrame = false
+                    self.clearEarlyCommitSnapshotIfReady()
+                }
+            }
+        }
+        snapshotFallback = fallback
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: fallback)
     }
 
     private func animateKeyboardPosition(from startCenter: CGPoint? = nil, to endCenter: CGPoint, on view: UIView) {
@@ -209,9 +249,15 @@ final class TerminalHostContainer: UIView {
         deferredGrid = nil
         rotationCommit?.cancel()
         rotationCommit = nil
+        let targetGrid = TerminalCellGeometry.grid(for: target.size, cell: surface.cellSize)
+        let gridChanging = targetGrid.cols != surface.grid.cols || targetGrid.rows != surface.grid.rows
+
         if surface.bounds.size == target.size {
             if !frameLocked {
-                clearEarlyCommitSnapshot()
+                clearEarlyCommitSnapshotIfReady()
+            }
+            if gridChanging {
+                armAuthoritativeWait(for: surface, dismissSnapshot: earlyCommitSnapshot != nil)
             }
             surface.commitAuthoritativeFrame(
                 target,
@@ -221,20 +267,22 @@ final class TerminalHostContainer: UIView {
             onTerminalLaidOut?(hostedView)
             return true
         }
-        if frameLocked {
-            clearEarlyCommitSnapshot()
-            let snap = surface.snapshot()
-            snap.isUserInteractionEnabled = false
-            snap.accessibilityElementsHidden = true
-            if let posAnim = surface.layer.animation(forKey: "position")?.copy() as? CAAnimation {
-                snap.layer.add(posAnim, forKey: "position")
-            }
-            addSubview(snap)
-            earlyCommitSnapshot = snap
-        } else {
-            clearEarlyCommitSnapshot()
+        clearEarlyCommitSnapshot()
+        let snap = surface.snapshot()
+        snap.isUserInteractionEnabled = false
+        snap.accessibilityElementsHidden = true
+        if frameLocked, let posAnim = surface.layer.animation(forKey: "position")?.copy() as? CAAnimation {
+            snap.layer.add(posAnim, forKey: "position")
+        }
+        addSubview(snap)
+        earlyCommitSnapshot = snap
+        if gridChanging {
+            armAuthoritativeWait(for: surface, dismissSnapshot: true)
         }
         surface.commitAuthoritativeFrame(target, flushFrame: false)
+        if !gridChanging {
+            clearEarlyCommitSnapshotIfReady()
+        }
         authoritativeSize = target.size
         onTerminalLaidOut?(hostedView)
         return true
@@ -248,6 +296,7 @@ final class TerminalHostContainer: UIView {
     func host(_ surface: CoreTerminalView) {
         let terminal = surface.view
         guard terminal.superview !== self else { return }
+        surface.clearAwaitingAuthoritativeSize()
         clearEarlyCommitSnapshot()
         keyboardSlideTargetHeight = nil
         self.surface = surface
@@ -282,6 +331,7 @@ final class TerminalHostContainer: UIView {
         deferredResize = nil
         deferredGrid = nil
         keyboardSlideTargetHeight = nil
+        surface.clearAwaitingAuthoritativeSize()
         clearEarlyCommitSnapshot()
         let preservePos = surface.bounds.size == target.size
         surface.commitAuthoritativeFrame(target, preservePositionAnimation: preservePos)
@@ -304,6 +354,7 @@ final class TerminalHostContainer: UIView {
         if frameLocked {
             let widthChanged = abs(bounds.width - surface.bounds.width) > 1
             if widthChanged {
+                surface.clearAwaitingAuthoritativeSize()
                 clearEarlyCommitSnapshot()
                 keyboardSlideTargetHeight = nil
                 if changed, grid.cols > 0, grid.rows > 0 {
@@ -321,6 +372,7 @@ final class TerminalHostContainer: UIView {
                 return
             }
             guard grid.cols > 0, grid.rows > 0 else { return }
+            surface.clearAwaitingAuthoritativeSize()
             clearEarlyCommitSnapshot()
             keyboardSlideTargetHeight = bounds.height
 
@@ -332,8 +384,14 @@ final class TerminalHostContainer: UIView {
                     to: CGPoint(x: targetBounds.midX, y: targetBounds.midY),
                     on: terminalView)
                 if targetBounds.size == authoritativeSize {
-                    deferredResize = nil
-                    deferredGrid = nil
+                    if deferredResize != nil, let shouldDeferResize, !sameDeferred,
+                       shouldDeferResize(grid.cols, grid.rows) {
+                        deferredResize = targetBounds
+                        deferredGrid = (grid.cols, grid.rows)
+                    } else {
+                        deferredResize = nil
+                        deferredGrid = nil
+                    }
                 } else if let shouldDeferResize, !sameDeferred,
                           shouldDeferResize(grid.cols, grid.rows) {
                     deferredResize = targetBounds
@@ -379,10 +437,12 @@ final class TerminalHostContainer: UIView {
             return
         }
 
-        if let shouldDeferResize, grid.cols > 0, grid.rows > 0, bounds.size != authoritativeSize {
+        if let shouldDeferResize, grid.cols > 0, grid.rows > 0,
+           bounds.size != authoritativeSize || deferredResize != nil {
             if sameDeferred, deferredResize != nil {
                 deferredResize = bounds
-                if !(surface.isPreviewingResize && surface.bounds.height > bounds.height) {
+                if bounds.size != surface.bounds.size,
+                   !(surface.isPreviewingResize && surface.bounds.height > bounds.height) {
                     surface.applyPreview(bounds: bounds)
                 }
                 return
@@ -390,7 +450,9 @@ final class TerminalHostContainer: UIView {
             if shouldDeferResize(grid.cols, grid.rows) {
                 deferredResize = bounds
                 deferredGrid = (grid.cols, grid.rows)
-                surface.applyPreview(bounds: bounds)
+                if bounds.size != surface.bounds.size {
+                    surface.applyPreview(bounds: bounds)
+                }
                 return
             }
         }

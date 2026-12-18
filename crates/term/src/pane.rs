@@ -131,6 +131,57 @@ pub const PUBLISH: Duration = Duration::from_millis(16);
 /// size so incoming remote repaint bytes land in the same published frame.
 pub const RESIZE_HOLD: Duration = Duration::from_millis(250);
 
+/// Maximum time to hold a sudden transition from dense content to all-blank
+/// or single-row collapsed clear (e.g. `\x1b[2J` mid-redraw sampled over SSH
+/// or mosh) so an immediate replacement frame skips the black flash without
+/// dropping bytes.
+pub const BLANK_HOLD: Duration = Duration::from_millis(120);
+
+/// Maximum time to hold a partial top-only redraw on a previously bottom-filled
+/// full screen so multi-read full-screen repaints without DEC 2026 publish atomically.
+pub const PARTIAL_REDRAW_HOLD: Duration = Duration::from_millis(60);
+
+fn is_collapsed_clear(prev_rows: usize, curr_rows: usize) -> bool {
+    (prev_rows > 0 && curr_rows == 0) || (prev_rows >= 4 && curr_rows <= 1)
+}
+
+fn is_partial_bottom_redraw(
+    prev_bottom: Option<usize>,
+    curr_bottom: Option<usize>,
+    total_rows: usize,
+) -> bool {
+    if total_rows < 12 {
+        return false;
+    }
+    let Some(prev_b) = prev_bottom else {
+        return false;
+    };
+    if prev_b + 2 < total_rows {
+        return false;
+    }
+    let min_gap = (total_rows / 3).max(4);
+    curr_bottom.is_none_or(|curr_b| curr_b + min_gap < total_rows)
+}
+
+fn clear_or_partial_hold(
+    prev_rows: usize,
+    prev_bottom: Option<usize>,
+    prev_total: usize,
+    curr_rows: usize,
+    curr_bottom: Option<usize>,
+    total_rows: usize,
+) -> Option<Duration> {
+    if is_collapsed_clear(prev_rows, curr_rows) {
+        Some(BLANK_HOLD)
+    } else if prev_total == total_rows
+        && is_partial_bottom_redraw(prev_bottom, curr_bottom, total_rows)
+    {
+        Some(PARTIAL_REDRAW_HOLD)
+    } else {
+        None
+    }
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -384,14 +435,20 @@ fn run(inner: &Inner) {
     // Output parsed and not framed yet (implicit coalescing, crate::coalesce).
     let mut held = Coalescer::default();
     let mut resize_hold_until: Option<Instant> = None;
+    let mut blank_hold_until: Option<Instant> = None;
+    let mut last_published_non_blank_rows = 0usize;
+    let mut last_published_bottom_row: Option<usize> = None;
+    let mut last_published_total_rows = 0usize;
     loop {
         // Wait for output, for a synchronized update's deadline, for held
         // output to be due (inside an update, the update's deadline rules),
         // or to close.
         {
-            let deadline = lock(&inner.term)
-                .sync_deadline()
-                .or_else(|| held.due().or(resize_hold_until));
+            let mut coalesced: Option<Instant> = held.due();
+            for hold in [resize_hold_until, blank_hold_until].into_iter().flatten() {
+                coalesced = Some(coalesced.map_or(hold, |a| a.max(hold)));
+            }
+            let deadline = lock(&inner.term).sync_deadline().or(coalesced);
             let mut s = lock(&inner.signal);
             while !s.pending && !s.closed {
                 match deadline {
@@ -420,11 +477,18 @@ fn run(inner: &Inner) {
 
         let mut published_at = Instant::now();
         let mut bytes = false;
+        let mut saw_resize = false;
+        let mut bytes_after_resize = false;
         let mut resized_from_preview = false;
         let mut non_resize_mark = false;
         loop {
             let (n, mark) = view::read_marked(inner.id, &mut buf);
-            bytes |= n > 0;
+            if n > 0 {
+                bytes = true;
+                if saw_resize {
+                    bytes_after_resize = true;
+                }
+            }
             if n > 0 || mark.is_some() {
                 let mut term = lock(&inner.term);
                 inner.dirty.store(true, Ordering::Release);
@@ -437,6 +501,8 @@ fn run(inner: &Inner) {
                         LOCAL_RESIZE if inner.kept.is_some() => {
                             let cols = (mark.arg >> 16) as u16;
                             let rows = mark.arg as u16;
+                            saw_resize = true;
+                            bytes_after_resize = false;
                             if term.preview_size() == Some((cols, rows)) {
                                 resized_from_preview = true;
                             }
@@ -460,10 +526,26 @@ fn run(inner: &Inner) {
             // A pass that goes on (a backlog) shows what it parsed as it
             // goes: a frame about every display refresh.
             if published_at.elapsed() >= PUBLISH {
-                published_at = Instant::now();
-                held.framed();
-                if publish(inner) {
-                    (inner.callbacks.frame_ready)();
+                let (non_blank_rows, bottom_row, total_rows) =
+                    lock(&inner.term).screen_ink_extent();
+                if clear_or_partial_hold(
+                    last_published_non_blank_rows,
+                    last_published_bottom_row,
+                    last_published_total_rows,
+                    non_blank_rows,
+                    bottom_row,
+                    total_rows,
+                )
+                .is_none()
+                {
+                    published_at = Instant::now();
+                    held.framed();
+                    if publish(inner) {
+                        last_published_non_blank_rows = non_blank_rows;
+                        last_published_bottom_row = bottom_row;
+                        last_published_total_rows = total_rows;
+                        (inner.callbacks.frame_ready)();
+                    }
                 }
             }
             // Between two reads of a burst: the view first, if it waits.
@@ -476,16 +558,20 @@ fn run(inner: &Inner) {
         }
 
         let now = Instant::now();
-        let (replies, holding) = {
+        let (replies, holding, (non_blank_rows, bottom_row, total_rows)) = {
             let mut term = lock(&inner.term);
             if term.sync_deadline().is_some_and(|at| at <= now) {
                 term.flush_sync();
                 inner.dirty.store(true, Ordering::Release);
             }
-            if bytes {
+            if (bytes && !saw_resize) || bytes_after_resize {
                 held.output(now, term.sync_settled());
             }
-            (term.take_replies(), term.sync_deadline().is_some())
+            (
+                term.take_replies(),
+                term.sync_deadline().is_some(),
+                term.screen_ink_extent(),
+            )
         };
         let mut owed = false;
         if !replies.is_empty() {
@@ -499,23 +585,53 @@ fn run(inner: &Inner) {
                 }
             }
         }
-        if bytes || non_resize_mark {
+        if (bytes && !saw_resize) || bytes_after_resize || non_resize_mark {
             resize_hold_until = None;
         } else if resized_from_preview {
             resize_hold_until = Some(now + RESIZE_HOLD);
+        } else if saw_resize {
+            // Keyboard push-up (no preview_size) has repair bytes right behind applyDeferredResize;
+            // hold one frame (PUBLISH=16ms) so the background thread does not race ahead with an
+            // unrepaired intermediate frame.
+            resize_hold_until = Some(now + PUBLISH);
         } else if resize_hold_until.is_some_and(|at| at <= now) {
             resize_hold_until = None;
+        }
+        let hold_dur = clear_or_partial_hold(
+            last_published_non_blank_rows,
+            last_published_bottom_row,
+            last_published_total_rows,
+            non_blank_rows,
+            bottom_row,
+            total_rows,
+        );
+        if hold_dur.is_none() || non_resize_mark {
+            blank_hold_until = None;
+        } else if bytes
+            && blank_hold_until.is_none()
+            && let Some(dur) = hold_dur
+        {
+            blank_hold_until = Some(now + dur);
+        } else if blank_hold_until.is_some_and(|at| at <= now) {
+            blank_hold_until = None;
         }
         // The pass's frame (also when the view asked for the rest of one it
         // took, or a mark changed the screen), once the output it brought
         // is due: a redraw split across reads is framed once. Inside a
         // synchronized update the grid has not changed yet; a local pane's
         // view must still come for the replies it sends.
-        let due = resize_hold_until.is_none() && held.due().is_none_or(|at| at <= now);
+        let due = resize_hold_until.is_none()
+            && blank_hold_until.is_none()
+            && held.due().is_none_or(|at| at <= now);
         if due && !holding {
             held.framed();
         }
         let shown = due && !holding && publish(inner);
+        if shown {
+            last_published_non_blank_rows = non_blank_rows;
+            last_published_bottom_row = bottom_row;
+            last_published_total_rows = total_rows;
+        }
         if shown || owed {
             (inner.callbacks.frame_ready)();
         }

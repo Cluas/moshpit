@@ -178,7 +178,7 @@ impl Controller {
 
     /// The rows of a pane's terminal: what its view reported, else the
     /// client's.
-    fn pane_rows(&self, pane: &str) -> i64 {
+    pub(super) fn pane_rows(&self, pane: &str) -> i64 {
         self.pane_grids
             .get(pane)
             .map_or(self.last_client_size.1, |grid| grid.1)
@@ -337,6 +337,57 @@ impl Controller {
             self.schedule_resync_retry(pane, reveal);
             return;
         }
+        if self.pane_resize_awaiting_capture.contains(pane)
+            && let Some(hard_deadline) = self.resize_capture_hard_deadline
+            && self.now < hard_deadline
+        {
+            let recent_burst = self
+                .last_gated_output_ms
+                .get(pane)
+                .is_some_and(|&at| at >= sent_at || self.now.saturating_sub(at) < 70);
+            let saw_post_commit_output = self.resize_commit_at.is_some_and(|commit_at| {
+                self.last_gated_output_ms
+                    .get(pane)
+                    .is_some_and(|&at| at >= commit_at)
+            });
+            let prev_capture_rows = self.pane_last_capture_rows.get(pane).copied();
+            let incomplete_redraw = saw_post_commit_output
+                && self
+                    .pane_resize_prev_rows
+                    .get(pane)
+                    .is_some_and(|&prev_rows| {
+                        let was_full_height =
+                            prev_capture_rows.is_some_and(|n| n as i64 + 2 >= prev_rows);
+                        let collapsed_to_sparse =
+                            prev_capture_rows.is_some_and(|n| n >= 4) && lines.len() <= 2;
+                        collapsed_to_sparse
+                            || (was_full_height
+                                && rows > prev_rows
+                                && (lines.len() as i64) <= prev_rows)
+                            || (was_full_height
+                                && rows < prev_rows
+                                && (lines.len() as i64) + 2 < rows)
+                    });
+            if recent_burst || incomplete_redraw {
+                self.skip_resync_cursor.insert(pane.to_owned());
+                self.convergence_pending = false;
+                self.convergence_saw_output = false;
+                self.timers.cancel(&Slot::ConvergenceDebounce);
+                self.timers.cancel(&Slot::ConvergenceDeadline);
+                self.timers.cancel(&Slot::SettleResync);
+                let next_at = self.now.saturating_add(70).min(hard_deadline);
+                self.resize_capture_floor = Some(next_at);
+                self.resize_capture_deadline = Some(hard_deadline);
+                self.arm(
+                    Slot::ResizeCapture,
+                    next_at.saturating_sub(self.now),
+                    Action::ResizeCapture,
+                );
+                return;
+            }
+        }
+        self.pane_last_capture_rows
+            .insert(pane.to_owned(), lines.len());
         self.resync_reject_streak.insert(pane.to_owned(), 0);
         // The screen blanked without a push into the history (B364), the
         // frame from home, SGR reset; the cursor follows in step two.
@@ -366,6 +417,10 @@ impl Controller {
             .get(pane)
             .is_some_and(|&min| resize_epoch < min)
         {
+            self.finish_resync(pane);
+            return;
+        }
+        if self.skip_resync_cursor.remove(pane) {
             self.finish_resync(pane);
             return;
         }
@@ -494,9 +549,14 @@ impl Controller {
         self.timers.cancel(&Slot::DeferredResize(pane.to_owned()));
         self.resize_committed_awaiting_capture.remove(pane);
         self.pane_resize_min_epoch.remove(pane);
+        self.pane_resize_prev_rows.remove(pane);
+        self.last_gated_output_ms.remove(pane);
+        self.skip_resync_cursor.remove(pane);
         if self.resize_committed_awaiting_capture.is_empty() {
             self.resize_capture_floor = None;
             self.resize_capture_deadline = None;
+            self.resize_capture_hard_deadline = None;
+            self.resize_commit_at = None;
         }
         if self.pane_resize_awaiting_capture.remove(pane) {
             self.view(pane, ViewAction::ApplyDeferredResize);

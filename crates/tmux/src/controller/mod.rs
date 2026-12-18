@@ -647,6 +647,19 @@ pub struct Controller {
     /// Earliest timestamp for `Slot::ResizeCapture` (keeps base delay when early output arrives).
     resize_capture_floor: Option<u64>,
     /// Hard ceiling timestamp for `Slot::ResizeCapture` while `%output` keeps resetting settle.
+    resize_capture_hard_deadline: Option<u64>,
+    /// Timestamp when `commit_client_size` issued `refresh-client -C`.
+    resize_commit_at: Option<u64>,
+    /// Pre-resize row count per pane awaiting capture.
+    pane_resize_prev_rows: BTreeMap<String, i64>,
+    /// Effective line count of each pane's most recent accepted `capture-pane`.
+    pane_last_capture_rows: BTreeMap<String, usize>,
+    /// Latest timestamp a gated `%output` chunk arrived while awaiting resize capture.
+    last_gated_output_ms: BTreeMap<String, u64>,
+    /// Panes whose in-flight `ResyncFrame` was dropped due to concurrent `%output`
+    /// and whose paired `ResyncCursor` should finish without positioning the cursor.
+    skip_resync_cursor: BTreeSet<String>,
+    /// Ceiling timestamp for `Slot::ResizeCapture` initial debounce while `%output` keeps resetting settle.
     resize_capture_deadline: Option<u64>,
 
     last_pane_output_at: BTreeMap<String, Wall>,
@@ -756,6 +769,12 @@ impl Controller {
             resize_epoch: 0,
             pane_resize_min_epoch: BTreeMap::new(),
             resize_capture_floor: None,
+            resize_capture_hard_deadline: None,
+            resize_commit_at: None,
+            pane_resize_prev_rows: BTreeMap::new(),
+            pane_last_capture_rows: BTreeMap::new(),
+            last_gated_output_ms: BTreeMap::new(),
+            skip_resync_cursor: BTreeSet::new(),
             resize_capture_deadline: None,
             last_pane_output_at: BTreeMap::new(),
             activity_noted: BTreeMap::new(),
@@ -1183,6 +1202,12 @@ impl Controller {
         self.resize_committed_awaiting_capture.clear();
         self.pane_resize_min_epoch.clear();
         self.resize_capture_floor = None;
+        self.resize_capture_hard_deadline = None;
+        self.resize_commit_at = None;
+        self.pane_resize_prev_rows.clear();
+        self.pane_last_capture_rows.clear();
+        self.last_gated_output_ms.clear();
+        self.skip_resync_cursor.clear();
         self.resize_capture_deadline = None;
         let backfill_panes: Vec<String> = self.timers_for_panes();
         for pane in backfill_panes {
@@ -2483,6 +2508,7 @@ impl Controller {
         }
         self.observe_pane_modes(pane, &data);
         if self.output_gated(pane) {
+            self.last_gated_output_ms.insert(pane.to_owned(), self.now);
             if self.resize_committed_awaiting_capture.contains(pane)
                 && self.timers.is_armed(&Slot::ResizeCapture)
                 && let (Some(floor), Some(deadline)) =
@@ -3434,6 +3460,10 @@ impl Controller {
     /// it with [`ViewAction::ApplyDeferredResize`].
     pub fn view_should_defer_resize(&mut self, pane: &str, cols: i64, rows: i64, now: u64) -> bool {
         self.begin_input(now);
+        let prev_rows = self
+            .held_grids
+            .get(pane)
+            .map_or_else(|| self.pane_rows(pane), |grid| grid.1);
         let defer = self.config.renders_output
             && self.snapshot.is_attached
             && self.is_sizing_pane(pane)
@@ -3448,6 +3478,8 @@ impl Controller {
         }
         if defer {
             self.pane_resize_awaiting_capture.insert(pane.to_owned());
+            self.pane_resize_prev_rows
+                .insert(pane.to_owned(), prev_rows);
             self.pane_resize_min_epoch
                 .insert(pane.to_owned(), self.resize_epoch + 1);
             self.arm(
