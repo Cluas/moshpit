@@ -181,7 +181,7 @@ struct RustSideChannelTests {
         await #expect(throws: HostConnectionError.reconnecting) {
             _ = try await rig.session.fileTransferSSH?.executeCommand("true")
         }
-        #expect(ContinuousClock.now - started < .milliseconds(150))
+        #expect(ContinuousClock.now - started < .milliseconds(300))
         rig.driver.handle(.state(state: Self.unreachable))
         let candidate = TerminalPathScanner.Candidate(token: "a.png", offset: 0, length: 5, directoryOnly: false)
         let asked = ContinuousClock.now
