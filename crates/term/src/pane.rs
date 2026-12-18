@@ -131,10 +131,56 @@ pub const PUBLISH: Duration = Duration::from_millis(16);
 /// size so incoming remote repaint bytes land in the same published frame.
 pub const RESIZE_HOLD: Duration = Duration::from_millis(250);
 
-/// Maximum time to hold a sudden transition from non-blank to all-blank
-/// (e.g. `\x1b[2J` mid-redraw sampled by mosh-server) so an immediate
-/// replacement frame skips the single-frame black flash without dropping bytes.
-pub const BLANK_HOLD: Duration = Duration::from_millis(100);
+/// Maximum time to hold a sudden transition from dense content to all-blank
+/// or single-row collapsed clear (e.g. `\x1b[2J` mid-redraw sampled over SSH
+/// or mosh) so an immediate replacement frame skips the black flash without
+/// dropping bytes.
+pub const BLANK_HOLD: Duration = Duration::from_millis(120);
+
+/// Maximum time to hold a partial top-only redraw on a previously bottom-filled
+/// full screen so multi-read full-screen repaints without DEC 2026 publish atomically.
+pub const PARTIAL_REDRAW_HOLD: Duration = Duration::from_millis(60);
+
+fn is_collapsed_clear(prev_rows: usize, curr_rows: usize) -> bool {
+    (prev_rows > 0 && curr_rows == 0) || (prev_rows >= 4 && curr_rows <= 1)
+}
+
+fn is_partial_bottom_redraw(
+    prev_bottom: Option<usize>,
+    curr_bottom: Option<usize>,
+    total_rows: usize,
+) -> bool {
+    if total_rows < 12 {
+        return false;
+    }
+    let Some(prev_b) = prev_bottom else {
+        return false;
+    };
+    if prev_b + 2 < total_rows {
+        return false;
+    }
+    let min_gap = (total_rows / 3).max(4);
+    curr_bottom.is_none_or(|curr_b| curr_b + min_gap < total_rows)
+}
+
+fn clear_or_partial_hold(
+    prev_rows: usize,
+    prev_bottom: Option<usize>,
+    prev_total: usize,
+    curr_rows: usize,
+    curr_bottom: Option<usize>,
+    total_rows: usize,
+) -> Option<Duration> {
+    if is_collapsed_clear(prev_rows, curr_rows) {
+        Some(BLANK_HOLD)
+    } else if prev_total == total_rows
+        && is_partial_bottom_redraw(prev_bottom, curr_bottom, total_rows)
+    {
+        Some(PARTIAL_REDRAW_HOLD)
+    } else {
+        None
+    }
+}
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -390,7 +436,9 @@ fn run(inner: &Inner) {
     let mut held = Coalescer::default();
     let mut resize_hold_until: Option<Instant> = None;
     let mut blank_hold_until: Option<Instant> = None;
-    let mut last_published_non_blank = false;
+    let mut last_published_non_blank_rows = 0usize;
+    let mut last_published_bottom_row: Option<usize> = None;
+    let mut last_published_total_rows = 0usize;
     loop {
         // Wait for output, for a synchronized update's deadline, for held
         // output to be due (inside an update, the update's deadline rules),
@@ -478,12 +526,24 @@ fn run(inner: &Inner) {
             // A pass that goes on (a backlog) shows what it parsed as it
             // goes: a frame about every display refresh.
             if published_at.elapsed() >= PUBLISH {
-                let screen_blank = lock(&inner.term).screen_is_blank();
-                if !(last_published_non_blank && screen_blank) {
+                let (non_blank_rows, bottom_row, total_rows) =
+                    lock(&inner.term).screen_ink_extent();
+                if clear_or_partial_hold(
+                    last_published_non_blank_rows,
+                    last_published_bottom_row,
+                    last_published_total_rows,
+                    non_blank_rows,
+                    bottom_row,
+                    total_rows,
+                )
+                .is_none()
+                {
                     published_at = Instant::now();
                     held.framed();
                     if publish(inner) {
-                        last_published_non_blank = !screen_blank;
+                        last_published_non_blank_rows = non_blank_rows;
+                        last_published_bottom_row = bottom_row;
+                        last_published_total_rows = total_rows;
                         (inner.callbacks.frame_ready)();
                     }
                 }
@@ -498,7 +558,7 @@ fn run(inner: &Inner) {
         }
 
         let now = Instant::now();
-        let (replies, holding, screen_blank) = {
+        let (replies, holding, (non_blank_rows, bottom_row, total_rows)) = {
             let mut term = lock(&inner.term);
             if term.sync_deadline().is_some_and(|at| at <= now) {
                 term.flush_sync();
@@ -510,7 +570,7 @@ fn run(inner: &Inner) {
             (
                 term.take_replies(),
                 term.sync_deadline().is_some(),
-                term.screen_is_blank(),
+                term.screen_ink_extent(),
             )
         };
         let mut owed = false;
@@ -537,10 +597,21 @@ fn run(inner: &Inner) {
         } else if resize_hold_until.is_some_and(|at| at <= now) {
             resize_hold_until = None;
         }
-        if !screen_blank || non_resize_mark {
+        let hold_dur = clear_or_partial_hold(
+            last_published_non_blank_rows,
+            last_published_bottom_row,
+            last_published_total_rows,
+            non_blank_rows,
+            bottom_row,
+            total_rows,
+        );
+        if hold_dur.is_none() || non_resize_mark {
             blank_hold_until = None;
-        } else if last_published_non_blank && bytes && blank_hold_until.is_none() {
-            blank_hold_until = Some(now + BLANK_HOLD);
+        } else if bytes
+            && blank_hold_until.is_none()
+            && let Some(dur) = hold_dur
+        {
+            blank_hold_until = Some(now + dur);
         } else if blank_hold_until.is_some_and(|at| at <= now) {
             blank_hold_until = None;
         }
@@ -557,7 +628,9 @@ fn run(inner: &Inner) {
         }
         let shown = due && !holding && publish(inner);
         if shown {
-            last_published_non_blank = !screen_blank;
+            last_published_non_blank_rows = non_blank_rows;
+            last_published_bottom_row = bottom_row;
+            last_published_total_rows = total_rows;
         }
         if shown || owed {
             (inner.callbacks.frame_ready)();

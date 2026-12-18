@@ -1777,6 +1777,511 @@ fn deferred_resize_gates_live_output_during_pending_debounce_window() {
     }));
 }
 
+#[test]
+fn in_flight_output_burst_retries_resize_capture_before_releasing() {
+    let mut rig = Rig::new(Config::default());
+    rig.attach();
+    rig.push("%begin 1 1 1\n$0 1 main\n%end 1 1 1\n%begin 2 2 1\n$0 @0 0 81x24,0,0,0 1 1 main\n%end 2 2 1\n%begin 3 3 1\n%0 @0 0 80 24 1 0 0 bash\n%end 3 3 1\n\n");
+    rig.answered = 3;
+    rig.settle();
+
+    let captures = Rc::new(RefCell::new(0usize));
+    let seen_captures = captures.clone();
+    rig.respond(Box::new(move |cmd, _| {
+        if cmd.starts_with("capture-pane -p -e -t %0") {
+            let n = {
+                let mut count = seen_captures.borrow_mut();
+                *count += 1;
+                *count
+            };
+            let line = if n == 1 {
+                "half-erased-mid-redraw"
+            } else {
+                "settled-full-frame"
+            };
+            moshpit_tmux::rig::ok([line])
+        } else if cmd.starts_with("display-message -p -t %0") {
+            moshpit_tmux::rig::ok(["0 0"])
+        } else {
+            None
+        }
+    }));
+
+    assert!(rig.with(|c, now| c.view_should_defer_resize("%0", 70, 45, now)));
+    rig.wait(60);
+    rig.wait(160);
+
+    // While the first capture-pane is in flight, SIGWINCH transcript burst arrives.
+    rig.wait(20);
+    let burst_base = rig.seen.len();
+    rig.push("%output %0 sigwinch-transcript-burst\\015\\012\n");
+    rig.answer_pending();
+
+    let mid = &rig.seen[burst_base..];
+    assert!(
+        !mid.iter().any(|s| matches!(
+            s,
+            moshpit_tmux::rig::Seen::View(
+                p,
+                moshpit_tmux::controller::ViewAction::ApplyDeferredResize
+            ) if p == "%0"
+        )),
+        "capture-pane answered mid-burst must not release ApplyDeferredResize: {mid:?}"
+    );
+    assert!(
+        !mid.iter().any(|s| matches!(
+            s,
+            moshpit_tmux::rig::Seen::Pane(p, b)
+                if p == "%0" && b.windows(22).any(|w| w == b"half-erased-mid-redraw")
+        )),
+        "half-erased capture must be dropped when %output arrived in flight: {mid:?}"
+    );
+
+    // Subsequent %output right after the dropped capture must remain gated.
+    let tail_base = rig.seen.len();
+    rig.push("%output %0 transcript-tail\\015\\012\n");
+    assert!(
+        !rig.seen[tail_base..].iter().any(|s| matches!(
+            s,
+            moshpit_tmux::rig::Seen::Pane(p, b)
+                if p == "%0" && b.windows(15).any(|w| w == b"transcript-tail")
+        )),
+        "pane must remain gated until the clean retry capture settles"
+    );
+
+    // After quiet settle (70ms) and retry capture, ApplyDeferredResize releases cleanly.
+    let retry_base = rig.seen.len();
+    rig.wait(70);
+    rig.settle();
+    let settled = &rig.seen[retry_base..];
+    assert!(
+        settled.iter().any(|s| matches!(
+            s,
+            moshpit_tmux::rig::Seen::View(
+                p,
+                moshpit_tmux::controller::ViewAction::ApplyDeferredResize
+            ) if p == "%0"
+        )),
+        "settled retry capture must release ApplyDeferredResize: {settled:?}"
+    );
+    assert!(
+        settled.iter().any(|s| matches!(
+            s,
+            moshpit_tmux::rig::Seen::Pane(p, b)
+                if p == "%0" && b.windows(18).any(|w| w == b"settled-full-frame")
+        )),
+        "settled retry capture frame must land: {settled:?}"
+    );
+
+    let live_base = rig.seen.len();
+    rig.push("%output %0 after-retry-live\\015\\012\n");
+    assert!(rig.seen[live_base..].iter().any(|s| matches!(
+        s,
+        moshpit_tmux::rig::Seen::Pane(p, b)
+            if p == "%0" && b.windows(16).any(|w| w == b"after-retry-live")
+    )));
+}
+
+#[test]
+fn truncated_mid_clear_capture_on_grow_retries_until_full_height() {
+    let mut rig = Rig::new(Config::default());
+    rig.attach();
+    rig.push("%begin 1 1 1\n$0 1 main\n%end 1 1 1\n%begin 2 2 1\n$0 @0 0 81x24,0,0,0 1 1 main\n%end 2 2 1\n%begin 3 3 1\n%0 @0 0 80 24 1 0 0 bash\n%end 3 3 1\n\n");
+    rig.answered = 3;
+    rig.settle();
+
+    let captures = Rc::new(RefCell::new(0usize));
+    let seen_captures = captures.clone();
+    rig.respond(Box::new(move |cmd, _| {
+        if cmd.starts_with("capture-pane -p -e -t %0") {
+            let n = {
+                let mut count = seen_captures.borrow_mut();
+                *count += 1;
+                *count
+            };
+            if n == 1 {
+                // Establish a full-height (24-row) session before keyboard shrink/dismiss.
+                let lines: Vec<String> = (1..=24).map(|i| format!("initial-line-{i}")).collect();
+                moshpit_tmux::rig::ok(lines)
+            } else if n == 2 {
+                // Capture #2 fires during Ink/TUI CPU frame build right after clear-to-top,
+                // before any further %output arrives in flight.
+                moshpit_tmux::rig::ok(["? for shortcuts"])
+            } else {
+                // Capture #3 sees the completed 46-row repaint.
+                let lines: Vec<String> = (1..=46).map(|i| format!("full-line-{i}")).collect();
+                moshpit_tmux::rig::ok(lines)
+            }
+        } else if cmd.starts_with("display-message -p -t %0") {
+            moshpit_tmux::rig::ok(["0 0"])
+        } else {
+            None
+        }
+    }));
+
+    // Initial full-screen resync establishes 24 non-blank rows.
+    rig.with(|c, now| c.resync_active_pane_now(true, now));
+    rig.settle();
+
+    assert!(rig.with(|c, now| c.view_should_defer_resize("%0", 70, 46, now)));
+    rig.wait(60);
+
+    // At +150ms, TUI emits erase-and-rebuild start, then goes quiet for 50ms while
+    // building the 46-row screen in CPU; the settle timer fires capture-pane 70ms later.
+    rig.wait(150);
+    rig.push("%output %0 \\033[2J\n");
+    rig.wait(70);
+    let before_mid_capture = rig.seen.len();
+    rig.answer_pending();
+
+    let mid = &rig.seen[before_mid_capture..];
+    assert!(
+        !mid.iter().any(|s| matches!(
+            s,
+            moshpit_tmux::rig::Seen::View(
+                p,
+                moshpit_tmux::controller::ViewAction::ApplyDeferredResize
+            ) if p == "%0"
+        )),
+        "1-line truncated capture after erase must not release ApplyDeferredResize: {mid:?}"
+    );
+    assert!(
+        !mid.iter().any(|s| matches!(
+            s,
+            moshpit_tmux::rig::Seen::Pane(p, b)
+                if p == "%0" && b.windows(15).any(|w| w == b"? for shortcuts")
+        )),
+        "truncated 1-line capture must be discarded: {mid:?}"
+    );
+
+    // After 70ms settle, retry capture returns full 46 lines and releases atomically.
+    let retry_base = rig.seen.len();
+    rig.wait(70);
+    rig.settle();
+    let settled = &rig.seen[retry_base..];
+    assert!(
+        settled.iter().any(|s| matches!(
+            s,
+            moshpit_tmux::rig::Seen::View(
+                p,
+                moshpit_tmux::controller::ViewAction::ApplyDeferredResize
+            ) if p == "%0"
+        )),
+        "full-height retry capture must release ApplyDeferredResize: {settled:?}"
+    );
+    assert!(
+        settled.iter().any(|s| matches!(
+            s,
+            moshpit_tmux::rig::Seen::Pane(p, b)
+                if p == "%0" && b.windows(12).any(|w| w == b"full-line-46")
+        )),
+        "full-height capture content must land: {settled:?}"
+    );
+}
+
+#[test]
+fn truncated_mid_clear_capture_on_shrink_retries_until_full_height() {
+    let mut rig = Rig::new(Config::default());
+    rig.attach();
+    rig.push("%begin 1 1 1\n$0 1 main\n%end 1 1 1\n%begin 2 2 1\n$0 @0 0 81x24,0,0,0 1 1 main\n%end 2 2 1\n%begin 3 3 1\n%0 @0 0 80 24 1 0 0 bash\n%end 3 3 1\n\n");
+    rig.answered = 3;
+    rig.settle();
+
+    let captures = Rc::new(RefCell::new(0usize));
+    let seen_captures = captures.clone();
+    rig.respond(Box::new(move |cmd, _| {
+        if cmd.starts_with("capture-pane -p -e -t %0") {
+            let n = {
+                let mut count = seen_captures.borrow_mut();
+                *count += 1;
+                *count
+            };
+            if n == 1 {
+                // Establish a full-height (46-row) session before keyboard expand (shrink).
+                let lines: Vec<String> = (1..=46).map(|i| format!("initial-line-{i}")).collect();
+                moshpit_tmux::rig::ok(lines)
+            } else if n == 2 {
+                // Capture #2 fires when TUI shrinks 46->24 and momentarily leaves only 1 top line
+                // after an erase (`\x1b[2J`) while building the shrunk frame.
+                moshpit_tmux::rig::ok(["? for shortcuts"])
+            } else {
+                // Capture #3 sees the completed 24-row repaint.
+                let lines: Vec<String> = (1..=24).map(|i| format!("shrunk-line-{i}")).collect();
+                moshpit_tmux::rig::ok(lines)
+            }
+        } else if cmd.starts_with("display-message -p -t %0") {
+            moshpit_tmux::rig::ok(["0 0"])
+        } else {
+            None
+        }
+    }));
+
+    // Seed terminal size 70x46 and establish 46 non-blank rows.
+    rig.with(|c, now| c.view_grid("%0", 70, 46, now));
+    rig.wait(60);
+    rig.settle();
+    rig.with(|c, now| c.resync_active_pane_now(true, now));
+    rig.settle();
+
+    // Keyboard expands: view shrinks from 46 rows down to 24 rows.
+    assert!(rig.with(|c, now| c.view_should_defer_resize("%0", 70, 24, now)));
+    rig.wait(60);
+
+    // At +150ms, TUI emits erase-and-rebuild start, then goes quiet past 70ms while
+    // re-rendering the 24-row screen; capture #2 returns only 1 non-blank row.
+    rig.wait(150);
+    rig.push("%output %0 \\033[2J\n");
+    rig.wait(70);
+    let before_mid_capture = rig.seen.len();
+    rig.answer_pending();
+
+    let mid = &rig.seen[before_mid_capture..];
+    assert!(
+        !mid.iter().any(|s| matches!(
+            s,
+            moshpit_tmux::rig::Seen::View(
+                p,
+                moshpit_tmux::controller::ViewAction::ApplyDeferredResize
+            ) if p == "%0"
+        )),
+        "1-line truncated capture during shrink must not release ApplyDeferredResize: {mid:?}"
+    );
+    assert!(
+        !mid.iter().any(|s| matches!(
+            s,
+            moshpit_tmux::rig::Seen::Pane(p, b)
+                if p == "%0" && b.windows(15).any(|w| w == b"? for shortcuts")
+        )),
+        "truncated 1-line capture on shrink must be discarded: {mid:?}"
+    );
+
+    // After 70ms settle, retry capture returns full 24 lines and releases atomically.
+    let retry_base = rig.seen.len();
+    rig.wait(70);
+    rig.settle();
+    let settled = &rig.seen[retry_base..];
+    assert!(
+        settled.iter().any(|s| matches!(
+            s,
+            moshpit_tmux::rig::Seen::View(
+                p,
+                moshpit_tmux::controller::ViewAction::ApplyDeferredResize
+            ) if p == "%0"
+        )),
+        "full-height shrunk retry capture must release ApplyDeferredResize: {settled:?}"
+    );
+    assert!(
+        settled.iter().any(|s| matches!(
+            s,
+            moshpit_tmux::rig::Seen::Pane(p, b)
+                if p == "%0" && b.windows(14).any(|w| w == b"shrunk-line-24")
+        )),
+        "full-height shrunk capture content must land: {settled:?}"
+    );
+}
+
+#[test]
+fn recent_pre_send_output_burst_retries_resize_capture_until_quiet() {
+    let mut rig = Rig::new(Config::default());
+    rig.attach();
+    rig.push("%begin 1 1 1\n$0 1 main\n%end 1 1 1\n%begin 2 2 1\n$0 @0 0 81x24,0,0,0 1 1 main\n%end 2 2 1\n%begin 3 3 1\n%0 @0 0 80 24 1 0 0 bash\n%end 3 3 1\n\n");
+    rig.answered = 3;
+    rig.settle();
+
+    let captures = Rc::new(RefCell::new(0usize));
+    let seen_captures = captures.clone();
+    rig.respond(Box::new(move |cmd, _| {
+        if cmd.starts_with("capture-pane -p -e -t %0") {
+            let n = {
+                let mut count = seen_captures.borrow_mut();
+                *count += 1;
+                *count
+            };
+            let line = if n == 1 {
+                "mid-stream-recent-burst"
+            } else {
+                "settled-after-70ms-quiet"
+            };
+            moshpit_tmux::rig::ok([line])
+        } else if cmd.starts_with("display-message -p -t %0") {
+            moshpit_tmux::rig::ok(["0 0"])
+        } else {
+            None
+        }
+    }));
+
+    assert!(rig.with(|c, now| c.view_should_defer_resize("%0", 70, 30, now)));
+    rig.wait(60);
+
+    // Continuous SIGWINCH output reaches the 380ms deadline; the last %output chunk lands
+    // 10ms BEFORE capture-pane is sent (at 370ms) and capture answers over LAN 5ms later
+    // (385ms, i.e., now - at = 15ms < 70ms quiet window).
+    for _ in 0..7 {
+        rig.wait(50);
+        rig.push("%output %0 streaming-chunk\\015\\012\n");
+    }
+    rig.wait(20);
+    rig.push("%output %0 final-pre-send-chunk\\015\\012\n");
+
+    let cmd_base = rig.commands.len();
+    rig.wait(10); // t = +380ms: deadline fires capture-pane
+    assert!(
+        rig.since(cmd_base)
+            .iter()
+            .any(|c| c.starts_with("capture-pane")),
+        "capture-pane should fire at 380ms deadline"
+    );
+
+    let burst_base = rig.seen.len();
+    rig.wait(5); // LAN RTT 5ms: now - last_gated_output_ms == 15ms (< 70ms)
+    rig.answer_pending();
+    let mid = &rig.seen[burst_base..];
+    assert!(
+        !mid.iter().any(|s| matches!(
+            s,
+            moshpit_tmux::rig::Seen::View(
+                p,
+                moshpit_tmux::controller::ViewAction::ApplyDeferredResize
+            ) if p == "%0"
+        )),
+        "capture answered 15ms after %output (< 70ms quiet window) must retry instead of releasing: {mid:?}"
+    );
+    assert!(
+        !mid.iter().any(|s| matches!(
+            s,
+            moshpit_tmux::rig::Seen::Pane(p, b)
+                if p == "%0" && b.windows(23).any(|w| w == b"mid-stream-recent-burst")
+        )),
+        "capture within 70ms of prior %output must be discarded: {mid:?}"
+    );
+
+    // Once quiet >= 70ms, the retry capture settles and releases ApplyDeferredResize cleanly.
+    let retry_base = rig.seen.len();
+    rig.wait(70);
+    rig.settle();
+    let settled = &rig.seen[retry_base..];
+    assert!(
+        settled.iter().any(|s| matches!(
+            s,
+            moshpit_tmux::rig::Seen::View(
+                p,
+                moshpit_tmux::controller::ViewAction::ApplyDeferredResize
+            ) if p == "%0"
+        )),
+        "settled retry after >= 70ms quiet must release ApplyDeferredResize: {settled:?}"
+    );
+    assert!(
+        settled.iter().any(|s| matches!(
+            s,
+            moshpit_tmux::rig::Seen::Pane(p, b)
+                if p == "%0" && b.windows(24).any(|w| w == b"settled-after-70ms-quiet")
+        )),
+        "settled capture frame must land: {settled:?}"
+    );
+}
+
+#[test]
+fn reversed_deferred_resize_keeps_gate_and_rejects_stale_and_truncated_captures() {
+    let mut rig = Rig::new(Config::default());
+    rig.attach();
+    rig.push("%begin 1 1 1\n$0 1 main\n%end 1 1 1\n%begin 2 2 1\n$0 @0 0 81x24,0,0,0 1 1 main\n%end 2 2 1\n%begin 3 3 1\n%0 @0 0 80 24 1 0 0 bash\n%end 3 3 1\n\n");
+    rig.answered = 3;
+    rig.settle();
+
+    let captures = Rc::new(RefCell::new(0usize));
+    let seen_captures = captures.clone();
+    rig.respond(Box::new(move |cmd, _| {
+        if cmd.starts_with("capture-pane -p -e -t %0") {
+            let n = {
+                let mut count = seen_captures.borrow_mut();
+                *count += 1;
+                *count
+            };
+            if n == 1 {
+                let lines: Vec<String> = (1..=46).map(|i| format!("initial-line-{i}")).collect();
+                moshpit_tmux::rig::ok(lines)
+            } else if n == 2 {
+                // Capture at new epoch (after 46->24->46 reversal), still showing 24 shrunk lines
+                // before the TUI completes its 46-row grow redraw.
+                let lines: Vec<String> = (1..=24).map(|i| format!("stale-shrunk-{i}")).collect();
+                moshpit_tmux::rig::ok(lines)
+            } else {
+                let lines: Vec<String> = (1..=46).map(|i| format!("restored-full-{i}")).collect();
+                moshpit_tmux::rig::ok(lines)
+            }
+        } else if cmd.starts_with("display-message -p -t %0") {
+            moshpit_tmux::rig::ok(["0 0"])
+        } else {
+            None
+        }
+    }));
+
+    // Seed terminal size 70x46 and establish 46 non-blank rows.
+    rig.with(|c, now| c.view_grid("%0", 70, 46, now));
+    rig.wait(60);
+    rig.settle();
+    rig.with(|c, now| c.resync_active_pane_now(true, now));
+    rig.settle();
+
+    // User expands keyboard (46 -> 24), and 40ms later dismisses immediately (24 -> 46)
+    // before the 24-row capture has landed.
+    assert!(rig.with(|c, now| c.view_should_defer_resize("%0", 70, 24, now)));
+    rig.wait(40);
+    assert!(rig.with(|c, now| c.view_should_defer_resize("%0", 70, 46, now)));
+
+    // Commit 70x46 SIGWINCH + wait for initial capture.
+    rig.wait(60);
+    rig.wait(100);
+    rig.push("%output %0 \\033[2J\\033[Hredrawing\n");
+    rig.wait(80);
+    let mid_base = rig.seen.len();
+    rig.answer_pending();
+
+    let mid = &rig.seen[mid_base..];
+    assert!(
+        !mid.iter().any(|s| matches!(
+            s,
+            moshpit_tmux::rig::Seen::View(
+                p,
+                moshpit_tmux::controller::ViewAction::ApplyDeferredResize
+            ) if p == "%0"
+        )),
+        "24-row truncated capture after 46->24->46 reversal must not release ApplyDeferredResize: {mid:?}"
+    );
+    assert!(
+        !mid.iter().any(|s| matches!(
+            s,
+            moshpit_tmux::rig::Seen::Pane(p, b)
+                if p == "%0" && b.windows(12).any(|w| w == b"stale-shrunk")
+        )),
+        "24-row truncated capture after reversal must be discarded: {mid:?}"
+    );
+
+    // Retry settles with full 46 lines and releases ApplyDeferredResize atomically.
+    let retry_base = rig.seen.len();
+    rig.wait(70);
+    rig.settle();
+    let settled = &rig.seen[retry_base..];
+    assert!(
+        settled.iter().any(|s| matches!(
+            s,
+            moshpit_tmux::rig::Seen::View(
+                p,
+                moshpit_tmux::controller::ViewAction::ApplyDeferredResize
+            ) if p == "%0"
+        )),
+        "full 46-row retry capture after reversal must release ApplyDeferredResize: {settled:?}"
+    );
+    assert!(
+        settled.iter().any(|s| matches!(
+            s,
+            moshpit_tmux::rig::Seen::Pane(p, b)
+                if p == "%0" && b.windows(16).any(|w| w == b"restored-full-46")
+        )),
+        "full 46-row restored frame must land: {settled:?}"
+    );
+}
+
 // MARK: - Attaching unseen
 
 /// tmux answering discovery with one session, window and pane.

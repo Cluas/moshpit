@@ -342,4 +342,48 @@ struct KeyboardCoverTests {
         #expect(renderedAuthoritative)
         #expect(extraAfter.isEmpty)
     }
+
+    @Test("Rapid expand then immediate dismiss before capture re-defers back to the original size")
+    func rapidExpandThenDismissBeforeCaptureReDefersBackToAuthoritativeSize() {
+        let (coordinator, container, terminal) = makeHostedPane()
+        let rowCount = terminal.rows.gridRows
+        let cursorText = String(repeating: "\r\n", count: max(0, rowCount - 1)) + "prompt> "
+        terminal.feed(Data(cursorText.utf8))
+        let ready = terminal.settle { $0.contentBottomY > 300 }
+        #expect(ready)
+
+        var deferredSizes: [(Int, Int)] = []
+        coordinator.shouldDeferResize = { cols, rows in
+            deferredSizes.append((cols, rows))
+            return true
+        }
+
+        // Expand keyboard (480 -> 300): defers shrunk size while frameLocked.
+        coordinator.lockFrame(for: 0.25)
+        coordinator.coverForKeyboard(duration: 0.25, options: [])
+        container.frame.size.height = 300
+        container.layoutIfNeeded()
+        let afterExpandCount = deferredSizes.count
+        #expect(afterExpandCount == 1)
+
+        // Immediately dismiss keyboard (300 -> 480) before the 300-row capture lands.
+        container.frame.size.height = 480
+        container.layoutIfNeeded()
+        let afterReverseCount = deferredSizes.count
+        let reversedRows = deferredSizes.last?.1 ?? 0
+        #expect(afterReverseCount == 2)
+        #expect(reversedRows == rowCount)
+
+        // Unlocking must keep the reversed resize gated until applyDeferredResize() runs.
+        coordinator.unlockFrame()
+        let pendingAfterUnlock = container.resizePending
+        #expect(pendingAfterUnlock)
+
+        let applied = coordinator.applyDeferredResize()
+        let pendingAfterApply = container.resizePending
+        let finalRows = terminal.grid.rows
+        #expect(applied)
+        #expect(!pendingAfterApply)
+        #expect(finalRows == rowCount)
+    }
 }

@@ -446,7 +446,11 @@ pub(crate) fn backstage(ctx: Ctx, order: Memo<Order>) -> AnyElement {
     let pictures = ctx.swipe_pictures;
     view()
         .absolute()
-        .inset_0()
+        .top(px(8.0))
+        .left(move || px(safe_area().left.0))
+        .right(move || px(safe_area().right.0))
+        .bottom_0()
+        .overflow_hidden()
         .flex_row()
         .items_center()
         .justify_between()

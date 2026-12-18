@@ -384,8 +384,14 @@ final class TerminalHostContainer: UIView {
                     to: CGPoint(x: targetBounds.midX, y: targetBounds.midY),
                     on: terminalView)
                 if targetBounds.size == authoritativeSize {
-                    deferredResize = nil
-                    deferredGrid = nil
+                    if deferredResize != nil, let shouldDeferResize, !sameDeferred,
+                       shouldDeferResize(grid.cols, grid.rows) {
+                        deferredResize = targetBounds
+                        deferredGrid = (grid.cols, grid.rows)
+                    } else {
+                        deferredResize = nil
+                        deferredGrid = nil
+                    }
                 } else if let shouldDeferResize, !sameDeferred,
                           shouldDeferResize(grid.cols, grid.rows) {
                     deferredResize = targetBounds
@@ -431,10 +437,12 @@ final class TerminalHostContainer: UIView {
             return
         }
 
-        if let shouldDeferResize, grid.cols > 0, grid.rows > 0, bounds.size != authoritativeSize {
+        if let shouldDeferResize, grid.cols > 0, grid.rows > 0,
+           bounds.size != authoritativeSize || deferredResize != nil {
             if sameDeferred, deferredResize != nil {
                 deferredResize = bounds
-                if !(surface.isPreviewingResize && surface.bounds.height > bounds.height) {
+                if bounds.size != surface.bounds.size,
+                   !(surface.isPreviewingResize && surface.bounds.height > bounds.height) {
                     surface.applyPreview(bounds: bounds)
                 }
                 return
@@ -442,7 +450,9 @@ final class TerminalHostContainer: UIView {
             if shouldDeferResize(grid.cols, grid.rows) {
                 deferredResize = bounds
                 deferredGrid = (grid.cols, grid.rows)
-                surface.applyPreview(bounds: bounds)
+                if bounds.size != surface.bounds.size {
+                    surface.applyPreview(bounds: bounds)
+                }
                 return
             }
         }

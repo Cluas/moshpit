@@ -234,3 +234,167 @@ fn pre_resize_output_in_same_pass_still_holds_preview_resize_until_repaint() {
     assert_eq!((settled.cols, settled.rows), (20, 10));
     assert_eq!(row_str(&settled.changed[9]), "settled footer");
 }
+
+#[test]
+fn grow_preview_restores_pre_shrink_top_lines_when_scrollback_is_empty_or_duplicated() {
+    let mut term = Terminal::new(24, 10, Options::default());
+    let mut initial = Vec::new();
+    for i in 1..=4 {
+        initial.push(format!("older {i}"));
+    }
+    for i in 1..=5 {
+        initial.push(format!("recent {i}"));
+    }
+    initial.push("esc to cancel   auto".to_owned());
+    term.feed(initial.join("\r\n").as_bytes());
+    let _ = term.frame();
+
+    // Simulate keyboard up: resize from 10 to 6 rows (captures older 1..4 in pre_shrink_top),
+    // then mosh full-screen redraws (`\x1b[2J`) push duplicated copies of the 6-row screen
+    // into local scrollback so `history_above` contains `esc to cancel   auto`.
+    term.resize(24, 6);
+    let shrunk_screen = [
+        "recent 1",
+        "recent 2",
+        "recent 3",
+        "recent 4",
+        "recent 5",
+        "esc to cancel   auto",
+    ]
+    .join("\r\n");
+    for _ in 0..2 {
+        term.feed(b"\x1b[2J\x1b[H");
+        term.feed(shrunk_screen.as_bytes());
+    }
+    let _ = term.frame();
+
+    // Simulate keyboard dismiss: grow preview back from 6 to 10 rows.
+    term.set_preview_size(24, 10);
+    let preview = term.frame();
+    let lines: Vec<String> = preview.changed.iter().map(row_str).collect();
+    assert_eq!(
+        lines,
+        vec![
+            "older 1",
+            "older 2",
+            "older 3",
+            "older 4",
+            "recent 1",
+            "recent 2",
+            "recent 3",
+            "recent 4",
+            "recent 5",
+            "esc to cancel   auto",
+        ],
+        "grow preview should fill top from pre_shrink_top instead of leaving a middle black gap: {lines:?}"
+    );
+}
+
+#[test]
+fn sparse_single_row_clear_is_held_briefly_until_repaint_lands() {
+    let (pane, wakes) = open_local_pane(24, 8);
+    pane.push(
+        b"line 1\r\nline 2\r\nline 3\r\nline 4\r\nline 5\r\nline 6\r\nline 7\r\n? for shortcuts",
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while wakes.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < deadline, "initial frame never published");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let _ = pane.frame();
+    while pane.take_published().is_some() {}
+
+    // Clear screen leaving only 1 top row (`? for shortcuts`) and 7 black rows below.
+    let wakes_before = wakes.load(Ordering::SeqCst);
+    pane.push(b"\x1b[2J\x1b[H? for shortcuts");
+    std::thread::sleep(Duration::from_millis(30));
+    assert_eq!(
+        wakes.load(Ordering::SeqCst),
+        wakes_before,
+        "collapsed 1-row clear frame must be held briefly rather than flashing mostly black immediately"
+    );
+
+    // Follow-up full repaint publishes right away once settled.
+    pane.push(b"\x1b[2;1Hrepainted row 2\r\nrepainted row 3\r\nrepainted row 4");
+    let repaint_deadline = Instant::now() + Duration::from_secs(5);
+    while wakes.load(Ordering::SeqCst) == wakes_before {
+        assert!(
+            Instant::now() < repaint_deadline,
+            "repainted frame never published"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let repainted = pane.frame();
+    while pane.take_published().is_some() {}
+    assert_eq!(row_str(&repainted.changed[1]), "repainted row 2");
+
+    // Standalone 1-row clear with no follow-up output still publishes once BLANK_HOLD expires.
+    let wakes_before_idle = wakes.load(Ordering::SeqCst);
+    pane.push(b"\x1b[2J\x1b[H? for shortcuts");
+    let clear_deadline = Instant::now() + Duration::from_secs(2);
+    while wakes.load(Ordering::SeqCst) == wakes_before_idle {
+        assert!(
+            Instant::now() < clear_deadline,
+            "standalone 1-row clear never published after BLANK_HOLD"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let cleared = pane.frame();
+    assert_eq!(row_str(&cleared.changed[0]), "? for shortcuts");
+    assert_eq!(row_str(&cleared.changed[1]), "");
+}
+
+#[test]
+fn partial_bottom_redraw_on_full_screen_is_held_briefly_until_complete() {
+    let (pane, wakes) = open_local_pane(24, 16);
+    let full_lines: Vec<String> = (1..=16).map(|i| format!("full line {i}")).collect();
+    pane.push(full_lines.join("\r\n").as_bytes());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while wakes.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < deadline, "initial frame never published");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let _ = pane.frame();
+    while pane.take_published().is_some() {}
+
+    // Partial redraw clears and writes only top 5 rows (bottom 11 rows blank on a 16-row screen).
+    let wakes_before = wakes.load(Ordering::SeqCst);
+    let top_lines: Vec<String> = (1..=5).map(|i| format!("next top {i}")).collect();
+    pane.push(format!("\x1b[H\x1b[J{}", top_lines.join("\r\n")).as_bytes());
+    std::thread::sleep(Duration::from_millis(25));
+    assert_eq!(
+        wakes.load(Ordering::SeqCst),
+        wakes_before,
+        "partial top-only redraw on a full screen must be held briefly instead of flashing a blank lower half"
+    );
+
+    // Remaining bottom rows arrive right after and publish the complete screen at once.
+    let rest_lines: Vec<String> = (6..=16).map(|i| format!("next bottom {i}")).collect();
+    pane.push(format!("\r\n{}", rest_lines.join("\r\n")).as_bytes());
+    let repaint_deadline = Instant::now() + Duration::from_secs(5);
+    while wakes.load(Ordering::SeqCst) == wakes_before {
+        assert!(
+            Instant::now() < repaint_deadline,
+            "completed full screen never published"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let completed = pane.frame();
+    while pane.take_published().is_some() {}
+    assert_eq!(row_str(&completed.changed[15]), "next bottom 16");
+
+    // If a program genuinely shortens output and stops sending, PARTIAL_REDRAW_HOLD still publishes.
+    let wakes_before_short = wakes.load(Ordering::SeqCst);
+    pane.push(format!("\x1b[H\x1b[J{}", top_lines.join("\r\n")).as_bytes());
+    let hold_deadline = Instant::now() + Duration::from_secs(2);
+    while wakes.load(Ordering::SeqCst) == wakes_before_short {
+        assert!(
+            Instant::now() < hold_deadline,
+            "standalone shortened frame never published after PARTIAL_REDRAW_HOLD"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let shortened = pane.frame();
+    assert_eq!(row_str(&shortened.changed[4]), "next top 5");
+    assert_eq!(row_str(&shortened.changed[15]), "");
+}

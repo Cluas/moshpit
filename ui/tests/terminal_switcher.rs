@@ -356,3 +356,51 @@ fn the_dots_say_where_the_pane_is() {
     app.0.wait_for("id:terminal-pane-dots").unwrap();
     channel.close();
 }
+
+#[test]
+fn landscape_backstage_stays_inside_horizontal_safe_area() {
+    use nsh_core::{Edges, Points, Size, platform::Idiom};
+
+    let (mut app, channel, _) = common::start_observing_with(
+        Screen::Terminal,
+        Params::default(),
+        "terminal-screen",
+        |c| {
+            c.viewport = Size::new(Points(874.0), Points(402.0));
+            c.environment.idiom = Idiom::Phone;
+            c.environment.safe_area = Edges {
+                top: Points(0.0),
+                right: Points(62.0),
+                bottom: Points(21.0),
+                left: Points(62.0),
+            };
+        },
+    );
+    post(&mut app.0, &channel, &chrome("tmux", "none").to_string());
+    post(&mut app.0, &channel, &switcher(work("tmux", "%3"), true));
+    app.0.wait_for("id:terminal-backstage-next").unwrap();
+
+    let bounds_of = |app: &mut common::App, id: &str| {
+        app.0
+            .screen()
+            .layout_nodes()
+            .into_iter()
+            .find(|n| n.test_id.as_deref() == Some(id))
+            .unwrap_or_else(|| panic!("missing layout node {id}"))
+            .bounds
+    };
+
+    for id in [
+        "terminal-backstage",
+        "terminal-backstage-previous",
+        "terminal-backstage-next",
+    ] {
+        let box_bounds = bounds_of(&mut app, id);
+        assert!(
+            box_bounds.origin.x.0 >= 62.0 - 0.5
+                && box_bounds.origin.x.0 + box_bounds.size.width.0 <= 874.0 - 62.0 + 0.5,
+            "{id} spilled into landscape horizontal safe area: {box_bounds:?}"
+        );
+    }
+    channel.close();
+}
