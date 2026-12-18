@@ -326,11 +326,12 @@ struct KeyboardCoverTests {
         coordinator.unlockFrame()
 
         let redrawsBefore = terminal.fullRedraws
-        let applied = coordinator.applyDeferredResize()
+        coordinator.applyDeferredResize()
+        let pendingAfterApply = container.resizePending
         let extraDuring = container.subviews.filter { $0 !== terminal }
         let redrawsDuring = terminal.fullRedraws
         let targetRows = terminal.grid.rows
-        #expect(applied)
+        #expect(!pendingAfterApply)
         #expect(extraDuring.count == 1)
         #expect(redrawsDuring == redrawsBefore)
 
@@ -379,10 +380,9 @@ struct KeyboardCoverTests {
         let pendingAfterUnlock = container.resizePending
         #expect(pendingAfterUnlock)
 
-        let applied = coordinator.applyDeferredResize()
+        coordinator.applyDeferredResize()
         let pendingAfterApply = container.resizePending
         let finalRows = terminal.grid.rows
-        #expect(applied)
         #expect(!pendingAfterApply)
         #expect(finalRows == rowCount)
     }
