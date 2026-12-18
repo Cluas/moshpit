@@ -479,6 +479,35 @@ impl BorrowedSsh {
         .await?
         .map_err(|error| BorrowFailure::sftp(error, &filename))
     }
+
+    /// Streams local file `local` into `~/.moshpit/uploads/<filename>`
+    /// (directory 700, file 600) over SFTP, or exec channels without SFTP,
+    /// returning the absolute remote path.
+    pub async fn upload_file_to_uploads_directory(
+        &self,
+        local: String,
+        filename: String,
+        progress: Option<Arc<dyn TransferProgress>>,
+    ) -> Result<String, BorrowFailure> {
+        let (ssh, cancel) = self.lent();
+        let name = filename.clone();
+        on_core(self.cancel.as_ref(), async move {
+            let mut report = |fraction: f64| progress.as_ref().is_none_or(|p| p.progress(fraction));
+            let path = std::path::Path::new(&local);
+            match cancel {
+                None => {
+                    ssh.upload_file_to_uploads_directory(path, &name, &mut report)
+                        .await
+                }
+                Some(cancel) => {
+                    ssh.upload_file_to_uploads_directory_until(path, &name, &mut report, &cancel)
+                        .await
+                }
+            }
+        })
+        .await?
+        .map_err(|error| BorrowFailure::sftp(error, &filename))
+    }
 }
 
 impl BorrowedSsh {

@@ -16,8 +16,6 @@
 //! no ＋ of its own. The colors are tokens: the page is light on a light
 //! terminal theme ([`crate::screen::Params::terminal`]).
 
-use std::time::Duration;
-
 use nsh_core::prelude::*;
 
 use super::{
@@ -28,8 +26,8 @@ use crate::{
     connection_form::JumpRoute,
     face::Design,
     ui::{
-        alert::alert_dialog,
         button::{CAPSULE_PRESSED, IconButtonSize, IconVariant, icon_button},
+        confirm::{ConfirmAction, ConfirmSheet},
         icon::{IconSize, Tone, icon},
         motion::Duration as Motion,
         status::{Status, status_dot},
@@ -79,11 +77,6 @@ fn radar_badge(ctx: Ctx) -> AnyElement {
         untracked(move || {
             let is_attention = attention > 0;
             let count = if is_attention { attention } else { working };
-            let status = if is_attention {
-                Status::Attention
-            } else {
-                Status::Working
-            };
             let bg_tok = if is_attention {
                 "warning-soft"
             } else {
@@ -128,7 +121,13 @@ fn radar_badge(ctx: Ctx) -> AnyElement {
                     ctx.overview_scope.set(super::overview::Scope::Agents);
                     ctx.overview.set(true);
                 })
-                .child(status_dot(status))
+                .child(if is_attention {
+                    icon("bell.badge.fill")
+                        .size(IconSize::Sm)
+                        .tone(Tone::Warning)
+                } else {
+                    icon("sparkles").size(IconSize::Sm).tone(Tone::Primary)
+                })
                 .child(
                     line(
                         count.to_string(),
@@ -175,17 +174,21 @@ pub(crate) fn top_bar(ctx: Ctx) -> AnyElement {
         .backdrop_blur(px(24.0))
         .bg(move || token("chrome"))
         .child(
-            view().pt_safe_area().child(
-                view()
-                    .h(move || px(height(compact.get())))
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .px(px(16.0))
-                    .child(leading_button(ctx.clone()))
-                    .child(breadcrumb(ctx.clone()))
-                    .child(trailing_actions(ctx.clone())),
-            ),
+            view()
+                .pt_safe_area()
+                .pl(move || px(safe_area().left.0))
+                .pr(move || px(safe_area().right.0))
+                .child(
+                    view()
+                        .h(move || px(height(compact.get())))
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .px(px(16.0))
+                        .child(leading_button(ctx.clone()))
+                        .child(breadcrumb(ctx.clone()))
+                        .child(trailing_actions(ctx.clone())),
+                ),
         )
         // The hairline at the bar's bottom, over it.
         .child(
@@ -335,16 +338,12 @@ fn pill_status(kind: PillKind, state: LinkState) -> Status {
     }
 }
 
-/// How long a dropped state must stand before the capsule's word says so:
-/// 500 ms lets transient handshakes stay calm while giving 0.5 s status
-/// clarity on real stalls or drops.
-const LABEL_DEBOUNCE: Duration = Duration::from_millis(500);
-
-/// The transport capsule (`TransportPill`, StatusCapsule): the dot follows
-/// the link at once; the word and surface tint distinguish live, roaming /
-/// reconnecting, and offline within 500 ms. A press opens the unified
-/// connection health card when enabled (or asks to switch SSH ⇄ mosh);
-/// held, opens diagnostics.
+/// The transport capsule (`TransportPill`, StatusCapsule): the word always
+/// names the transport (`SSH` or `mosh`) so the top bar never jumps width;
+/// the leading dot/spinner and surface tint distinguish live, roaming /
+/// reconnecting, and offline. VoiceOver still announces the full link state.
+/// A press opens the unified connection health card when enabled (or asks to
+/// switch SSH ⇄ mosh); held, opens diagnostics.
 fn pill(ctx: Ctx) -> AnyElement {
     let kind = {
         let ctx = ctx.clone();
@@ -354,40 +353,29 @@ fn pill(ctx: Ctx) -> AnyElement {
         let ctx = ctx.clone();
         computed(move || ctx.chrome.with(|c| c.state))
     };
-    // The state the word shows, lagging a drop by LABEL_DEBOUNCE.
-    let shown = signal(LinkState::Live);
-    let pending = stored(None::<Spawned<()>>);
-    effect(move || {
-        let state = state.get();
-        if let Some(timer) = pending.replace(None) {
-            timer.cancel();
-        }
-        match state {
-            LinkState::Live | LinkState::Connecting => shown.set(state),
-            LinkState::Reconnecting | LinkState::Offline => {
-                pending.replace(Some(set_timeout(LABEL_DEBOUNCE, move || shown.set(state))));
-            }
-        }
-    });
     let switching_to = {
         let ctx = ctx.clone();
         computed(move || ctx.chrome.with(|c| c.switching_to))
     };
     let word = computed(move || {
-        if let Some(target) = switching_to.get() {
-            return format!("{}…", pill_word(target));
-        }
-        match shown.get() {
-            LinkState::Offline => t!("offline"),
-            LinkState::Reconnecting => t!("reconnecting"),
-            _ => pill_word(kind.get()).to_owned(),
-        }
+        let target = switching_to.get().unwrap_or_else(|| kind.get());
+        pill_word(target).to_owned()
     });
     let visual_state = computed(move || {
         if switching_to.get().is_some() {
             LinkState::Connecting
         } else {
             state.get()
+        }
+    });
+    let a11y_label = computed(move || {
+        let transport = word.get();
+        match visual_state.get() {
+            LinkState::Live => transport,
+            LinkState::Connecting | LinkState::Reconnecting => {
+                format!("{transport}, {}", t!("reconnecting"))
+            }
+            LinkState::Offline => format!("{transport}, {}", t!("offline")),
         }
     });
     let mosh = {
@@ -434,7 +422,7 @@ fn pill(ctx: Ctx) -> AnyElement {
         })
         .gap(px(6.0))
         .role(AccessibilityRole::Button)
-        .label(move || word.get())
+        .label(move || a11y_label.get())
         .hint(move || {
             if health_card.get() {
                 t!("Shows connection health and transport options")
@@ -490,59 +478,51 @@ fn pill(ctx: Ctx) -> AnyElement {
 /// `answered` runs once the sheet is answered (the jump-host notice goes
 /// then: gone sooner, it would take the pending answer with it).
 pub(crate) fn pick_udp_route(ctx: &Ctx, answered: impl FnOnce() + 'static) {
-    ctx.ask(Intent::DialogAnchor("pill"));
-    let answer = alert_dialog()
-        .title(t!("Use mosh over UDP?"))
-        .description(t!(
+    let sheet = ConfirmSheet::new(t!("Use mosh over UDP?"), t!("Cancel"))
+        .message(t!(
             "Pick how mosh's UDP gets to this host. You can change it later in the connection's settings, under MOSH."
         ))
-        .action_sheet()
-        .action(JumpRoute::Direct.id(), JumpRoute::Direct.title())
-        .action(JumpRoute::ViaJump.id(), JumpRoute::ViaJump.title())
-        .cancel("cancel", t!("Cancel"))
-        .show();
+        .symbol("antenna.radiowaves.left.and.right")
+        .action(
+            ConfirmAction::new(JumpRoute::Direct.id(), JumpRoute::Direct.title()).symbol("bolt"),
+        )
+        .action(
+            ConfirmAction::new(JumpRoute::ViaJump.id(), JumpRoute::ViaJump.title())
+                .symbol("arrow.triangle.branch"),
+        );
     let ctx = ctx.clone();
-    drop(spawn(async move {
-        let picked = answer
-            .await
-            .ok()
-            .and_then(|r| r.action)
-            .and_then(|id| JumpRoute::named(&id));
-        if let Some(route) = picked {
+    let answered = std::cell::RefCell::new(Some(answered));
+    ctx.confirm.ask(sheet, move |choice| {
+        if let Some(route) = choice.as_deref().and_then(JumpRoute::named) {
             ctx.ask(Intent::JumpRoute(route));
         }
-        answered();
-    }));
+        if let Some(done) = answered.borrow_mut().take() {
+            done();
+        }
+    });
 }
 
 /// The banner's "Use SSH" through a jump host, mosh's UDP on a route of
 /// its own: this time only (the banner's action, a one-shot reconnect), or
 /// from now on (the route goes back to SSH, as the pill's switch does).
 pub(crate) fn confirm_ssh_for_now_or_good(ctx: &Ctx) {
-    ctx.ask(Intent::DialogAnchor("pill"));
-    let answer = alert_dialog()
-        .title(t!("Use SSH?"))
-        .description(t!(
+    let sheet = ConfirmSheet::new(t!("Use SSH?"), t!("Cancel"))
+        .message(t!(
             "Reconnects this session over SSH, through the jump host."
         ))
-        .action_sheet()
-        .action("once", t!("This time only"))
-        .action("always", t!("From now on"))
-        .cancel("cancel", t!("Cancel"))
-        .show();
+        .symbol("arrow.left.arrow.right")
+        .action(ConfirmAction::new("once", t!("This time only")).symbol("clock"))
+        .action(ConfirmAction::new("always", t!("From now on")).symbol("checkmark.circle"));
     let ctx = ctx.clone();
-    drop(spawn(async move {
-        match answer.await.ok().and_then(|r| r.action).as_deref() {
+    ctx.confirm
+        .ask(sheet, move |choice| match choice.as_deref() {
             Some("once") => ctx.ask(Intent::BannerAction),
             Some("always") => ctx.ask(Intent::Transport),
             _ => {}
-        }
-    }));
+        });
 }
 
-/// The pill's question (`confirmationDialog`): switch to the other
-/// transport? A tap alone never reconnects. On the iPad the host hangs the
-/// sheet's popover from the pill.
+/// The pill's question: switch to the other transport? A tap alone never reconnects.
 pub(crate) fn confirm_switch(ctx: &Ctx) {
     // Behind a jump host there is nothing to switch to: say why, and leave
     // the saved protocol alone.
@@ -555,23 +535,16 @@ pub(crate) fn confirm_switch(ctx: &Ctx) {
     } else {
         "Mosh"
     };
-    ctx.ask(Intent::DialogAnchor("pill"));
-    let answer = alert_dialog()
-        .title(t!("Switch to %@?", arg1 = target))
-        .description(t!("Reconnects this session over %@.", arg1 = target))
-        .action_sheet()
-        .action("switch", t!("Switch"))
-        .cancel("cancel", t!("Cancel"))
-        .show();
+    let sheet = ConfirmSheet::new(t!("Switch to %@?", arg1 = target), t!("Cancel"))
+        .message(t!("Reconnects this session over %@.", arg1 = target))
+        .symbol("arrow.left.arrow.right")
+        .action(ConfirmAction::new("switch", t!("Switch")).symbol("arrow.triangle.2.circlepath"));
     let ctx = ctx.clone();
-    drop(spawn(async move {
-        if answer
-            .await
-            .is_ok_and(|r| r.action.as_deref() == Some("switch"))
-        {
+    ctx.confirm.ask(sheet, move |choice| {
+        if choice.as_deref() == Some("switch") {
             ctx.ask(Intent::Transport);
         }
-    }));
+    });
 }
 
 // --- The breadcrumb ------------------------------------------------------------

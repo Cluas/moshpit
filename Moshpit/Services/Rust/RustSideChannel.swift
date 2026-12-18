@@ -289,4 +289,11 @@ struct Lent: HostConnection {
             try await $0.uploadToUploadsDirectory(data, named: filename, progress: progress)
         }
     }
+
+    func uploadFileToUploadsDirectory(_ localURL: URL, named filename: String,
+                                      progress: (@Sendable (Double) -> Void)?) async throws -> String {
+        try await side.perform(mode, retrying: true) {
+            try await $0.uploadFileToUploadsDirectory(localURL, named: filename, progress: progress)
+        }
+    }
 }

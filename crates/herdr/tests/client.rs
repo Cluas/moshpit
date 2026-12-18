@@ -2842,3 +2842,98 @@ fn reattaching_after_attach_ends_veils_and_wipes_stale_screen_on_full_frame() {
         "re-attached full frame must wipe screen and scrollback first: {tail:?}"
     );
 }
+
+#[test]
+fn resize_coalesces_pre_sigwinch_frame_and_emits_apply_deferred_resize() {
+    let mut rig = attached();
+    let stream = rig.client.streams()["w1:p1"];
+
+    // 1. Trigger resize to a new grid (70x45).
+    let now = rig.now + 10;
+    rig.client.resize("w1:p1", 70, 45, now);
+    rig.pump();
+    let log_base = rig.log.len();
+    let screen_base = rig.screen("w1:p1").len();
+
+    // Also verify a stale in-flight old-size frame does not prematurely flush.
+    let stale_frame = format!(
+        "{{\"bytes\":\"{}\",\"full\":true,\"height\":24,\"seq\":90,\"type\":\"terminal.frame\",\"width\":80}}\n",
+        moshpit_herdr::base64::encode(b"[stale-old-size]")
+    );
+    rig.client.frame_bytes(stale_frame.as_bytes(), now + 15);
+    rig.pump();
+    assert_eq!(
+        &rig.screen("w1:p1")[screen_base..],
+        "",
+        "stale old-size frame must not flush during pending resize"
+    );
+
+    // 2. +30ms: pre-SIGWINCH matching-size frame arrives; must be buffered briefly, not flushed alone.
+    let pre_frame = format!(
+        "{{\"bytes\":\"{}\",\"full\":true,\"height\":45,\"seq\":91,\"type\":\"terminal.frame\",\"width\":70}}\n",
+        moshpit_herdr::base64::encode(b"[pre-sigwinch]")
+    );
+    rig.client.frame_bytes(pre_frame.as_bytes(), now + 30);
+    rig.pump();
+    assert!(
+        !rig.log[log_base..].iter().any(|(_, o)| matches!(
+            o,
+            Output::View {
+                stream: s,
+                action: ViewAction::ApplyDeferredResize,
+                ..
+            } if *s == stream
+        )),
+        "ApplyDeferredResize must wait briefly for post-SIGWINCH redraw"
+    );
+    assert_eq!(
+        &rig.screen("w1:p1")[screen_base..],
+        "",
+        "pre-SIGWINCH frame must not be emitted immediately"
+    );
+
+    // 3. +50ms later: post-SIGWINCH full frame replaces pre-SIGWINCH buffer.
+    let post_frame = format!(
+        "{{\"bytes\":\"{}\",\"full\":true,\"height\":45,\"seq\":92,\"type\":\"terminal.frame\",\"width\":70}}\n",
+        moshpit_herdr::base64::encode(b"[post-sigwinch]")
+    );
+    rig.client.frame_bytes(post_frame.as_bytes(), now + 80);
+    rig.pump();
+    assert_eq!(
+        &rig.screen("w1:p1")[screen_base..],
+        "",
+        "post-SIGWINCH frame waits for brief quiet settle"
+    );
+
+    // 4. Advance past 50ms quiet settle (ensure clock starts at now + 80).
+    rig.now = rig.now.max(now + 80);
+    rig.run(55);
+
+    let actions: Vec<&Output> = rig.log[log_base..].iter().map(|(_, o)| o).collect();
+    let apply_idx = actions.iter().position(|o| {
+        matches!(
+            o,
+            Output::View {
+                stream: s,
+                action: ViewAction::ApplyDeferredResize,
+                ..
+            } if *s == stream
+        )
+    });
+    let bytes_idx = actions.iter().position(|o| {
+        matches!(
+            o,
+            Output::PaneBytes { stream: s, bytes, .. }
+                if *s == stream && bytes == b"[post-sigwinch]"
+        )
+    });
+    assert!(
+        apply_idx.is_some() && bytes_idx.is_some() && apply_idx.unwrap() < bytes_idx.unwrap(),
+        "expected ApplyDeferredResize immediately before settled post-SIGWINCH frame: {actions:?}"
+    );
+    let emitted = &rig.screen("w1:p1")[screen_base..];
+    assert!(
+        !emitted.contains("[pre-sigwinch]") && !emitted.contains("[stale-old-size]"),
+        "superseded pre-SIGWINCH or stale frames must never reach the terminal: {emitted:?}"
+    );
+}

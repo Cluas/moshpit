@@ -30,14 +30,12 @@ struct SettingsScreen: View {
     // below): a push requested while the sheet is still presenting is
     // dropped by SwiftUI, and the capture run then filed a picture of Home
     // under the gallery's name.
-    @State private var pushTheme = false
     /// A page of Settings' stack a capture run pushes
     /// (``CaptureScreen/pushedInSettings``).
     @State private var pushCapture: CaptureScreen?
     #else
     @State private var showShortcuts = false
     @State private var showKeys = false
-    @State private var pushTheme = false
     #endif
     /// The host Set up a host opened, over its live session.
     @State private var settingUp: HostSetupTarget?
@@ -46,10 +44,8 @@ struct SettingsScreen: View {
     @State private var showFeedback = false
     /// The hub's screen could not run here: the page says so.
     @State private var nshFailed = false
-    /// A page the NSH page's rows asked for, pushed on Settings' stack.
-    @State private var pushed: SettingsPage?
-    /// A page of the NSH hub (Appearance, Terminal…), pushed on the stack.
-    @State private var pushedPart: SettingsPart?
+    /// Unified navigation path for pushed Settings parts & pages (R18).
+    @State private var path: [SettingsDestination] = []
     /// Whether the MIIT filing line is shown; resolved once per appearance from
     /// the App Store storefront (see MainlandStorefront).
     @State private var showsFilingNumber = false
@@ -68,24 +64,27 @@ struct SettingsScreen: View {
     /// for pushed on it, the sheets presented over it. The hub draws its
     /// own bar; the stack's title is what a pushed page's back button says.
     private var stack: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             SettingsNSHPage(
                 liveSession: liveSession,
                 showsFilingNumber: showsFilingNumber,
                 onOpen: open,
                 onDone: { dismiss() },
                 onFailure: { nshFailed = true })
-            .navigationDestination(isPresented: $pushTheme) { ThemeGalleryNSHPage() }
-            .navigationDestination(item: $pushed) { page in page.page }
-            .navigationDestination(item: $pushedPart) { part in
-                SettingsNSHPage(
-                    part: part,
-                    liveSession: liveSession,
-                    showsFilingNumber: showsFilingNumber,
-                    onOpen: open,
-                    onDone: { dismiss() },
-                    hosts: hosts,
-                    onSetup: { go(HostSetupRoute.choosing($0, in: hosts)) })
+            .navigationDestination(for: SettingsDestination.self) { destination in
+                switch destination {
+                case .part(let part):
+                    SettingsNSHPage(
+                        part: part,
+                        liveSession: liveSession,
+                        showsFilingNumber: showsFilingNumber,
+                        onOpen: open,
+                        onDone: { dismiss() },
+                        hosts: hosts,
+                        onSetup: { go(HostSetupRoute.choosing($0, in: hosts)) })
+                case .page(let page):
+                    page.page
+                }
             }
             #if DEBUG
             .navigationDestination(item: $pushCapture) { screen in screen.settingsPage }
@@ -94,7 +93,7 @@ struct SettingsScreen: View {
                 #if DEBUG
                 if CaptureScreen.requested == .theme {
                     try? await Task.sleep(for: .milliseconds(600))
-                    pushTheme = true
+                    path.append(.page(.theme))
                 }
                 if let screen = CaptureScreen.requested, CaptureScreen.pushedInSettings.contains(screen) {
                     try? await Task.sleep(for: .milliseconds(600))
@@ -106,7 +105,7 @@ struct SettingsScreen: View {
                 }
                 if let part = SettingsPart.requested {
                     try? await Task.sleep(for: .milliseconds(600))
-                    pushedPart = part
+                    path.append(.part(part))
                 }
                 #endif
                 showsFilingNumber = await MainlandStorefront.isMainland()
@@ -120,13 +119,24 @@ struct SettingsScreen: View {
         }
         // Setup runs over a live session: a connection that isn't connected
         // is offered Connect, which opens it.
-        .alert(Text("\(asking?.name ?? "") isn't connected"),
-               isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
-               presenting: asking) { host in
-            Button("Connect") { onConnect(host.id) }
-            Button("Cancel", role: .cancel) {}
-        } message: { _ in
-            Text("Setup runs on the host over a live session. Connect first, then set it up here.")
+        .onChange(of: asking?.id) { _, _ in
+            guard let host = asking else { return }
+            NSHConfirmation.present(
+                title: String(localized: "\(host.name) isn't connected"),
+                message: String(localized: "Setup runs on the host over a live session. Connect first, then set it up here."),
+                symbol: "bolt.horizontal.circle.fill",
+                isDestructiveHeader: false,
+                actions: [
+                    .init(title: String(localized: "Connect"), symbol: "bolt.fill") {
+                        asking = nil
+                        onConnect(host.id)
+                    },
+                ],
+                cancelTitle: String(localized: "Cancel"),
+                from: nil,
+                over: nil) {
+                    asking = nil
+                }
         }
         .appSheet(isPresented: $showFeedback) { FeedbackNSHPage() }
     }
@@ -136,7 +146,7 @@ struct SettingsScreen: View {
     private func go(_ route: HostSetupRoute?) {
         switch route {
         case .list?:
-            pushedPart = .hosts
+            path.append(.part(.hosts))
         case .setup(let id)?:
             // Live when the route was chosen; asked to connect if it dropped.
             guard let live = session(id) else {
@@ -155,25 +165,22 @@ struct SettingsScreen: View {
     /// What a row of the NSH page asked for (`ui/src/settings.rs`'s `Page`):
     /// a page pushed on the stack, a sheet, or a link.
     private func open(_ page: String) {
-        if let part = SettingsPart(rawValue: page) {
-            pushedPart = part
-            return
-        }
-        if let pushed = SettingsPage(rawValue: page) {
-            self.pushed = pushed
-            return
-        }
-        switch page {
-        case "shortcuts": showShortcuts = true
-        case "ssh-keys": showKeys = true
-        case "host-setup":
-            go(HostSetupRoute.entering(hosts))
-        case "feedback": showFeedback = true
-        case "github-issue": openURL(FeedbackChannels.newIssueURL)
-        case "filing": openURL(Self.icpFilingURL)
-        case "ios-settings":
-            if let url = IOSAlertPermissions.shared.settingsURL { openURL(url) }
-        default: Log.ui.error("settings: no page \(page, privacy: .public)")
+        switch SettingsOpenAction.resolve(page, hosts: hosts) {
+        case .push(let destination):
+            path.append(destination)
+        case .hostSetup(let route):
+            go(route)
+        case .other(let key):
+            switch key {
+            case "shortcuts": showShortcuts = true
+            case "ssh-keys": showKeys = true
+            case "feedback": showFeedback = true
+            case "github-issue": openURL(FeedbackChannels.newIssueURL)
+            case "filing": openURL(Self.icpFilingURL)
+            case "ios-settings":
+                if let url = IOSAlertPermissions.shared.settingsURL { openURL(url) }
+            default: Log.ui.error("settings: no page \(page, privacy: .public)")
+            }
         }
     }
 

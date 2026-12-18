@@ -33,6 +33,7 @@
 //!   status on the corner, and an agent's glyph (R6).
 //! - [`alert`]: the system's alert and action sheet, and the title of a
 //!   question before a delete (R17).
+//! - [`confirm`]: the floating Signal Room bottom confirmation / action sheet.
 //! - [`menu`]: the system's menu, what a ⋯, a bar button or a title opens
 //!   (R17).
 //! - [`gallery`]: every component, in every variant and state, on one
@@ -43,6 +44,7 @@ pub mod alert;
 pub mod bubble;
 pub mod button;
 pub mod companion;
+pub mod confirm;
 pub mod control;
 pub mod document;
 pub mod empty;

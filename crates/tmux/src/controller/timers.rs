@@ -14,6 +14,8 @@ use std::collections::BTreeMap;
 pub(crate) enum Slot {
     /// `pendingResize`: the resize debounce.
     PendingResize,
+    /// Delay between `refresh-client -C` (SIGWINCH) and `capture-pane`.
+    ResizeCapture,
     /// `pendingSettleResync`: the settled repaint (and the return-key one).
     SettleResync,
     /// `foregroundProbeFallback`.
@@ -55,6 +57,8 @@ pub(crate) enum Slot {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Action {
     CommitClientSize,
+    /// Capture after `CommitClientSize` has given remote apps time to redraw.
+    ResizeCapture,
     /// The settled pass after a resize or switch: extend the cover, repaint.
     SettledResync,
     /// The fresh attach's settled pass: extend by 2 s, repaint.

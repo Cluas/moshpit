@@ -179,4 +179,74 @@ struct ImageAttachmentTests {
         let encoded = (ExecUploadCommands.chunkBytes + 2) / 3 * 4
         #expect(encoded < 128 * 1024)
     }
+
+    // MARK: Video & screen recording naming and streaming
+
+    @Test("Video filename sanitizes extensions and prevents path traversal")
+    func videoFilenameSanitization() {
+        let mp4 = ImageAttachmentPipeline.videoFilename(date: fixedDate, suffix: "b4c1", ext: "MOV")
+        let fallback = ImageAttachmentPipeline.videoFilename(date: fixedDate, suffix: "b4c1", ext: "../bad")
+        #expect(mp4.wholeMatch(of: /VID-\d{8}-\d{6}-b4c1\.mov/) != nil)
+        #expect(fallback.wholeMatch(of: /VID-\d{8}-\d{6}-b4c1\.mp4/) != nil)
+    }
+
+    @Test("Video attachments stream from local URL without reading into Data and clean up temp file")
+    @MainActor
+    func videoAttachmentStreamsFromFileURL() async throws {
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("moshpit-test-video-\(UUID().uuidString).mp4")
+        let payload = Data(repeating: 0x2A, count: 16_384)
+        try payload.write(to: tempURL)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let uploader = RecordingFileUploader()
+        let controller = ImageAttachmentController(uploaderProvider: { uploader })
+        controller.onReady = { paths in Array(1...paths.count) }
+        controller.start(picked: [.videoFile(tempURL, ext: "mp4")])
+
+        for _ in 0..<200 {
+            if controller.phase == .ready { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        let phase = controller.phase
+        let dataUploadCount = await uploader.dataUploads
+        let fileUploads = await uploader.fileUploads
+        let uploadedName = fileUploads.first?.1 ?? ""
+        let text = controller.insertText() ?? ""
+        let tempStillExists = FileManager.default.fileExists(atPath: tempURL.path)
+
+        #expect(phase == .ready)
+        #expect(dataUploadCount == 0)
+        #expect(fileUploads.count == 1)
+        #expect(uploadedName.hasPrefix("VID-"))
+        #expect(uploadedName.hasSuffix(".mp4"))
+        #expect(text.contains(uploadedName))
+        #expect(!tempStillExists)
+    }
+}
+
+private actor RecordingFileUploader: FileUploader {
+    private(set) var dataUploads = 0
+    private(set) var fileUploads: [(URL, String)] = []
+
+    func uploadToUploadsDirectory(
+        _ data: Data,
+        named filename: String,
+        progress: (@Sendable (Double) -> Void)?
+    ) async throws -> String {
+        dataUploads += 1
+        progress?(1.0)
+        return "/home/dev/.moshpit/uploads/\(filename)"
+    }
+
+    func uploadFileToUploadsDirectory(
+        _ localURL: URL,
+        named filename: String,
+        progress: (@Sendable (Double) -> Void)?
+    ) async throws -> String {
+        fileUploads.append((localURL, filename))
+        progress?(1.0)
+        return "/home/dev/.moshpit/uploads/\(filename)"
+    }
 }

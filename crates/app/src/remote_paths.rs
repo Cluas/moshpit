@@ -100,9 +100,8 @@ pub struct Hit {
 }
 
 /// How deep the below-the-working-directory lookup goes: enough for
-/// `repo/episodes/name/build/concept/v2/a.png`; about a second on a
-/// 65k-entry project tree.
-pub const SEARCH_DEPTH: usize = 6;
+/// `repo/a/b/c/d/e/f/07_deep.png` and deep episode asset trees.
+pub const SEARCH_DEPTH: usize = 8;
 
 /// The probe: for each candidate (`F` or `D`, then its text), whether it is
 /// a file — or a folder holding something previewable — resolved against the
@@ -129,6 +128,11 @@ for a in "$@"; do
   esac
   if [ -z "$hit" ] && [ -d "$p" ]; then
     ls -1 "$p" 2>/dev/null | grep -qiE "$re" && hit=d
+    if [ -z "$hit" ]; then
+      case $t in
+        */*/) [ -z "$(ls -A "$p" 2>/dev/null)" ] && hit=d ;;
+      esac
+    fi
   fi
   if [ -n "$hit" ]; then
     printf '%s\t%s\t%s\n' "$i" "$hit" "$p"
@@ -143,16 +147,23 @@ for a in "$@"; do
 done
 case $cwd in ""|/|"$HOME") exit 0 ;; esac
 set --
+seen=$tab
 while IFS=$tab read -r i k s; do
   [ -n "$s" ] || continue
+  base=${s##*/}
+  case $seen in
+    *"$tab$base$tab"*) continue ;;
+  esac
+  seen="$seen$base$tab"
   [ $# -eq 0 ] || set -- "$@" -o
-  set -- "$@" -name "${s##*/}"
+  set -- "$@" -name "$base"
 done <<EOF
 $miss
 EOF
 [ $# -gt 0 ] || exit 0
 found=$(find "$cwd" -maxdepth {SEARCH_DEPTH} \( -name .git -o -name node_modules -o -name Library \
-  -o -name .cache -o -name .build -o -name DerivedData -o -name Pods \) -prune \
+  -o -name .cache -o -name .build -o -name DerivedData -o -name Pods \
+  -o -name target -o -name .venv -o -name venv -o -name __pycache__ -o -name .next \) -prune \
   -o \( "$@" \) -print 2>/dev/null)
 [ -n "$found" ] || exit 0
 while IFS=$tab read -r i k s; do

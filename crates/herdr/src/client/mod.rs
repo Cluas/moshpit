@@ -313,6 +313,8 @@ pub enum ViewAction {
     ExtendCover { seconds: f64 },
     /// Lift the cover: what is on the terminal is the pane's.
     Reveal,
+    /// Commit a deferred resize immediately before the settled frame that replaces it.
+    ApplyDeferredResize,
 }
 
 /// What the session and the UI hear about.
@@ -1019,6 +1021,7 @@ impl Client {
                     self.clear_notice();
                 }
             }
+            Slot::ResizeSettle => self.flush_pending_resize(),
         }
     }
 

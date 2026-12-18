@@ -236,3 +236,141 @@ fn osc_7_reaches_the_host_with_its_url() {
         .collect();
     assert_eq!(dirs, ["file://box/tmp/a%20b", "", "file://box/srv"]);
 }
+
+#[test]
+fn hard_wrapped_path_joins_across_indented_lines() {
+    let mut t = term(80, 6, 0);
+    t.set_path_rules(KINDS);
+    let first = "  /Users/dev/code/x/episodes/badminton-racket-history/build/film/film-rough-";
+    let second = "  v5.mp4";
+    t.feed(format!("{first}\r\n{second}\r\n").as_bytes());
+
+    let full = "/Users/dev/code/x/episodes/badminton-racket-history/build/film/film-rough-v5.mp4";
+    assert_eq!(
+        t.path_candidates(),
+        [(full.to_string(), false)],
+        "hard-wrapped path should be offered as one complete candidate"
+    );
+    assert_eq!(
+        t.path_candidate_at(0, 10),
+        Some((full.to_string(), false)),
+        "tapping row 0 before confirm finds the complete candidate"
+    );
+    assert_eq!(
+        t.path_candidate_at(1, 3),
+        Some((full.to_string(), false)),
+        "tapping row 1 before confirm finds the complete candidate"
+    );
+    assert!(
+        t.path_candidate_at(1, 0).is_none(),
+        "leading indent is not part of path"
+    );
+    assert!(t.path_candidate_at(1, 1).is_none());
+
+    assert!(confirm(&mut t, &[(full, full)]));
+    let f = t.frame();
+    assert_eq!(link_cols(&f, 0), (2..first.len()).collect::<Vec<_>>());
+    assert_eq!(
+        link_cols(&f, 1),
+        (2..second.len()).collect::<Vec<_>>(),
+        "continuation indent spaces must not underline"
+    );
+
+    let expected_uri = uri(full);
+    let expected_runs = vec![
+        (0, 2, (first.len() - 1) as u16),
+        (1, 2, (second.len() - 1) as u16),
+    ];
+    let (link0, runs0) = t.link_at(0, 10).expect("row 0 opens link");
+    assert_eq!(link0, expected_uri);
+    assert_eq!(runs0, expected_runs);
+    let (link1, runs1) = t.link_at(1, 3).expect("row 1 opens link");
+    assert_eq!(link1, expected_uri);
+    assert_eq!(runs1, expected_runs);
+    assert!(
+        t.path_candidate_at(1, 3).is_none(),
+        "already confirmed link should not return an unconfirmed candidate"
+    );
+}
+
+#[test]
+fn hard_wrapped_directory_and_three_line_path_join() {
+    let mut t = term(60, 6, 0);
+    t.set_path_rules(KINDS);
+    // 2-line directory ending with `/`
+    let d1 = "  .store/drafts/racket-history-long-folder-";
+    let d2 = "  sub/footage/";
+    // 3-line file where middle row has no `/` or `.`
+    let f1 = "  /Users/dev/episodes/badminton-racket-history/";
+    let f2 = "  very-long-intermediate-directory-segment-without-dot-";
+    let f3 = "  render-v5.mp4 (done)";
+    t.feed(format!("{d1}\r\n{d2}\r\n{f1}\r\n{f2}\r\n{f3}\r\n").as_bytes());
+
+    let full_dir = ".store/drafts/racket-history-long-folder-sub/footage/";
+    let full_file = "/Users/dev/episodes/badminton-racket-history/very-long-intermediate-directory-segment-without-dot-render-v5.mp4";
+    assert_eq!(
+        t.path_candidates(),
+        [(full_dir.to_string(), true), (full_file.to_string(), false)]
+    );
+
+    assert!(t.set_path_links([
+        (
+            true,
+            full_dir.to_string(),
+            uri("/r/.store/drafts/racket-history-long-folder-sub/footage")
+        ),
+        (false, full_file.to_string(), uri(full_file)),
+    ]));
+    let f = t.frame();
+    assert_eq!(link_cols(&f, 0), (2..d1.len()).collect::<Vec<_>>());
+    assert_eq!(link_cols(&f, 1), (2..d2.len()).collect::<Vec<_>>());
+    assert_eq!(link_cols(&f, 2), (2..f1.len()).collect::<Vec<_>>());
+    assert_eq!(
+        link_cols(&f, 3),
+        (2..f2.len()).collect::<Vec<_>>(),
+        "middle row without slash or dot still underlines"
+    );
+    assert_eq!(
+        link_cols(&f, 4),
+        (2..2 + "render-v5.mp4".len()).collect::<Vec<_>>()
+    );
+    assert_eq!(t.link_at(3, 5).unwrap().0, uri(full_file));
+}
+
+#[test]
+fn hard_wrap_does_not_merge_separate_paths_lists_or_prose() {
+    let mut t = term(80, 12, 0);
+    t.set_path_rules(KINDS);
+    t.feed(
+        concat!(
+            "out/a.png\r\n",
+            "  out/b.png\r\n",
+            "/Users/dev/very/long/directory/name/that/stops/here/\r\n",
+            "  /Users/dev/other/file.mp4\r\n",
+            "/Users/dev/very/long/directory/name/that/stops/here/\r\n",
+            "  - foo.mp4\r\n",
+            "/Users/dev/very/long/directory/name/that/stops/here/\r\n",
+            "  > bar.mp4\r\n",
+            "docs/some/very/long/section/heading/with/a/hyphenated-word-that-wraps/intro-\r\n",
+            "  duction for details\r\n",
+        )
+        .as_bytes(),
+    );
+    let offered = t.path_candidates();
+    assert!(offered.contains(&("out/a.png".to_string(), false)));
+    assert!(offered.contains(&("out/b.png".to_string(), false)));
+    assert!(!offered.iter().any(|(p, _)| p.contains("a.pngout")));
+    assert!(offered.contains(&(
+        "/Users/dev/very/long/directory/name/that/stops/here/".to_string(),
+        true
+    )));
+    assert!(offered.contains(&("/Users/dev/other/file.mp4".to_string(), false)));
+    assert!(offered.contains(&("foo.mp4".to_string(), false)));
+    assert!(offered.contains(&("bar.mp4".to_string(), false)));
+    assert!(
+        !offered.iter().any(|(p, _)| p.ends_with("intro-duction")),
+        "non-previewable prose word break must not merge across lines"
+    );
+    assert!(t.path_candidate_at(8, 2).is_some());
+    assert!(t.path_candidate_at(9, 10).is_none());
+}

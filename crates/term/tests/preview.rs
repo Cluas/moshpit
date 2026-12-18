@@ -1,0 +1,142 @@
+use moshpit_term::{
+    Options, Terminal, cell_flags,
+    pane::{Callbacks, Pane},
+};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+fn row_str(row: &moshpit_term::FrameRow) -> String {
+    let mut s = String::new();
+    for c in &row.cells {
+        if (c.flags & cell_flags::SPACER) != 0 {
+            continue;
+        }
+        if let Some(ch) = char::from_u32(c.ch) {
+            s.push(ch);
+        }
+    }
+    s.trim_end().to_owned()
+}
+
+#[test]
+fn preview_projects_live_bytes_and_clears_atomically_on_resize() {
+    let mut term = Terminal::new(20, 10, Options::default());
+    // Top reply, blank gap, bottom input + footer.
+    term.feed(b"Reply line 1\r\nReply line 2");
+    term.feed(b"\x1b[8;1H--------------------");
+    term.feed(b"\x1b[9;1H> input");
+    term.feed(b"\x1b[10;1Hbypass permissions");
+    term.feed(b"\x1b[9;8H");
+    let _ = term.frame();
+
+    // Shrink preview to 20x6 without mutating the underlying 20x10 emulator grid.
+    term.set_preview_size(20, 6);
+    assert_eq!(term.size(), (20, 10));
+
+    // Feeding new bytes while previewing updates the preview frame and keeps marks intact.
+    term.feed(b"!");
+    term.note_mark(moshpit_stream::Mark { code: 8, arg: 42 });
+    let preview = term.frame();
+    assert_eq!(term.size(), (20, 10));
+    assert_eq!(preview.cols, 20);
+    assert_eq!(preview.rows, 6);
+    assert_eq!(row_str(&preview.changed[0]), "Reply line 1");
+    assert_eq!(row_str(&preview.changed[3]), "--------------------");
+    assert_eq!(row_str(&preview.changed[4]), "> input!");
+    assert_eq!(row_str(&preview.changed[5]), "bypass permissions");
+    assert_eq!((preview.cursor.col, preview.cursor.row), (8, 4));
+    assert_eq!(preview.marks.len(), 1);
+    assert_eq!(preview.marks[0].code, 8);
+
+    // Committing real resize clears preview automatically and lands at authoritative size.
+    term.resize(20, 6);
+    let settled = term.frame();
+    assert_eq!((settled.cols, settled.rows), (20, 6));
+    assert!(settled.full);
+}
+
+fn open_local_pane(cols: u16, rows: u16) -> (Pane, Arc<AtomicUsize>) {
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let w = wakes.clone();
+    let pane = Pane::local(
+        Terminal::new(cols, rows, Options::default()),
+        Callbacks {
+            frame_ready: Box::new(move || {
+                w.fetch_add(1, Ordering::SeqCst);
+            }),
+            mark: Box::new(|t, m| t.note_mark(m)),
+        },
+    )
+    .expect("local pane opens");
+    (pane, wakes)
+}
+
+#[test]
+fn local_resize_from_preview_waits_for_repaint_before_publishing_and_times_out_cleanly() {
+    let (pane, wakes) = open_local_pane(20, 6);
+    // Initial split layout with bottom footer anchored at row 5.
+    pane.push(b"Reply line 1\r\nReply line 2\x1b[5;1H> input\x1b[6;1Hbypass permissions");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while wakes.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < deadline, "initial frame never published");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let _ = pane.frame();
+    while pane.take_published().is_some() {}
+
+    // Grow preview (simulating keyboard dismiss while server repaint is in flight).
+    pane.set_preview_size(20, 10);
+    let preview = pane.frame();
+    while pane.take_published().is_some() {}
+    assert_eq!((preview.cols, preview.rows), (20, 10));
+    assert_eq!(row_str(&preview.changed[9]), "bypass permissions");
+
+    // Standalone LOCAL_RESIZE to same (20, 10) must NOT immediately publish the
+    // unrepainted 10-row frame where rows 6..9 are blank or jumped up.
+    let wakes_before = wakes.load(Ordering::SeqCst);
+    pane.resize(20, 10);
+    std::thread::sleep(Duration::from_millis(30));
+    assert_eq!(
+        wakes.load(Ordering::SeqCst),
+        wakes_before,
+        "bare resize from matching preview must coalesce briefly for repaint bytes"
+    );
+
+    // Arrival of repaint bytes promptly publishes the single repainted authoritative frame.
+    pane.push(b"\x1b[2J\x1b[1;1HReply line 1\x1b[9;1H> input\x1b[10;1Hsettled footer");
+    let repaint_deadline = Instant::now() + Duration::from_secs(5);
+    while wakes.load(Ordering::SeqCst) == wakes_before {
+        assert!(
+            Instant::now() < repaint_deadline,
+            "repainted frame never published"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let settled = pane.frame();
+    while pane.take_published().is_some() {}
+    assert_eq!((settled.cols, settled.rows), (20, 10));
+    assert_eq!(row_str(&settled.changed[9]), "settled footer");
+
+    // Fallback: if no remote repaint ever arrives (idle plain shell), the hold expires
+    // cleanly so the authoritative frame still publishes.
+    pane.set_preview_size(20, 12);
+    let _ = pane.frame();
+    while pane.take_published().is_some() {}
+    let wakes_before_idle = wakes.load(Ordering::SeqCst);
+    pane.resize(20, 12);
+    let idle_deadline = Instant::now() + Duration::from_secs(2);
+    while wakes.load(Ordering::SeqCst) == wakes_before_idle {
+        assert!(
+            Instant::now() < idle_deadline,
+            "idle resize hold never timed out"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let idle_settled = pane.frame();
+    assert_eq!((idle_settled.cols, idle_settled.rows), (20, 12));
+}

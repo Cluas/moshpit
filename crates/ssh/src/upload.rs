@@ -2,6 +2,9 @@
 //! first, exec channels on a host without it (`SSHSession.
 //! uploadToUploadsDirectory` and `ExecUploadCommands`).
 
+use std::io::Read;
+use std::path::Path;
+
 use russh::keys::ssh_encoding::base64::{Base64, Encoding};
 use tokio_util::sync::CancellationToken;
 
@@ -62,6 +65,11 @@ pub fn quote(path: &str) -> String {
     crate::shell::quote(path)
 }
 
+enum UploadSource<'a> {
+    Bytes(&'a [u8]),
+    File(&'a Path),
+}
+
 /// `cancel`: given up when it is ([`Ssh::upload_to_uploads_directory_until`]).
 pub(crate) async fn to_uploads_directory(
     ssh: &Ssh,
@@ -70,8 +78,30 @@ pub(crate) async fn to_uploads_directory(
     progress: &mut (dyn FnMut(f64) -> bool + Send),
     cancel: Option<&CancellationToken>,
 ) -> Result<String, SftpError> {
+    to_uploads_directory_source(ssh, UploadSource::Bytes(data), filename, progress, cancel).await
+}
+
+/// Streams a local file into `~/.moshpit/uploads/<filename>` without holding it
+/// whole in memory (`cancel`: [`Ssh::upload_file_to_uploads_directory_until`]).
+pub(crate) async fn to_uploads_directory_from_file(
+    ssh: &Ssh,
+    local: &Path,
+    filename: &str,
+    progress: &mut (dyn FnMut(f64) -> bool + Send),
+    cancel: Option<&CancellationToken>,
+) -> Result<String, SftpError> {
+    to_uploads_directory_source(ssh, UploadSource::File(local), filename, progress, cancel).await
+}
+
+async fn to_uploads_directory_source(
+    ssh: &Ssh,
+    source: UploadSource<'_>,
+    filename: &str,
+    progress: &mut (dyn FnMut(f64) -> bool + Send),
+    cancel: Option<&CancellationToken>,
+) -> Result<String, SftpError> {
     if !ssh.sftp_known_unavailable() {
-        match over_sftp(ssh, data, filename, progress, cancel).await {
+        match over_sftp(ssh, &source, filename, progress, cancel).await {
             Ok(path) => return Ok(path),
             Err(SftpError::Cancelled) => return Err(SftpError::Cancelled),
             // Any SFTP failure falls through to exec, whose error wins if
@@ -79,7 +109,7 @@ pub(crate) async fn to_uploads_directory(
             Err(e) => log::debug!("upload: SFTP failed ({e}); trying exec"),
         }
     }
-    let path = over_exec(ssh, data, filename, progress, cancel).await?;
+    let path = over_exec(ssh, &source, filename, progress, cancel).await?;
     // SFTP is given up for the connection only when the host refused the
     // subsystem, and once exec has actually worked (B723). A failure of
     // this upload's own (a path's permission, the network, a timeout) sent
@@ -97,7 +127,7 @@ pub(crate) async fn to_uploads_directory(
 /// at the open.
 async fn over_sftp(
     ssh: &Ssh,
-    data: &[u8],
+    source: &UploadSource<'_>,
     filename: &str,
     progress: &mut (dyn FnMut(f64) -> bool + Send),
     cancel: Option<&CancellationToken>,
@@ -112,7 +142,11 @@ async fn over_sftp(
     let _ = sftp.create_dir_with(&app_dir, Some(0o700)).await;
     let _ = sftp.create_dir_with(&uploads, Some(0o700)).await;
     let path = format!("{uploads}/{filename}");
-    match sftp.write_file(&path, data, 0o600, progress).await {
+    let wrote = match source {
+        UploadSource::Bytes(data) => sftp.write_file(&path, data, 0o600, progress).await,
+        UploadSource::File(local) => sftp.write_from_file(&path, local, 0o600, progress).await,
+    };
+    match wrote {
         Ok(()) => Ok(path),
         // B330: what it wrote goes — an agent is given this name. A stop
         // answers at once and the removal follows on the connection's own
@@ -135,7 +169,7 @@ async fn over_sftp(
 
 async fn over_exec(
     ssh: &Ssh,
-    data: &[u8],
+    source: &UploadSource<'_>,
     filename: &str,
     progress: &mut (dyn FnMut(f64) -> bool + Send),
     cancel: Option<&CancellationToken>,
@@ -150,15 +184,41 @@ async fn over_exec(
     let plan = ExecUploadPlan::new(&home, filename);
     run_ok(plan.begin.clone()).await?;
     let sent = async {
-        let mut offset = 0;
-        while offset < data.len() {
-            let end = (offset + ExecUploadPlan::CHUNK_BYTES).min(data.len());
-            let chunk = Base64::encode_string(&data[offset..end]);
-            run_ok(plan.append(&chunk)).await?;
-            offset = end;
-            // Short of 1: the decode is still ahead.
-            if !progress(0.95 * offset as f64 / data.len() as f64) {
-                return Err(SftpError::Cancelled);
+        match source {
+            UploadSource::Bytes(data) => {
+                let mut offset = 0;
+                while offset < data.len() {
+                    let end = (offset + ExecUploadPlan::CHUNK_BYTES).min(data.len());
+                    let chunk = Base64::encode_string(&data[offset..end]);
+                    run_ok(plan.append(&chunk)).await?;
+                    offset = end;
+                    // Short of 1: the decode is still ahead.
+                    if !progress(0.95 * offset as f64 / data.len() as f64) {
+                        return Err(SftpError::Cancelled);
+                    }
+                }
+            }
+            UploadSource::File(local) => {
+                let mut file = std::fs::File::open(local)?;
+                let total = file.metadata()?.len();
+                let mut buf = vec![0u8; ExecUploadPlan::CHUNK_BYTES];
+                let mut sent_bytes = 0u64;
+                if total == 0 {
+                    run_ok(plan.append("")).await?;
+                }
+                loop {
+                    let n = read_chunk(&mut file, &mut buf)?;
+                    if n == 0 {
+                        break;
+                    }
+                    let chunk = Base64::encode_string(&buf[..n]);
+                    run_ok(plan.append(&chunk)).await?;
+                    sent_bytes += n as u64;
+                    let denom = total.max(sent_bytes).max(1) as f64;
+                    if !progress((0.95 * sent_bytes as f64 / denom).min(0.95)) {
+                        return Err(SftpError::Cancelled);
+                    }
+                }
             }
         }
         let reply = run_ok(plan.finish.clone()).await?;
@@ -186,6 +246,18 @@ async fn over_exec(
     }
     progress(1.0);
     Ok(plan.final_path)
+}
+
+fn read_chunk(file: &mut std::fs::File, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        let n = file.read(&mut buf[filled..])?;
+        if n == 0 {
+            break;
+        }
+        filled += n;
+    }
+    Ok(filled)
 }
 
 /// The home, after a mark line: sshd runs every exec command as

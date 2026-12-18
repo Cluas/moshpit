@@ -70,15 +70,9 @@ struct KeyboardCoverTests {
         #expect(coordinator.coverRequests == 1)
     }
 
-    // MARK: - When the cover comes off
+    // MARK: - Live Rust preview during keyboard transitions
 
-    /// A pane in its container, driven the way the keyboard notifications
-    /// drive it (`lockFrame`, `coverForKeyboard`, `unlockFrame`). Out of any
-    /// window, so the app-wide keyboard notifications other suites post or
-    /// raise pass it by.
-    /// The cover is a picture of the pane, which the core's view draws from
-    /// its own rows (a view never drawn, as a test host's, has one too).
-    private func makeHostedPane() -> (CoreTerminalHost.Coordinator, TerminalHostContainer, UIView) {
+    private func makeHostedPane() -> (CoreTerminalHost.Coordinator, TerminalHostContainer, CoreTerminalView) {
         let coordinator = CoreTerminalHost.Coordinator()
         let terminal = makeTerminal()
         let container = TerminalHostContainer(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
@@ -86,113 +80,232 @@ struct KeyboardCoverTests {
         container.layoutSubviews()
         coordinator.attach(terminal)
         coordinator.hostContainer = container
-        return (coordinator, container, terminal.view)
+        return (coordinator, container, terminal)
     }
 
-    /// The cover is a plate over the pane, faded to nothing when it comes off.
-    private func covered(_ container: TerminalHostContainer, _ terminal: UIView) -> Bool {
-        container.subviews.contains { $0 !== terminal && $0.alpha > 0 }
-    }
-
-    /// An agent's spinner repaints every ~100 ms, more often than the 150 ms
-    /// of quiet the cover waits for, so only the cap can take it off — and
-    /// the cap was recomputed at every check, so it never came: the frozen
-    /// picture stayed up for as long as the agent ran (6 s of output every
-    /// 100 ms on the Mac, still covered).
-    @Test("A pane that never goes quiet loses its cover at the cap, 1.6 s after it went up")
-    func streamingPaneLosesItsCoverAtTheCap() async throws {
+    @Test("Keyboard transition uses live Metal preview with zero static cover subviews and starts remote resize early")
+    func keyboardMoveUsesLivePreviewAndEagerRemoteResize() {
         let (coordinator, container, terminal) = makeHostedPane()
+        let initialGrid = terminal.grid
+        var deferredSizes: [(Int, Int)] = []
+        coordinator.shouldDeferResize = { cols, rows in
+            deferredSizes.append((cols, rows))
+            return true
+        }
+
         coordinator.lockFrame(for: 0.25)
         coordinator.coverForKeyboard(duration: 0.25, options: [])
-        try #require(covered(container, terminal), "no cover went up")
-
-        let start = ContinuousClock.now
-        let spinner = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
-        var frame = 0
-        while covered(container, terminal), start.duration(to: .now) < .seconds(4) {
-            coordinator.feed(data: Data("\r\(spinner[frame % spinner.count]) Working…".utf8))
-            frame += 1
-            try? await Task.sleep(for: .milliseconds(30))
-        }
-
-        #expect(!covered(container, terminal),
-                "still covered after \(start.duration(to: .now)) of output every 30 ms")
-    }
-
-    /// Waits until the cover is off, up to `limit` after `start`.
-    private func waitUncovered(_ container: TerminalHostContainer, _ terminal: UIView,
-                               from start: ContinuousClock.Instant,
-                               limit: Duration = .seconds(3)) async -> ContinuousClock.Instant {
-        while covered(container, terminal), start.duration(to: .now) < limit {
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        return .now
-    }
-
-    /// The keyboard's animation ends at `duration` (0.25 s); the terminal is
-    /// resized only when the move is over — didChangeFrame, ~0.52 s in on an
-    /// iPad, or the frame lock's own timeout at 0.4 s — and the remote
-    /// repaints after that. The cover came off at `duration` if the pane was
-    /// quiet, so the reflow and the repaint it exists to hide happened in the
-    /// open (spike G5: 24 of 24 transitions).
-    @Test("The cover stays until the terminal has been resized, and a quiet beat after its repaint")
-    func coverWaitsForTheResize() async throws {
-        let (coordinator, container, terminal) = makeHostedPane()
-        // A move whose end has not been heard yet: only `unlockFrame`
-        // (didChangeFrame) ends it; the lock's own timeout is far off.
-        coordinator.lockFrame(for: 10)
-        coordinator.coverForKeyboard(duration: 0.25, options: [])
-        try #require(covered(container, terminal), "no cover went up")
-        // The keyboard takes the bottom of the pane; the locked terminal
-        // keeps its size meanwhile.
         container.frame.size.height = 300
         container.layoutIfNeeded()
-        #expect(terminal.frame.height == 480)
 
-        try? await Task.sleep(for: .milliseconds(600))
-        #expect(covered(container, terminal), "the cover came off before the terminal was resized")
-
-        coordinator.unlockFrame()
-        let resized = ContinuousClock.now
-        #expect(terminal.frame.size == container.bounds.size, "the move is over: the terminal takes its size")
-        #expect(covered(container, terminal), "the cover came off with the resize")
-        // The remote's repaint for the new size, a beat later.
-        try? await Task.sleep(for: .milliseconds(50))
-        coordinator.feed(data: Data("\u{1b}[H\u{1b}[2Jrepainted for the new size".utf8))
-        let repainted = ContinuousClock.now
-
-        let off = await waitUncovered(container, terminal, from: resized)
-        #expect(!covered(container, terminal), "still covered \(resized.duration(to: off)) after the resize")
-        #expect(repainted.duration(to: off) >= .milliseconds(140),
-                "off \(repainted.duration(to: off)) after the repaint, before a quiet beat")
+        let extraSubviews = container.subviews.filter { $0 !== terminal }
+        let previewActive = terminal.isPreviewingResize
+        let gridDuringMove = terminal.grid
+        let earlyRequests = deferredSizes.count
+        #expect(extraSubviews.isEmpty)
+        #expect(previewActive)
+        #expect(gridDuringMove == initialGrid)
+        #expect(earlyRequests == 1)
     }
 
-    /// Over tmux a shrink is held until the capture that replaces what it
-    /// destroys is in hand (`shouldDeferResize`), then applied with it. The
-    /// resize the cover waits for is that one, not the end of the lock.
-    @Test("Over a resize held for its repaint, the cover waits for that repaint")
-    func coverWaitsForAHeldResize() async throws {
+    @Test("Plain resize commits authoritative grid and clears preview when keyboard transition unlocks")
+    func unlockCommitsAuthoritativeGrid() {
         let (coordinator, container, terminal) = makeHostedPane()
-        coordinator.shouldDeferResize = { _, _ in true }
+        let initialRows = terminal.grid.rows
+
         coordinator.lockFrame(for: 10)
         coordinator.coverForKeyboard(duration: 0.25, options: [])
-        try #require(covered(container, terminal), "no cover went up")
         container.frame.size.height = 300
+        container.layoutIfNeeded()
+
+        let previewDuringMove = terminal.isPreviewingResize
+        let rowsDuringMove = terminal.grid.rows
+        #expect(previewDuringMove)
+        #expect(rowsDuringMove == initialRows)
 
         coordinator.unlockFrame()
-        #expect(terminal.frame.height == 480, "the shrink waits for its capture")
-        try? await Task.sleep(for: .milliseconds(600))
-        #expect(covered(container, terminal), "the cover came off while the resize was still held")
+        let previewAfterUnlock = terminal.isPreviewingResize
+        let settledRows = terminal.grid.rows
+        #expect(!previewAfterUnlock)
+        #expect(settledRows < initialRows)
+    }
 
-        // The capture arrives: the held resize, then the repaint, in one turn.
+    @Test("Over a resize held for its repaint, preview stays live until applyDeferredResize lands")
+    func heldResizeExitsPreviewOnApplyDeferredResize() {
+        let (coordinator, container, terminal) = makeHostedPane()
+        let initialRows = terminal.grid.rows
+        coordinator.shouldDeferResize = { _, _ in true }
+
+        coordinator.lockFrame(for: 10)
+        coordinator.coverForKeyboard(duration: 0.25, options: [])
+        container.frame.size.height = 300
+        container.layoutIfNeeded()
+        coordinator.unlockFrame()
+
+        let previewBeforeCapture = terminal.isPreviewingResize
+        let rowsBeforeCapture = terminal.grid.rows
+        #expect(previewBeforeCapture)
+        #expect(rowsBeforeCapture == initialRows)
+
         coordinator.applyDeferredResize()
-        coordinator.feed(data: Data("\u{1b}[H\u{1b}[2Jthe capture".utf8))
-        let applied = ContinuousClock.now
-        #expect(terminal.frame.size == container.bounds.size, "the held resize was applied")
+        let previewAfterCapture = terminal.isPreviewingResize
+        let settledRows = terminal.grid.rows
+        let settledFrame = terminal.frame.size
+        let targetSize = container.bounds.size
+        #expect(!previewAfterCapture)
+        #expect(settledRows < initialRows)
+        #expect(settledFrame == targetSize)
+    }
 
-        let off = await waitUncovered(container, terminal, from: applied)
-        #expect(!covered(container, terminal), "still covered \(applied.duration(to: off)) after the capture")
-        #expect(applied.duration(to: off) >= .milliseconds(140),
-                "off \(applied.duration(to: off)) after the capture, before a quiet beat")
+    @Test("keyboardPushDistance keeps full screen bottom anchored and leaves upper prompts still")
+    func pushDistanceGeometry() {
+        let fullPush = CoreTerminalView.keyboardPushDistance(
+            contentBottomY: 480, fromHeight: 480, toHeight: 300)
+        let upperPromptPush = CoreTerminalView.keyboardPushDistance(
+            contentBottomY: 96, fromHeight: 480, toHeight: 300)
+        let midContentPush = CoreTerminalView.keyboardPushDistance(
+            contentBottomY: 360, fromHeight: 480, toHeight: 300)
+        let growPush = CoreTerminalView.keyboardPushDistance(
+            contentBottomY: 300, fromHeight: 300, toHeight: 480)
+        #expect(fullPush == 180)
+        #expect(upperPromptPush == 0)
+        #expect(midContentPush == 60)
+        #expect(growPush == 0)
+    }
+
+    @Test("Expanding keyboard preserves pre-keyboard canvas height and slides content upward")
+    func expandSlidesPreKeyboardCanvasUp() {
+        let (coordinator, container, terminal) = makeHostedPane()
+        let rowCount = terminal.rows.gridRows
+        let cursorText = String(repeating: "\r\n", count: max(0, rowCount - 1)) + "prompt> "
+        terminal.feed(Data(cursorText.utf8))
+        let ready = terminal.settle { $0.contentBottomY > 300 }
+        #expect(ready)
+        let bottomBefore = terminal.contentBottomY
+
+        coordinator.lockFrame(for: 0.25)
+        coordinator.coverForKeyboard(duration: 0.25, options: [])
+        container.frame.size.height = 300
+        container.layoutIfNeeded()
+
+        let expectedPush = CoreTerminalView.keyboardPushDistance(
+            contentBottomY: bottomBefore, fromHeight: 480, toHeight: 300)
+        let canvasHeightDuringMove = terminal.bounds.height
+        let centerYDuringMove = terminal.center.y
+        let previewActive = terminal.isPreviewingResize
+        #expect(expectedPush > 0)
+        #expect(previewActive)
+        #expect(canvasHeightDuringMove == 480)
+        #expect(abs(centerYDuringMove - (240 - expectedPush)) < 1)
+
+        coordinator.unlockFrame()
+        let settledHeight = terminal.bounds.height
+        let settledCenterY = terminal.center.y
+        #expect(settledHeight == 300)
+        #expect(settledCenterY == 150)
+    }
+
+    @Test("Dismissing keyboard expands preview height and returns center to rest")
+    func dismissPullsHistoryIntoExpandedPreview() {
+        let (coordinator, container, terminal) = makeHostedPane()
+        container.frame.size.height = 300
+        container.layoutIfNeeded()
+
+        coordinator.lockFrame(for: 0.25)
+        coordinator.coverForKeyboard(duration: 0.25, options: [])
+        container.frame.size.height = 480
+        container.layoutIfNeeded()
+
+        let heightDuringMove = terminal.bounds.height
+        let previewDuringMove = terminal.isPreviewingResize
+        let centerYDuringMove = terminal.center.y
+        #expect(previewDuringMove)
+        #expect(heightDuringMove == 480)
+        #expect(centerYDuringMove == 240)
+
+        coordinator.unlockFrame()
+        let previewAfterUnlock = terminal.isPreviewingResize
+        let settledHeight = terminal.bounds.height
+        #expect(!previewAfterUnlock)
+        #expect(settledHeight == 480)
+    }
+
+    @Test("keyboardPushDistance aligns bottom line to target grid rows when cellHeight is provided")
+    func pushDistanceAlignsToGridRows() {
+        let alignedPush = CoreTerminalView.keyboardPushDistance(
+            contentBottomY: 736, fromHeight: 740, toHeight: 412, cellHeight: 16)
+        #expect(alignedPush == 336)
+    }
+
+    @Test("Keyboard curve 7 is preserved verbatim in container animation options")
+    func keyboardCurve7PreservedInOptions() {
+        let coordinator = makeCoordinator()
+        post(begin: CGRect(x: 0, y: 800, width: 320, height: 300),
+             end: CGRect(x: 0, y: 500, width: 320, height: 300))
+        let rawOptions = coordinator.hostContainer?.keyboardTransitionOptions.rawValue ?? 0
+        #expect(rawOptions == (7 << 16))
+    }
+
+    @Test("TerminalKeyboardInsetMonitor keeps keyboardInset nil across normal show/hide notifications")
+    func insetMonitorStaysNilOnNormalKeyboardTransitions() {
+        let surface = UIView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.addSubview(surface)
+        var emitted: [Double?] = []
+        let monitor = TerminalKeyboardInsetMonitor(surface: surface) { next in
+            emitted.append(next)
+        }
+        let userInfo: [AnyHashable: Any] = [
+            UIResponder.keyboardFrameBeginUserInfoKey: NSValue(cgRect: CGRect(x: 0, y: 844, width: 390, height: 300)),
+            UIResponder.keyboardFrameEndUserInfoKey: NSValue(cgRect: CGRect(x: 0, y: 544, width: 390, height: 300)),
+            UIResponder.keyboardAnimationDurationUserInfoKey: 0.25,
+            UIResponder.keyboardAnimationCurveUserInfoKey: 7,
+        ]
+        withExtendedLifetime(monitor) {
+            NotificationCenter.default.post(
+                name: UIResponder.keyboardWillChangeFrameNotification, object: nil, userInfo: userInfo)
+            NotificationCenter.default.post(
+                name: UIResponder.keyboardDidChangeFrameNotification, object: nil, userInfo: userInfo)
+            NotificationCenter.default.post(
+                name: UIResponder.keyboardWillHideNotification, object: nil, userInfo: userInfo)
+            NotificationCenter.default.post(
+                name: UIResponder.keyboardDidHideNotification, object: nil, userInfo: userInfo)
+        }
+        let nonNilCount = emitted.compactMap { $0 }.count
+        let emissionCount = emitted.count
+        #expect(nonNilCount == 0)
+        #expect(emissionCount > 0)
+    }
+
+    @Test("Dismissing keyboard keeps live preview until repair bytes arrive instead of flushing an unrepaired frame")
+    func dismissApplyDeferredResizeDoesNotFlushUnrepairedFrame() {
+        let (coordinator, container, terminal) = makeHostedPane()
+        let lines = (1...60).map { "line \($0)" }.joined(separator: "\r\n")
+        terminal.feed(Data(lines.utf8))
+        let historyReady = terminal.settle { $0.contentBottomY > 400 }
+        #expect(historyReady)
+
+        container.frame.size.height = 300
+        container.layoutIfNeeded()
+        let shrunkRows = terminal.grid.rows
+
+        coordinator.shouldDeferResize = { _, _ in true }
+        coordinator.lockFrame(for: 0.25)
+        coordinator.coverForKeyboard(duration: 0.25, options: [])
+        container.frame.size.height = 480
+        container.layoutIfNeeded()
+
+        let rendersBefore = terminal.renders
+        let framesBefore = terminal.framesTaken
+        coordinator.applyDeferredResize()
+
+        let rendersAfter = terminal.renders
+        let framesAfter = terminal.framesTaken
+        let updatedRows = terminal.grid.rows
+        let stillPreviewing = terminal.isPreviewingResize
+        #expect(rendersAfter == rendersBefore)
+        #expect(framesAfter == framesBefore)
+        #expect(updatedRows > shrunkRows)
+        #expect(!stillPreviewing)
     }
 }

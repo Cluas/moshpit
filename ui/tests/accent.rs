@@ -7,12 +7,12 @@
 
 mod common;
 
-use common::{hear, next, post, quiet, start, wait_dialog, zh_hans};
+use common::{hear, next, post, quiet, start, zh_hans};
 use moshpit_ui::{
     accent::{Accent, Accents, Message},
     screen::{Params, Screen},
 };
-use nsh_testing::{DialogAnswer, Headless};
+use nsh_testing::Headless;
 use serde_json::json;
 
 fn accent(id: &str, name: &str, rgb: u32) -> Accent {
@@ -221,24 +221,22 @@ fn delete_asks_in_the_systems_alert_about_the_accent_the_host_names() {
         &channel,
         &asking(vec![mine()], "signal-room", Some("app-1a2b3c4d")),
     );
-    assert!(wait_dialog(&mut app), "the alert never asked");
-    let dialog = app.pending_dialog().cloned().unwrap();
-    assert_eq!(dialog.title.as_deref(), Some("Delete Mint Seed?"));
-    assert_eq!(
-        dialog.message.as_deref(),
-        Some("This accent will be removed. Built-in accents are unaffected.")
+    app.wait_for("id:confirm-sheet")
+        .expect("the sheet never asked");
+    assert!(app.screen().shows("Delete Mint Seed?"));
+    assert!(
+        app.screen()
+            .shows("This accent will be removed. Built-in accents are unaffected.")
     );
-    app.answer_dialog(DialogAnswer::Press("Cancel".into()))
-        .unwrap();
+    app.press("id:confirm-sheet-cancel").unwrap();
     assert_eq!(next(&told), json!({"ev": "cancel-delete"}));
     post(
         &mut app,
         &channel,
         &asking(vec![mine()], "signal-room", Some("app-1a2b3c4d")),
     );
-    assert!(wait_dialog(&mut app), "asked again");
-    app.answer_dialog(DialogAnswer::Press("Delete".into()))
-        .unwrap();
+    app.wait_for("id:confirm-sheet").expect("asked again");
+    app.press("id:confirm-sheet-action-delete").unwrap();
     assert_eq!(next(&told), json!({"ev": "delete", "id": "app-1a2b3c4d"}));
     // A built-in accent is never asked about.
     post(
@@ -246,7 +244,7 @@ fn delete_asks_in_the_systems_alert_about_the_accent_the_host_names() {
         &channel,
         &asking(vec![mine()], "signal-room", Some("signal-room")),
     );
-    assert!(!wait_dialog(&mut app));
+    assert!(!app.screen().matches("id:confirm-sheet").unwrap_or(false));
     quiet(&told);
     channel.close();
 }
@@ -259,12 +257,11 @@ fn the_delete_question_speaks_the_apps_language() {
         &channel,
         &asking(vec![mine()], "signal-room", Some("app-1a2b3c4d")),
     );
-    assert!(wait_dialog(&mut app));
-    let dialog = app.pending_dialog().cloned().unwrap();
-    assert_eq!(dialog.title.as_deref(), Some("删除 Mint Seed？"));
-    assert_eq!(
-        dialog.message.as_deref(),
-        Some("这个强调色会被删除。内置强调色不受影响。")
+    app.wait_for("id:confirm-sheet").unwrap();
+    assert!(app.screen().shows("删除 Mint Seed？"));
+    assert!(
+        app.screen()
+            .shows("这个强调色会被删除。内置强调色不受影响。")
     );
     channel.close();
 }

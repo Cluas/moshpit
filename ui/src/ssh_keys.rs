@@ -44,6 +44,7 @@ use crate::{
     ui::{
         alert::{alert_dialog, delete_title},
         button::{Size, Variant, button},
+        confirm::{ConfirmAction, ConfirmController, ConfirmSheet},
         empty::{EmptyVariant, empty},
         notice::{Toasts, toasts},
         page,
@@ -196,6 +197,7 @@ pub fn SshKeysScreen(props: ScreenProps) -> impl IntoElement {
         },
     );
     let toasts = toasts();
+    let confirm = ConfirmController::new();
     let scrolled = nav_bar::ScrollEdge::new();
     let tell = tell_host(channel);
     // The key the host asks about deleting, while it has it.
@@ -206,7 +208,7 @@ pub fn SshKeysScreen(props: ScreenProps) -> impl IntoElement {
             .or_else(|| imported.with(|i| i.iter().find(|k| k.id == id).cloned()))
             .or_else(|| missing.with(|m| m.iter().find(|k| k.id == id).cloned()))
     });
-    ask_once(asked, deleting, tell.clone());
+    ask_once(asked, deleting, tell.clone(), confirm);
     say_once(notice, tell.clone());
     let body = {
         let tell = tell.clone();
@@ -216,9 +218,9 @@ pub fn SshKeysScreen(props: ScreenProps) -> impl IntoElement {
                 scrolled,
                 "ssh-keys-list",
                 [
-                    group(Group::Device, device, tell.clone(), toasts),
-                    group(Group::Imported, imported, tell.clone(), toasts),
-                    group(Group::Missing, missing, tell.clone(), toasts),
+                    group(Group::Device, device, tell.clone(), toasts, confirm),
+                    group(Group::Imported, imported, tell.clone(), toasts, confirm),
+                    group(Group::Missing, missing, tell.clone(), toasts, confirm),
                 ],
             )
             .into_element()
@@ -265,6 +267,7 @@ pub fn SshKeysScreen(props: ScreenProps) -> impl IntoElement {
         ))
         .child(nav)
         .child(toasts.host().test_id("ssh-keys-toast"))
+        .child(confirm.overlay())
 }
 
 /// What tells the host `event` (`{"ev": …}`), if the page has a channel.
@@ -280,7 +283,12 @@ fn tell_host(channel: Option<Arc<Channel>>) -> Tell {
 /// (`deleting`), once for each time it names one: Delete tells the host
 /// `delete`, Cancel `cancel-delete`. A post that names the same key again
 /// before the host heard the answer does not ask again.
-fn ask_once(asked: Memo<Option<Key>>, deleting: Signal<Option<String>>, tell: Tell) {
+fn ask_once(
+    asked: Memo<Option<Key>>,
+    deleting: Signal<Option<String>>,
+    tell: Tell,
+    confirm: ConfirmController,
+) {
     let shown = stored(None::<String>);
     effect(move || {
         let Some(key) = asked.get() else {
@@ -293,26 +301,28 @@ fn ask_once(asked: Memo<Option<Key>>, deleting: Signal<Option<String>>, tell: Te
             return;
         }
         shown.replace(Some(key.id.clone()));
-        let answer = alert_dialog()
-            .title(delete_title(&key.name))
-            .description(t!(
+        let mut sheet = ConfirmSheet::new(delete_title(&key.name), t!("Cancel"))
+            .message(t!(
                 "Its private key is erased from this device for good; Moshpit keeps no other copy. Servers that only trust this key will need another one."
             ))
-            .destructive("delete", t!("Delete"))
-            .cancel("cancel", t!("Cancel"))
-            .show();
+            .symbol("trash.fill")
+            .action(ConfirmAction::destructive("delete", t!("Delete")));
+        if !key.fingerprint.is_empty() {
+            sheet = sheet.context(key.fingerprint.clone());
+        } else if !key.badge.is_empty() {
+            sheet = sheet.context(key.badge.clone());
+        }
         let tell = tell.clone();
-        drop(spawn(async move {
-            let delete = answer
-                .await
-                .is_ok_and(|r| r.action.as_deref() == Some("delete"));
+        let id = key.id.clone();
+        confirm.ask(sheet, move |choice| {
+            let delete = choice.as_deref() == Some("delete");
             deleting.set(None);
             if delete {
-                tell(json!({"ev": "delete", "id": key.id}));
+                tell(json!({"ev": "delete", "id": id}));
             } else {
                 tell(json!({"ev": "cancel-delete"}));
             }
-        }));
+        });
     });
 }
 
@@ -357,7 +367,13 @@ enum Group {
 
 /// A group of keys: a row for each, or, with none, what to do about it.
 /// Made again when its keys change.
-fn group(which: Group, keys: Signal<Vec<Key>>, tell: Tell, toasts: Toasts) -> AnyElement {
+fn group(
+    which: Group,
+    keys: Signal<Vec<Key>>,
+    tell: Tell,
+    toasts: Toasts,
+    confirm: ConfirmController,
+) -> AnyElement {
     dynamic(move || {
         let keys = keys.get();
         let tell = tell.clone();
@@ -384,7 +400,7 @@ fn group(which: Group, keys: Signal<Vec<Key>>, tell: Tell, toasts: Toasts) -> An
                 let missing = which == Group::Missing;
                 section = section.rows(
                     keys.into_iter()
-                        .map(|key| key_row(key, missing, tell.clone(), toasts)),
+                        .map(|key| key_row(key, missing, tell.clone(), toasts, confirm)),
                 );
             }
             section.into_element()
@@ -433,14 +449,14 @@ fn empty_group(which: Group, tell: Tell) -> AnyElement {
 /// hear the badge right after the name: for someone who can't see the
 /// rows it is what tells two keys apart. A press opens its actions in the
 /// system's action sheet; so does a long press.
-fn key_row(key: Key, missing: bool, tell: Tell, toasts: Toasts) -> Row {
+fn key_row(key: Key, missing: bool, tell: Tell, toasts: Toasts, confirm: ConfirmController) -> Row {
     let open = {
         let key = key.clone();
         move || {
             if missing {
-                missing_actions(&key, tell.clone());
+                missing_actions(&key, tell.clone(), confirm);
             } else {
-                actions(&key, tell.clone(), toasts);
+                actions(&key, tell.clone(), toasts, confirm);
             }
         }
     };
@@ -488,41 +504,48 @@ fn key_row(key: Key, missing: bool, tell: Tell, toasts: Toasts) -> Row {
 /// key, copy its fingerprint (each only when there is one), delete it. The
 /// pick goes to the host (`{"ev": …, "id": …}`), which copies, shares or
 /// checks the delete; a copy says so in a toast.
-fn actions(key: &Key, tell: Tell, toasts: Toasts) {
-    let mut sheet = alert_dialog().title(key.name.clone()).action_sheet();
+fn actions(key: &Key, tell: Tell, toasts: Toasts, confirm: ConfirmController) {
+    let mut sheet = ConfirmSheet::new(key.name.clone(), t!("Cancel")).symbol("key.fill");
+    if !key.fingerprint.is_empty() {
+        sheet = sheet.context(key.fingerprint.clone());
+    } else if !key.badge.is_empty() {
+        sheet = sheet.context(key.badge.clone());
+    }
     if key.has_public_key {
-        sheet = sheet.action("copy-public-key", t!("Copy Public Key"));
+        sheet = sheet.action(
+            ConfirmAction::new("copy-public-key", t!("Copy Public Key")).symbol("doc.on.doc"),
+        );
     }
     if !key.fingerprint.is_empty() {
-        sheet = sheet.action("copy-fingerprint", t!("Copy Fingerprint"));
+        sheet = sheet.action(
+            ConfirmAction::new("copy-fingerprint", t!("Copy Fingerprint")).symbol("number"),
+        );
     }
     if key.has_public_key {
-        sheet = sheet.action("share-public-key", t!("Share Public Key"));
+        sheet = sheet.action(
+            ConfirmAction::new("share-public-key", t!("Share Public Key"))
+                .symbol("square.and.arrow.up"),
+        );
     }
-    let answer = sheet
-        .destructive("confirm-delete", t!("Delete Key"))
-        .cancel("cancel", t!("Cancel"))
-        .show();
+    sheet = sheet
+        .action(ConfirmAction::destructive("confirm-delete", t!("Delete Key")).symbol("trash"));
     let id = key.id.clone();
-    drop(spawn(async move {
-        let Ok(answer) = answer.await else { return };
-        let Some(choice) = answer.action else { return };
-        match &*choice {
+    confirm.ask(sheet, move |choice| {
+        let Some(choice) = choice else { return };
+        match choice.as_str() {
             "copy-public-key" => toasts.show(t!("Public key copied")),
             "copy-fingerprint" => toasts.show(t!("Fingerprint copied")),
             "share-public-key" | "confirm-delete" => {}
             _ => return,
         }
-        tell(json!({"ev": &*choice, "id": id}));
-    }));
+        tell(json!({"ev": choice, "id": id}));
+    });
 }
 
-/// A key not on this device's actions (B781), in the system's action sheet,
-/// with why: one imported can be imported again (the same record, its name
-/// and its connections kept), one made in a Secure Enclave can't be moved;
-/// either can be deleted. The pick goes to the host (`{"ev": "import-again"
-/// | "confirm-delete", "id": …}`).
-fn missing_actions(key: &Key, tell: Tell) {
+/// A key not on this device's actions (B781) with why: one imported can be
+/// imported again (the same record, its name and its connections kept),
+/// one made in a Secure Enclave can't be moved; either can be deleted.
+fn missing_actions(key: &Key, tell: Tell, confirm: ConfirmController) {
     let enclave = key.avatar == Avatar::SecureEnclave;
     let why = if enclave {
         t!(
@@ -531,25 +554,26 @@ fn missing_actions(key: &Key, tell: Tell) {
     } else {
         t!("Keys stay on the device they were imported on. Import it again or delete this entry.")
     };
-    let mut sheet = alert_dialog()
-        .title(key.name.clone())
-        .description(why)
-        .action_sheet();
-    if !enclave {
-        sheet = sheet.action("import-again", t!("Import Again…"));
+    let mut sheet = ConfirmSheet::new(key.name.clone(), t!("Cancel"))
+        .message(why)
+        .symbol("key.slash");
+    if !key.badge.is_empty() {
+        sheet = sheet.context(key.badge.clone());
     }
-    let answer = sheet
-        .destructive("confirm-delete", t!("Delete Key"))
-        .cancel("cancel", t!("Cancel"))
-        .show();
+    if !enclave {
+        sheet = sheet.action(
+            ConfirmAction::new("import-again", t!("Import Again…")).symbol("square.and.arrow.down"),
+        );
+    }
+    sheet = sheet
+        .action(ConfirmAction::destructive("confirm-delete", t!("Delete Key")).symbol("trash"));
     let id = key.id.clone();
-    drop(spawn(async move {
-        let Ok(answer) = answer.await else { return };
-        let Some(choice) = answer.action else { return };
-        if matches!(&*choice, "import-again" | "confirm-delete") {
-            tell(json!({"ev": &*choice, "id": id}));
+    confirm.ask(sheet, move |choice| {
+        let Some(choice) = choice else { return };
+        if matches!(choice.as_str(), "import-again" | "confirm-delete") {
+            tell(json!({"ev": choice, "id": id}));
         }
-    }));
+    });
 }
 
 /// THIS DEVICE's title: where a hardware key lives on `os` (B258).

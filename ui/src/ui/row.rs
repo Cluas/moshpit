@@ -112,12 +112,12 @@ pub struct Row {
     /// `~/src/api`): SF Mono, shortened in its middle, the words kept.
     subtitle_mono: Option<Rc<dyn Fn() -> SharedString>>,
     value: Option<Rc<dyn Fn() -> SharedString>>,
-    value_dot: Option<Status>,
+    value_dot: Option<Rc<dyn Fn() -> Option<Status>>>,
     label: Option<Rc<dyn Fn() -> SharedString>>,
     mono_value: bool,
     whole_value: bool,
     value_tone: Tone,
-    value_token: Option<&'static str>,
+    value_token: Option<Rc<dyn Fn() -> &'static str>>,
     leading: Option<AnyElement>,
     reserve_leading: bool,
     accessory: Accessory,
@@ -271,14 +271,25 @@ impl Row {
 
     /// Explicit semantic color token for the value text (e.g. `"done-text"`).
     pub fn value_token(mut self, color_token: &'static str) -> Self {
-        self.value_token = Some(color_token);
+        self.value_token = Some(Rc::new(move || color_token));
+        self
+    }
+
+    /// Semantic color token for the value text, following reactive state.
+    pub fn value_token_with(mut self, color_token: impl Fn() -> &'static str + 'static) -> Self {
+        self.value_token = Some(Rc::new(color_token));
         self
     }
 
     /// A status dot before the value (`● 12m` for an agent at work: it
     /// breathes); the value's words carry the state to screen readers.
-    pub fn value_dot(mut self, status: Status) -> Self {
-        self.value_dot = Some(status);
+    pub fn value_dot(self, status: Status) -> Self {
+        self.value_dot_with(move || Some(status))
+    }
+
+    /// Optional status dot before the value, following reactive state.
+    pub fn value_dot_with(mut self, status: impl Fn() -> Option<Status> + 'static) -> Self {
+        self.value_dot = Some(Rc::new(status));
         self
     }
 
@@ -610,6 +621,7 @@ impl Row {
                 whole_value && title + GAP + natural_width(token, &value()) > room
             })
         };
+        let dot_signal = value_dot.map(|dot| computed(move || dot()));
         // The least the value lane keeps beside the title: its own width
         // when that is less than VALUE_MIN (B750).
         let least = {
@@ -621,9 +633,9 @@ impl Row {
                 } else {
                     TextToken::Subhead
                 };
-                let dot = match value_dot {
-                    Some(_) => DotSize::Sm.points() + 6.0,
-                    None => 0.0,
+                let dot = match dot_signal {
+                    Some(status) if status.get().is_some() => DotSize::Sm.points() + 6.0,
+                    _ => 0.0,
                 };
                 value_least(natural_width(token, &value()) + dot)
             })
@@ -642,6 +654,7 @@ impl Row {
         let value_text = value.map(|value| {
             move |under: bool| {
                 let value = value.clone();
+                let value_token = value_token.clone();
                 let mut words = line(
                     if mono_value {
                         TextToken::MonoSubhead
@@ -651,19 +664,33 @@ impl Row {
                     text(move || value()),
                     mono_value,
                 )
-                .text_color(move || token(value_token.unwrap_or_else(|| value_tone.token())))
+                .text_color(move || {
+                    let key = value_token
+                        .as_ref()
+                        .map_or_else(|| value_tone.token(), |f| f());
+                    token(key)
+                })
                 .tabular_nums();
                 if under {
                     words = words.number_of_lines(lines_at_text_size).min_w(px(0.0));
                 }
-                match value_dot {
+                match dot_signal {
                     // The dot beside the words, the pair at the lane's end.
                     Some(status) => view()
                         .flex_row()
                         .items_center()
                         .gap(px(6.0))
                         .min_w(px(0.0))
-                        .child(status_dot(status).size(DotSize::Sm))
+                        .child(when(
+                            move || status.get().is_some(),
+                            move || {
+                                dynamic(move || {
+                                    status_dot(status.get().unwrap_or(Status::Idle))
+                                        .size(DotSize::Sm)
+                                        .into_element()
+                                })
+                            },
+                        ))
                         .child(words.flex_shrink(1.0))
                         .into_element(),
                     None => words.into_element(),
@@ -743,10 +770,11 @@ impl Row {
                     TextToken::Subhead
                         .apply(text(move || {
                             let words = words();
-                            if words.is_empty() {
-                                mono().to_string()
-                            } else {
-                                format!("{words} · {}", mono())
+                            let mono = mono();
+                            match (words.is_empty(), mono.is_empty()) {
+                                (true, _) => mono.to_string(),
+                                (false, true) => words.to_string(),
+                                (false, false) => format!("{words} · {mono}"),
                             }
                         }))
                         .text_color(move || token("muted-foreground"))
@@ -754,18 +782,27 @@ impl Row {
                 content = content.child(when(
                     || !accessibility_size(),
                     move || {
-                        let (shown, words, mono) = (shown.clone(), words.clone(), mono.clone());
+                        let (shown_words, shown_mono) = (shown.clone(), mono.clone());
+                        let (words, sep_mono, mono_child) =
+                            (words.clone(), mono.clone(), mono.clone());
                         view()
                             .flex_row()
                             .gap(px(4.0))
                             .min_w(px(0.0))
                             .child(when(
-                                move || !shown().is_empty(),
+                                move || !shown_words().is_empty(),
                                 move || {
                                     let words = words.clone();
+                                    let mono = sep_mono.clone();
                                     line(
                                         TextToken::Subhead,
-                                        text(move || format!("{} ·", words())),
+                                        text(move || {
+                                            if mono().is_empty() {
+                                                words()
+                                            } else {
+                                                format!("{} ·", words()).into()
+                                            }
+                                        }),
                                         false,
                                     )
                                     .flex_shrink(1.0)
@@ -773,13 +810,17 @@ impl Row {
                                     .text_color(move || token("muted-foreground"))
                                 },
                             ))
-                            .child(
-                                line(TextToken::MonoSubhead, text(move || mono()), true)
-                                    // Gives way long before the words do.
-                                    .flex_shrink(1000.0)
-                                    .min_w(px(0.0))
-                                    .text_color(move || token("muted-foreground")),
-                            )
+                            .child(when(
+                                move || !shown_mono().is_empty(),
+                                move || {
+                                    let mono = mono_child.clone();
+                                    line(TextToken::MonoSubhead, text(move || mono()), true)
+                                        // Gives way long before the words do.
+                                        .flex_shrink(1000.0)
+                                        .min_w(px(0.0))
+                                        .text_color(move || token("muted-foreground"))
+                                },
+                            ))
                     },
                 ));
             }

@@ -12,11 +12,11 @@ use std::time::{Duration, Instant};
 use russh::client::{self, AuthResult, DisconnectReason, KeyboardInteractiveAuthResponse};
 use russh::keys::{Algorithm, EcdsaCurve, HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::{ChannelMsg, Disconnect, MethodKind};
-use zeroize::Zeroizing;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::sync::watch;
 use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
+use zeroize::Zeroizing;
 
 use crate::auth::{self, Auth, PlatformSignError, PlatformSigner};
 use crate::channel::{Output, Process, PtyRequest};
@@ -482,6 +482,29 @@ impl Ssh {
         cancel: &CancellationToken,
     ) -> Result<String, crate::error::SftpError> {
         upload::to_uploads_directory(self, data, filename, progress, Some(cancel)).await
+    }
+
+    /// Streams `local` into `~/.moshpit/uploads/<filename>` (directory 700,
+    /// file 600) without loading the whole file into memory.
+    pub async fn upload_file_to_uploads_directory(
+        &self,
+        local: &std::path::Path,
+        filename: &str,
+        progress: &mut (dyn FnMut(f64) -> bool + Send),
+    ) -> Result<String, crate::error::SftpError> {
+        upload::to_uploads_directory_from_file(self, local, filename, progress, None).await
+    }
+
+    /// [`Self::upload_file_to_uploads_directory`], given up the moment
+    /// `cancel` fires.
+    pub async fn upload_file_to_uploads_directory_until(
+        &self,
+        local: &std::path::Path,
+        filename: &str,
+        progress: &mut (dyn FnMut(f64) -> bool + Send),
+        cancel: &CancellationToken,
+    ) -> Result<String, crate::error::SftpError> {
+        upload::to_uploads_directory_from_file(self, local, filename, progress, Some(cancel)).await
     }
 
     /// Closes the connection: a goodbye to the server, then the socket.

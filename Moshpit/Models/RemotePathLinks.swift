@@ -30,10 +30,14 @@ final class RemotePathLinks {
     /// directory moved (every relative answer is stale then).
     var onResolved: (() -> Void)?
 
-    /// A miss is asked again after this long: the agent may name a file
-    /// before it writes it. Not sooner — every relative miss costs the host
-    /// a `find`.
+    /// A miss is asked again after this long (ceiling of the graduated
+    /// backoff): the agent may name a file before it writes it. Not sooner —
+    /// every relative miss costs the host a `find`.
     static let missRetry: TimeInterval = 30
+    /// Graduated retry intervals for consecutive misses on the same path:
+    /// quick first retry (4 s) when an agent finishes writing a file right
+    /// after mentioning it, backing off to 12 s then 30 s.
+    static let missRetries: [TimeInterval] = [4, 12, 30]
     /// The first wait after a probe that got no answer; it doubles each time
     /// in a row, up to ``missRetry``.
     static let noAnswerRetry: TimeInterval = 2
@@ -48,10 +52,10 @@ final class RemotePathLinks {
 
     private enum Entry {
         case hit(PathProbe.Hit)
-        case miss(Date)
+        case miss(Date, count: Int)
         /// Asked, and the host gave no answer: asked again from this time.
         case unanswered(Date)
-        case pending
+        case pending(priorMisses: Int)
     }
 
     private let workingDirectory: () async -> String?
@@ -87,20 +91,32 @@ final class RemotePathLinks {
     /// host hasn't been asked about yet is what queues it.
     func resolvedPath(for candidate: TerminalPathScanner.Candidate) -> String? {
         let key = Self.key(cwd: cwd, candidate)
+        let priorMisses: Int
         switch entries[key] {
         case .hit(let hit)?:
             return hit.path
         case .pending?:
             return nil
-        case .miss(let at)?:
-            guard now().timeIntervalSince(at) >= retryAfterMiss else { return nil }
+        case .miss(let at, let count)?:
+            let delay = missDelay(forCount: count)
+            let elapsed = now().timeIntervalSince(at)
+            if elapsed < delay {
+                askForAPass(after: max(0.05, delay - elapsed))
+                return nil
+            }
+            priorMisses = count
         case .unanswered(let retryAt)?:
-            guard now() >= retryAt else { return nil }
+            let remaining = retryAt.timeIntervalSince(now())
+            if remaining > 0 {
+                askForAPass(after: max(0.05, remaining))
+                return nil
+            }
+            priorMisses = 0
         case nil:
-            break
+            priorMisses = 0
         }
         if entries.count >= Self.entryLimit { entries.removeAll() }
-        entries[key] = .pending
+        entries[key] = .pending(priorMisses: priorMisses)
         queued.append(candidate)
         if drainTask == nil {
             drainTask = Task { [weak self] in
@@ -108,6 +124,74 @@ final class RemotePathLinks {
                 await self?.drain()
             }
         }
+        return nil
+    }
+
+    /// Probes `candidate` immediately when tapped by the user before the
+    /// background pass has confirmed it (or while in a miss cooldown), updating
+    /// the cache and asking for a link redraw if confirmed.
+    func resolveImmediately(_ candidate: TerminalPathScanner.Candidate) async -> String? {
+        var directoryChanged = false
+        let initialKey = Self.key(cwd: cwd, candidate)
+        if case .hit(let hit)? = entries[initialKey] {
+            return hit.path
+        }
+        let wasMissOrUnanswered: Bool
+        let priorMisses: Int
+        switch entries[initialKey] {
+        case .miss(_, let count)?:
+            wasMissOrUnanswered = true
+            priorMisses = count
+        case .unanswered?:
+            wasMissOrUnanswered = true
+            priorMisses = 0
+        case .pending(let count)?:
+            wasMissOrUnanswered = false
+            priorMisses = count
+        default:
+            wasMissOrUnanswered = false
+            priorMisses = 0
+        }
+
+        if wasMissOrUnanswered
+            || cwdFetchedAt.map({ now().timeIntervalSince($0) >= Self.workingDirectoryTTL }) ?? true
+        {
+            let fresh = await workingDirectory()
+            cwdFetchedAt = now()
+            if fresh != cwd {
+                cwd = fresh
+                retainAbsoluteHitsAcrossDirectoryChange()
+                directoryChanged = true
+            }
+        }
+
+        let resolvedKey = Self.key(cwd: cwd, candidate)
+        if case .hit(let hit)? = entries[resolvedKey] {
+            if directoryChanged { onResolved?() }
+            return hit.path
+        }
+
+        let stamp = now()
+        guard let hits = await probe(cwd, [candidate]) else {
+            Log.input.notice("path tap probe: no answer")
+            unanswered += 1
+            let wait = min(retryAfterNoAnswer * pow(2, Double(min(unanswered - 1, 8))), retryAfterMiss)
+            entries[resolvedKey] = .unanswered(stamp.addingTimeInterval(wait))
+            askForAPass(after: wait)
+            if directoryChanged { onResolved?() }
+            return nil
+        }
+
+        unanswered = 0
+        if let hit = hits[0] {
+            entries[resolvedKey] = .hit(hit)
+            onResolved?()
+            return hit.path
+        }
+        let nextCount = (directoryChanged ? 0 : priorMisses) + 1
+        entries[resolvedKey] = .miss(stamp, count: nextCount)
+        askForAPass(after: missDelay(forCount: nextCount))
+        if directoryChanged { onResolved?() }
         return nil
     }
 
@@ -143,11 +227,10 @@ final class RemotePathLinks {
                 let fresh = await workingDirectory()
                 cwdFetchedAt = now()
                 if fresh != cwd {
-                    // Every relative answer (and every pending key) belonged
-                    // to the old directory. The pass `onResolved` triggers
-                    // re-asks for whatever is still on screen.
+                    // Relative answers belong to the old directory; keep confirmed
+                    // absolute (`/`, `~/`) hits intact to avoid full-screen flicker.
                     cwd = fresh
-                    entries.removeAll()
+                    retainAbsoluteHitsAcrossDirectoryChange()
                     changed = true
                 }
             }
@@ -172,16 +255,37 @@ final class RemotePathLinks {
             // to look in.
             let directory = cwd == nil ? "unknown" : "known"
             Log.input.notice("path probe: \(hits.count, privacy: .public) of \(batch.count, privacy: .public) confirmed, working directory \(directory, privacy: .public)")
+            var shortestMissRetry: TimeInterval?
             for (index, candidate) in batch.enumerated() {
-                entries[Self.key(cwd: cwd, candidate)] = hits[index].map(Entry.hit) ?? .miss(stamp)
+                let key = Self.key(cwd: cwd, candidate)
+                if let hit = hits[index] {
+                    entries[key] = .hit(hit)
+                } else {
+                    let prior: Int
+                    if case .pending(let count)? = entries[key] {
+                        prior = count
+                    } else {
+                        prior = 0
+                    }
+                    let nextCount = prior + 1
+                    entries[key] = .miss(stamp, count: nextCount)
+                    let wait = missDelay(forCount: nextCount)
+                    shortestMissRetry = min(shortestMissRetry ?? wait, wait)
+                }
             }
             if !hits.isEmpty { changed = true }
             // A miss is asked about again once its window has passed, with
             // or without new output (B817).
-            if hits.count < batch.count { askForAPass(after: retryAfterMiss) }
+            if let shortestMissRetry { askForAPass(after: shortestMissRetry) }
         }
         drainTask = nil
         if changed { onResolved?() }
+    }
+
+    private func missDelay(forCount count: Int) -> TimeInterval {
+        guard retryAfterMiss == Self.missRetry else { return retryAfterMiss }
+        let index = min(max(count - 1, 0), Self.missRetries.count - 1)
+        return Self.missRetries[index]
     }
 
     /// A link pass (`onResolved`) `delay` from now, unless one is due
@@ -200,7 +304,19 @@ final class RemotePathLinks {
         }
     }
 
+    private func retainAbsoluteHitsAcrossDirectoryChange() {
+        entries = entries.filter { key, entry in
+            guard key.hasPrefix("A\u{0}"), case .hit = entry else { return false }
+            return true
+        }
+    }
+
+    private static func isAbsolute(_ candidate: TerminalPathScanner.Candidate) -> Bool {
+        candidate.token.hasPrefix("/") || candidate.token.hasPrefix("~/")
+    }
+
     private static func key(cwd: String?, _ candidate: TerminalPathScanner.Candidate) -> String {
-        (cwd ?? "") + "\u{0}" + (candidate.directoryOnly ? "D" : "F") + candidate.token
+        let scope = isAbsolute(candidate) ? "A" : "R\u{0}\(cwd ?? "")"
+        return scope + "\u{0}" + (candidate.directoryOnly ? "D" : "F") + candidate.token
     }
 }

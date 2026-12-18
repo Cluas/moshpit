@@ -49,6 +49,8 @@ pub(crate) enum Slot {
     PushRetry,
     /// A one-off notice comes down (B491).
     NoticeFlash,
+    /// Settle window holding a pre-SIGWINCH herdr resize frame before flushing.
+    ResizeSettle,
 }
 
 #[derive(Debug, Default)]

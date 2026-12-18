@@ -550,6 +550,47 @@ impl Sftp {
         permissions: u32,
         progress: &mut (dyn FnMut(f64) -> bool + Send),
     ) -> Result<(), SftpError> {
+        self.write_with_reader(
+            remote,
+            data.len() as u64,
+            permissions,
+            progress,
+            |buf, offset| {
+                let start = offset as usize;
+                let n = buf.len().min(data.len() - start);
+                buf[..n].copy_from_slice(&data[start..start + n]);
+                Ok(n)
+            },
+        )
+        .await
+    }
+
+    /// Streams `local` to `remote`, creating it with `permissions` or
+    /// truncating what is there, without buffering the whole file in memory.
+    pub async fn write_from_file(
+        &self,
+        remote: &str,
+        local: &Path,
+        permissions: u32,
+        progress: &mut (dyn FnMut(f64) -> bool + Send),
+    ) -> Result<(), SftpError> {
+        self.not_cancelled()?;
+        let file = std::fs::File::open(local)?;
+        let size = file.metadata()?.len();
+        self.write_with_reader(remote, size, permissions, progress, |buf, offset| {
+            read_at(&file, buf, offset)
+        })
+        .await
+    }
+
+    async fn write_with_reader(
+        &self,
+        remote: &str,
+        size: u64,
+        permissions: u32,
+        progress: &mut (dyn FnMut(f64) -> bool + Send),
+        read: impl FnMut(&mut [u8], u64) -> std::io::Result<usize>,
+    ) -> Result<(), SftpError> {
         let attrs = FileAttributes {
             permissions: Some(permissions),
             ..FileAttributes::empty()
@@ -570,20 +611,7 @@ impl Sftp {
             )
             .await?
             .map_err(|e| self.fail(e, remote))?;
-        let pushed = self
-            .push(
-                &handle,
-                remote,
-                data.len() as u64,
-                progress,
-                |buf, offset| {
-                    let start = offset as usize;
-                    let n = buf.len().min(data.len() - start);
-                    buf[..n].copy_from_slice(&data[start..start + n]);
-                    Ok(n)
-                },
-            )
-            .await;
+        let pushed = self.push(&handle, remote, size, progress, read).await;
         if self.is_cancelled() {
             self.let_go(handle).await;
             return Err(SftpError::Cancelled);

@@ -10,15 +10,13 @@
 
 mod common;
 
-use common::{
-    Natives, emit, hear, next, post, quiet, start, start_observing, wait_dialog, zh_hans,
-};
+use common::{Natives, emit, hear, next, post, quiet, start, start_observing, zh_hans};
 use moshpit_ui::{
     screen::{Params, Screen},
     theme_editor::{self, Draft, EditorState},
     theme_gallery::{Message, Palette, Themes},
 };
-use nsh_testing::{DialogAnswer, Headless};
+use nsh_testing::Headless;
 use serde_json::json;
 
 fn palette(id: &str, name: &str, background: u32) -> Palette {
@@ -238,16 +236,14 @@ fn delete_asks_in_the_systems_alert_about_the_theme_the_host_names() {
         &channel,
         &themes(vec![mine()], "github-dark", Some("custom-1a2b3c4d")),
     );
-    assert!(wait_dialog(&mut app), "the alert never asked");
-    let dialog = app.pending_dialog().cloned().unwrap();
-    assert!(!dialog.sheet);
-    assert_eq!(dialog.title.as_deref(), Some("Delete Harbor Night?"));
-    assert_eq!(
-        dialog.message.as_deref(),
-        Some("This theme will be removed. Built-in themes are unaffected.")
+    app.wait_for("id:confirm-sheet")
+        .expect("the sheet never asked");
+    assert!(app.screen().shows("Delete Harbor Night?"));
+    assert!(
+        app.screen()
+            .shows("This theme will be removed. Built-in themes are unaffected.")
     );
-    app.answer_dialog(DialogAnswer::Press("Cancel".into()))
-        .unwrap();
+    app.press("id:confirm-sheet-cancel").unwrap();
     assert_eq!(next(&told), json!({"ev": "cancel-delete"}));
     // The host asks again (its state still names it): asked again.
     post(
@@ -255,9 +251,8 @@ fn delete_asks_in_the_systems_alert_about_the_theme_the_host_names() {
         &channel,
         &themes(vec![mine()], "github-dark", Some("custom-1a2b3c4d")),
     );
-    assert!(wait_dialog(&mut app), "asked again");
-    app.answer_dialog(DialogAnswer::Press("Delete".into()))
-        .unwrap();
+    app.wait_for("id:confirm-sheet").expect("asked again");
+    app.press("id:confirm-sheet-action-delete").unwrap();
     assert_eq!(
         next(&told),
         json!({"ev": "delete", "id": "custom-1a2b3c4d"})
@@ -268,7 +263,7 @@ fn delete_asks_in_the_systems_alert_about_the_theme_the_host_names() {
         &channel,
         &themes(vec![mine()], "github-dark", Some("dracula")),
     );
-    assert!(!wait_dialog(&mut app));
+    assert!(!app.screen().matches("id:confirm-sheet").unwrap_or(false));
     quiet(&told);
     channel.close();
 }
@@ -295,13 +290,9 @@ fn the_page_speaks_the_apps_language() {
             app.screen().texts()
         );
     }
-    assert!(wait_dialog(&mut app));
-    let dialog = app.pending_dialog().cloned().unwrap();
-    assert_eq!(dialog.title.as_deref(), Some("删除 Harbor Night？"));
-    assert_eq!(
-        dialog.message.as_deref(),
-        Some("这个主题会被删除。内置主题不受影响。")
-    );
+    app.wait_for("id:confirm-sheet").unwrap();
+    assert!(app.screen().shows("删除 Harbor Night？"));
+    assert!(app.screen().shows("这个主题会被删除。内置主题不受影响。"));
     channel.close();
 }
 

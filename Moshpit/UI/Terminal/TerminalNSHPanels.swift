@@ -28,6 +28,8 @@ struct TerminalNSHBar: Equatable {
     var clipboardHasImage = false
     var camera = false
     var sent: [Sent] = []
+    /// Host-reconciled keyboard overlap when native tracking lags rotation or hide.
+    var keyboardInset: Double? = nil
 
     /// A shortcut's chip, as the bar draws its kind.
     static func chip(_ shortcut: TerminalShortcut) -> Chip {
@@ -47,7 +49,7 @@ struct TerminalNSHBar: Equatable {
     }
 
     var message: [String: Any] {
-        [
+        var payload: [String: Any] = [
             "op": "bar",
             "chips": chips.map { ["id": $0.id, "kind": $0.kind, "label": $0.label] },
             "keyboardDown": keyboardDown,
@@ -60,6 +62,10 @@ struct TerminalNSHBar: Equatable {
                 "sent": sent.map { ["id": $0.id, "number": $0.number, "filename": $0.filename] as [String: Any] },
             ] as [String: Any],
         ]
+        if let keyboardInset {
+            payload["keyboardInset"] = keyboardInset
+        }
+        return payload
     }
 }
 

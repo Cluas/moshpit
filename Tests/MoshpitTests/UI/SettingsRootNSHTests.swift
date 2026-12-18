@@ -619,4 +619,24 @@ struct HostSetupRouteTests {
         #expect(NSHSurface.check(screen: NSHScreen.hostSetup.name, message: named))
         #expect(named["name"] as? String == "gpu-01")
     }
+
+    @Test("opening host-setup from inside Connections pushes .hosts onto the existing stack path")
+    func nestedHostIntegrationResolves() {
+        let hosts = [Self.host(1, live: true), Self.host(2, live: false)]
+        var path: [SettingsDestination] = [.part(.connections)]
+
+        let hostSetupAction = SettingsOpenAction.resolve("host-setup", hosts: hosts)
+        #expect(hostSetupAction == .hostSetup(.list))
+        if case .hostSetup(.list) = hostSetupAction {
+            path.append(.part(.hosts))
+        }
+        let nestedPath = path
+        #expect(nestedPath == [.part(.connections), .part(.hosts)])
+
+        let udpAction = SettingsOpenAction.resolve("udp-range", hosts: hosts)
+        #expect(udpAction == .push(.part(.udpRange)))
+
+        let themeAction = SettingsOpenAction.resolve("theme", hosts: hosts)
+        #expect(themeAction == .push(.page(.theme)))
+    }
 }

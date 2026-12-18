@@ -42,8 +42,9 @@ use crate::{
     nav_bar::{self, BarMetrics},
     screen::Screen,
     ui::{
-        alert::{alert_dialog, delete_title},
+        alert::delete_title,
         button::{IconButtonSize, Size, Variant, button, icon_button},
+        confirm::{ConfirmAction, ConfirmController, ConfirmSheet},
         empty::{EmptyVariant, empty},
         feedback::{separator, touch_target},
         icon::{IconSize, Tone, icon},
@@ -211,6 +212,7 @@ pub fn ShortcutsScreen(props: ScreenProps) -> impl IntoElement {
     );
     let scrolled = nav_bar::ScrollEdge::new();
     let tell = tell_host(channel);
+    let confirm = ConfirmController::new();
     let body = {
         let tell = tell.clone();
         move || {
@@ -221,7 +223,7 @@ pub fn ShortcutsScreen(props: ScreenProps) -> impl IntoElement {
                 [
                     preview_section(state),
                     toolbar_section(state, tell.clone()),
-                    custom_section(state, tell.clone()),
+                    custom_section(state, tell.clone(), confirm),
                     available_section(state, tell.clone()),
                 ],
             )
@@ -266,6 +268,7 @@ pub fn ShortcutsScreen(props: ScreenProps) -> impl IntoElement {
             on_back: Box::new(|| {}),
             scrolled,
         }))
+        .child(confirm.overlay())
 }
 
 /// What tells the host `event` (`{"ev": …}`), if the page has a channel.
@@ -585,7 +588,7 @@ fn toolbar_row(
 
 /// YOURS: the user's own, each with its − (which deletes it, asking in the
 /// system's alert) and a press to edit; or a word that there are none.
-fn custom_section(state: State, tell: Tell) -> AnyElement {
+fn custom_section(state: State, tell: Tell, confirm: ConfirmController) -> AnyElement {
     let has_custom = computed(move || state.custom.with(|c| !c.is_empty()));
     // Made again only when the first is made or the last deleted.
     let body = dynamic(move || {
@@ -602,7 +605,7 @@ fn custom_section(state: State, tell: Tell) -> AnyElement {
                     each(
                         state.custom,
                         |s: &Shortcut| s.id.clone(),
-                        move |shortcut, index| custom_row(shortcut, index, tell.clone()),
+                        move |shortcut, index| custom_row(shortcut, index, tell.clone(), confirm),
                     ),
                     Inset::Lead,
                 )
@@ -644,7 +647,12 @@ fn custom_section(state: State, tell: Tell) -> AnyElement {
 
 /// One of the user's own: − asks the system's alert, whose Delete tells
 /// the host `{"ev": "delete", "id"}`; a press on the row edits it.
-fn custom_row(shortcut: ReadSignal<Shortcut>, index: ReadSignal<usize>, tell: Tell) -> AnyElement {
+fn custom_row(
+    shortcut: ReadSignal<Shortcut>,
+    index: ReadSignal<usize>,
+    tell: Tell,
+    confirm: ConfirmController,
+) -> AnyElement {
     let id = shortcut.with_untracked(|s| s.id.clone());
     let summary = shortcut.with_untracked(|s| s.summary.clone());
     let delete = icon_button("minus.circle.fill", t!("Delete %@", arg1 = summary))
@@ -654,22 +662,21 @@ fn custom_row(shortcut: ReadSignal<Shortcut>, index: ReadSignal<usize>, tell: Te
             let tell = tell.clone();
             let id = id.clone();
             move || {
-                let label = shortcut.with_untracked(|s| s.label.clone());
-                let answer = alert_dialog()
-                    .title(delete_title(&label))
-                    .description(t!("It comes off the toolbar and out of your shortcuts."))
-                    .destructive("delete", t!("Delete"))
-                    .cancel("cancel", t!("Cancel"))
-                    .show();
+                let (label, summary) =
+                    shortcut.with_untracked(|s| (s.label.clone(), s.summary.clone()));
+                let mut sheet = ConfirmSheet::new(delete_title(&label), t!("Cancel"))
+                    .message(t!("It comes off the toolbar and out of your shortcuts."))
+                    .symbol("trash.fill")
+                    .action(ConfirmAction::destructive("delete", t!("Delete")));
+                if !summary.is_empty() && summary != label {
+                    sheet = sheet.context(summary);
+                }
                 let (tell, id) = (tell.clone(), id.clone());
-                drop(spawn(async move {
-                    if answer
-                        .await
-                        .is_ok_and(|r| r.action.as_deref() == Some("delete"))
-                    {
+                confirm.ask(sheet, move |choice| {
+                    if choice.as_deref() == Some("delete") {
                         tell(json!({"ev": "delete", "id": id}));
                     }
-                }));
+                });
             }
         })
         .test_id(&format!("shortcut-delete-{id}"));

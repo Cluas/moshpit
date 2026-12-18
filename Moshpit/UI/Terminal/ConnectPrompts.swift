@@ -29,21 +29,54 @@ private struct ConnectPrompts: ViewModifier {
     let hostKey: () -> TerminalViewModel.HostKeyPrompt?
     let passphrase: () -> TerminalViewModel.KeyPassphrasePrompt?
     let question: () -> TerminalViewModel.SignInQuestion?
-    @State private var secret = ""
-    @State private var answer = ""
+    @State private var passphraseController: SignalInputSheetController?
+    @State private var questionController: SignalInputSheetController?
 
-    /// The passphrase's answer (Unlock, or Return in its field).
-    private func unlock(_ prompt: TerminalViewModel.KeyPassphrasePrompt) {
-        let typed = secret
-        secret = ""
-        prompt.decide(typed)
+    private func presentPassphraseIfNeeded(_ prompt: TerminalViewModel.KeyPassphrasePrompt?) {
+        passphraseController?.dismissProgrammatically()
+        passphraseController = nil
+        guard let prompt else { return }
+        passphraseController = NSHTextPrompt.presentInput(
+            title: String(localized: "Key Passphrase"),
+            message: prompt.message,
+            symbol: "key.fill",
+            placeholder: String(localized: "Passphrase"),
+            confirmTitle: String(localized: "Unlock"),
+            isSecure: true,
+            fieldAccessibilityIdentifier: "passphrase-field",
+            in: PromptWindowController.shared.currentWindow,
+            onConfirm: { typed in
+                passphraseController = nil
+                prompt.decide(typed)
+            },
+            onCancel: {
+                passphraseController = nil
+                prompt.decide(nil)
+            })
     }
 
-    /// The question's answer (Send, or Return in its field).
-    private func send(_ question: TerminalViewModel.SignInQuestion) {
-        let typed = answer
-        answer = ""
-        question.decide(typed)
+    private func presentQuestionIfNeeded(_ prompt: TerminalViewModel.SignInQuestion?) {
+        questionController?.dismissProgrammatically()
+        questionController = nil
+        guard let prompt else { return }
+        questionController = NSHTextPrompt.presentInput(
+            title: prompt.title,
+            message: prompt.words,
+            symbol: "lock.shield.fill",
+            placeholder: String(localized: "Answer"),
+            confirmTitle: String(localized: "Send"),
+            isSecure: !prompt.echo,
+            contentType: .oneTimeCode,
+            fieldAccessibilityIdentifier: "sign-in-answer",
+            in: PromptWindowController.shared.currentWindow,
+            onConfirm: { typed in
+                questionController = nil
+                prompt.decide(typed)
+            },
+            onCancel: {
+                questionController = nil
+                prompt.decide(nil)
+            })
     }
 
     func body(content: Content) -> some View {
@@ -53,49 +86,12 @@ private struct ConnectPrompts: ViewModifier {
             .appSheet(item: HostKeyNSHPage.binding(hostKey)) { prompt in
                 HostKeyNSHPage(prompt: prompt)
             }
-            .alert(String(localized: "Key Passphrase"),
-                   isPresented: Binding(get: { passphrase() != nil }, set: { _ in }),
-                   presenting: key) { prompt in
-                SecureField(String(localized: "Passphrase"), text: $secret)
-                    .accessibilityIdentifier("passphrase-field")
-                    .onSubmit { unlock(prompt) }
-                Button(String(localized: "Cancel"), role: .cancel) {
-                    secret = ""
-                    prompt.decide(nil)
-                }
-                // No preferred action: iOS 26 paints it its own blue under
-                // the accent's words; Return in the field answers instead.
-                Button(String(localized: "Unlock")) { unlock(prompt) }
-            } message: { prompt in
-                Text(prompt.message)
+            .onChange(of: key?.id, initial: true) { _, _ in
+                presentPassphraseIfNeeded(passphrase())
             }
-            .alert(Text(asked?.title ?? ""),
-                   isPresented: Binding(get: { question() != nil }, set: { _ in }),
-                   presenting: asked) { question in
-                Group {
-                    if question.echo {
-                        TextField(String(localized: "Answer"), text: $answer)
-                    } else {
-                        SecureField(String(localized: "Answer"), text: $answer)
-                    }
-                }
-                .textContentType(.oneTimeCode)
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
-                .accessibilityIdentifier("sign-in-answer")
-                .onSubmit { send(question) }
-                Button(String(localized: "Cancel"), role: .cancel) {
-                    answer = ""
-                    question.decide(nil)
-                }
-                Button(String(localized: "Send")) { send(question) }
-            } message: { question in
-                Text(verbatim: question.words)
+            .onChange(of: asked?.id, initial: true) { _, _ in
+                presentQuestionIfNeeded(question())
             }
-            // A question withdrawn or replaced takes what was typed with
-            // it: the next starts empty, and no secret stays behind.
-            .onChange(of: key?.id) { secret = "" }
-            .onChange(of: asked?.id) { answer = "" }
     }
 }
 

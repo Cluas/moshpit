@@ -657,6 +657,7 @@ final class CoreTermMetalCanvas: UIView {
         metalLayer.maximumDrawableCount = 3
         metalLayer.allowsNextDrawableTimeout = true
         metalLayer.contentsScale = metrics.scale
+        metalLayer.contentsGravity = .topLeft
     }
 
     required init?(coder: NSCoder) { fatalError("CoreTermMetalCanvas is made in code") }
@@ -954,7 +955,7 @@ final class CoreTermMetalCanvas: UIView {
     /// picture reached the screen, false when the layer dropped it (its
     /// presentation time is zero) or the GPU refused it (B445).
     @discardableResult
-    func render(rows: CoreTermRows, completion: (@Sendable (Bool) -> Void)?) -> Bool {
+    func render(rows: CoreTermRows, synchronized: Bool = false, completion: (@Sendable (Bool) -> Void)?) -> Bool {
         guard bounds.width > 0, bounds.height > 0 else {
             lastFailure = "no size"
             return false
@@ -962,6 +963,8 @@ final class CoreTermMetalCanvas: UIView {
         // Never into drawables let go or of another size: a frame the size
         // of one pixel shows as the background colour all over (B386).
         if !drawablesFit { fitDrawables() }
+        if synchronized { metalLayer.presentsWithTransaction = true }
+        defer { if synchronized { metalLayer.presentsWithTransaction = false } }
         guard let drawable = metalLayer.nextDrawable() else {
             lastFailure = "no drawable free (\(Int(metalLayer.drawableSize.width))×\(Int(metalLayer.drawableSize.height)))"
             return false
@@ -997,8 +1000,14 @@ final class CoreTermMetalCanvas: UIView {
             fate.resolve(shown: true)
             #endif
         }
-        buffer.present(drawable)
-        buffer.commit()
+        if synchronized {
+            buffer.commit()
+            buffer.waitUntilScheduled()
+            drawable.present()
+        } else {
+            buffer.present(drawable)
+            buffer.commit()
+        }
         return true
     }
 

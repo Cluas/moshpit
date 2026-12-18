@@ -7,14 +7,13 @@
 
 mod common;
 
-use common::{emit, hear, next, post, quiet, start, start_observing, wait_dialog, zh_hans};
+use common::{emit, hear, next, post, quiet, start, start_observing, zh_hans};
 use moshpit_ui::{
     add_shortcut::{self, Draft, Editor},
     screen::{Params, Screen},
     shortcuts::{self, Shortcut, Shortcuts},
 };
 use nsh_core::geometry::{point, px};
-use nsh_testing::DialogAnswer;
 use serde_json::json;
 
 fn shortcut(id: &str, kind: &str, label: &str, summary: &str, builtin: bool) -> Shortcut {
@@ -123,7 +122,6 @@ fn no_custom_shortcut_says_so() {
 #[test]
 fn minus_takes_off_at_once_and_a_delete_asks_the_system_alert() {
     let (mut app, channel) = start(Screen::Shortcuts, Params::default(), "shortcuts");
-    app.answer_dialogs_myself();
     let told = hear(&channel);
     post(&mut app, &channel, &standard());
     app.wait_for("id:shortcut-remove-esc").unwrap();
@@ -137,21 +135,27 @@ fn minus_takes_off_at_once_and_a_delete_asks_the_system_alert() {
         next(&told),
         json!({"ev": "remove-from-toolbar", "id": "esc"})
     );
-    assert!(app.pending_dialog().is_none(), "taking off asks nothing");
+    assert!(
+        !app.screen().matches("id:confirm-sheet").unwrap_or(false),
+        "taking off asks nothing"
+    );
     app.wait_for("id:shortcut-delete-mine").unwrap();
     assert!(app.screen().matches("label:Delete git status").unwrap());
     app.press("id:shortcut-delete-mine").unwrap();
-    assert!(wait_dialog(&mut app), "the delete never asked");
-    let alert = app.pending_dialog().cloned().unwrap();
-    assert_eq!(alert.title.as_deref(), Some("Delete gs?"));
-    assert_eq!(common::dialog_buttons(&alert), ["Delete", "Cancel"]);
-    app.answer_dialog(DialogAnswer::Press("Cancel".into()))
-        .unwrap();
+    app.wait_for("id:confirm-sheet")
+        .expect("the delete never asked");
+    assert!(app.screen().shows("Delete gs?"));
+    assert!(
+        app.screen()
+            .matches("id:confirm-sheet-action-delete")
+            .unwrap()
+    );
+    assert!(app.screen().matches("id:confirm-sheet-cancel").unwrap());
+    app.press("id:confirm-sheet-cancel").unwrap();
     quiet(&told);
     app.press("id:shortcut-delete-mine").unwrap();
-    assert!(wait_dialog(&mut app));
-    app.answer_dialog(DialogAnswer::Press("Delete".into()))
-        .unwrap();
+    app.wait_for("id:confirm-sheet").unwrap();
+    app.press("id:confirm-sheet-action-delete").unwrap();
     assert_eq!(next(&told), json!({"ev": "delete", "id": "mine"}));
     channel.close();
 }

@@ -14,10 +14,10 @@
 use nsh_core::prelude::*;
 
 use super::{
-    Ctx, Intent,
+    Ctx, Intent, animate_region,
     model::{
-        AgentRow, AgentState, Connection, GlobalAgentRow, HostRow, Link, Mux, OtherPane,
-        QuietFailureReason, WaitingRow, pane_icon,
+        AgentRow, AgentState, Connection, GlobalAgentRow, HostRow, Link, Mux, QuietFailureReason,
+        WaitingRow, pane_icon,
     },
     swipe::{self, Action, Tint},
 };
@@ -28,6 +28,32 @@ use crate::ui::{
     section::{Inset, section},
     status::Status,
 };
+
+/// Stable key for an item in a live host card's [`HostRow`] list so [`each`]
+/// keeps existing rows alive across state/title/count updates.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum HostRowKey {
+    Agent(String),
+    MoreWorking,
+    Idle,
+    Other(String),
+    All { mux: Mux, has_lead: bool },
+}
+
+impl HostRowKey {
+    pub(crate) fn of(row: &HostRow, has_lead: bool) -> Self {
+        match row {
+            HostRow::Agent(a) => Self::Agent(a.pane.clone()),
+            HostRow::MoreWorking(_) => Self::MoreWorking,
+            HostRow::Idle { .. } => Self::Idle,
+            HostRow::Other(o) => Self::Other(o.pane.clone()),
+            HostRow::All { mux, .. } => Self::All {
+                mux: *mux,
+                has_lead,
+            },
+        }
+    }
+}
 
 /// The dot an agent's state shows as.
 pub(crate) fn status_of(state: AgentState) -> Status {
@@ -120,83 +146,95 @@ fn in_tray(r: Row, connection: &str, pane: &str, tray: Vec<Action>, ctx: &Ctx) -
     r.wrapped(move |content| swipe::tray_row(key, open, tray, tell, content))
 }
 
-/// An agent's row; `host` named in its subtitle (NEEDS YOU's rows); its
-/// swipe tray `tray`.
-fn agent_with_id(
-    agent_row: AgentRow,
-    user: String,
-    host: Option<String>,
-    tray: Vec<Action>,
-    ctx: &Ctx,
-    test_id: String,
-) -> Row {
-    let AgentRow {
-        connection,
-        pane,
-        title,
-        agent,
-        path,
-        state,
-        since,
-        window_index,
-        session_name,
-        task_title,
-    } = agent_row;
-    let now = ctx.now;
-    let location = match (&host, session_name.is_empty(), window_index) {
-        (Some(host), false, Some(idx)) => format!("{host} › {session_name}·#{idx}"),
+fn agent_subtitle_parts(
+    a: &AgentRow,
+    user: &str,
+    host: Option<&str>,
+) -> (String, String, Option<String>) {
+    let location = match (host, a.session_name.is_empty(), a.window_index) {
+        (Some(host), false, Some(idx)) => format!("{host} › {}·#{idx}", a.session_name),
         (Some(host), true, Some(idx)) => format!("{host} › #{idx}"),
-        (Some(host), _, None) => host.clone(),
+        (Some(host), _, None) => host.to_owned(),
         (None, _, _) => String::new(),
     };
-    let lead = match (&task_title, &host) {
+    let lead = match (&a.task_title, host) {
         (Some(task), _) => task.clone(),
-        (None, Some(host)) => format!("{agent} · {host}"),
-        (None, None) => agent.clone(),
+        (None, Some(host)) => format!("{} · {host}", a.agent),
+        (None, None) => a.agent.clone(),
     };
-    let shown_path = path.as_deref().map(|p| short_path(p, &user));
-    let trailing_mono = if !location.is_empty() && task_title.is_some() {
-        Some(location)
+    let shown_path = a.path.as_deref().map(|p| short_path(p, user));
+    let trailing_mono = if !location.is_empty() && a.task_title.is_some() {
+        location
     } else {
         shown_path
             .clone()
             .or_else(|| (!location.is_empty()).then_some(location))
+            .unwrap_or_default()
     };
-    let mut r = row(title.clone()).leading(agent_identity_mark(&agent, status_of(state)));
-    r = match trailing_mono {
-        Some(right_meta) => {
-            let lead = lead.clone();
-            r.subtitle_parts(
-                move || lead.clone().into(),
-                move || right_meta.clone().into(),
-            )
-        }
-        None => r.subtitle(lead.clone()),
-    };
-    r = match state {
-        AgentState::NeedsYou => r
-            .value_with(move || elapsed(since, now.get()).into())
-            .value_tone(Tone::Warning),
-        AgentState::Working => r
-            .value_with(move || elapsed(since, now.get()).into())
-            .value_dot(Status::Working)
-            .value_tone(Tone::Foreground),
-        AgentState::Done => r.value(t!("done")).value_token("done-text"),
-        AgentState::Idle => r.value(t!("idle")).value_tone(Tone::Subtle),
-    };
-    let said = {
-        let (title, agent, host, path) = (title, agent, host, shown_path);
-        move || -> SharedString {
-            let mut words = vec![title.clone(), agent.clone()];
-            words.extend(host.clone());
-            let state_now = match state {
-                AgentState::Idle | AgentState::Done => state_word(state),
-                _ => format!("{} {}", state_word(state), spoken(since, now.get())),
+    (lead, trailing_mono, shown_path)
+}
+
+/// An agent's row, bound reactively so status/title/elapsed updates apply in
+/// place without tearing down the row subtree.
+pub(crate) fn reactive_agent_row(
+    agent_sig: Memo<AgentRow>,
+    user: Memo<String>,
+    host: Option<Memo<String>>,
+    tray: Vec<Action>,
+    ctx: &Ctx,
+    test_id: String,
+) -> Row {
+    let (connection, pane) = agent_sig.with_untracked(|a| (a.connection.clone(), a.pane.clone()));
+    let now = ctx.now;
+    let mark_key = computed(move || agent_sig.with(|a| (a.agent.clone(), status_of(a.state))));
+    let leading = dynamic(move || {
+        let (agent, status) = mark_key.get();
+        untracked(move || agent_identity_mark(&agent, status))
+    });
+    let sub = computed(move || {
+        let user = user.get();
+        let host_val = host.map(|h| h.get());
+        agent_sig.with(|a| agent_subtitle_parts(a, &user, host_val.as_deref()))
+    });
+    let r = row(agent_sig.with_untracked(|a| a.title.clone()))
+        .title_with(move || agent_sig.with(|a| a.title.clone().into()))
+        .leading(leading)
+        .subtitle_parts(
+            move || sub.with(|(lead, _, _)| lead.clone().into()),
+            move || sub.with(|(_, right, _)| right.clone().into()),
+        )
+        .value_with(move || {
+            agent_sig.with(|a| match a.state {
+                AgentState::NeedsYou | AgentState::Working => elapsed(a.since, now.get()).into(),
+                AgentState::Done => t!("done").into(),
+                AgentState::Idle => t!("idle").into(),
+            })
+        })
+        .value_dot_with(move || {
+            agent_sig.with(|a| (a.state == AgentState::Working).then_some(Status::Working))
+        })
+        .value_token_with(move || {
+            agent_sig.with(|a| match a.state {
+                AgentState::NeedsYou => Tone::Warning.token(),
+                AgentState::Working => Tone::Foreground.token(),
+                AgentState::Done => "done-text",
+                AgentState::Idle => Tone::Subtle.token(),
+            })
+        });
+    let said = move || -> SharedString {
+        let host_val = host.map(|h| h.get());
+        let shown_path = sub.with(|(_, _, p)| p.clone());
+        agent_sig.with(|a| {
+            let mut words = vec![a.title.clone(), a.agent.clone()];
+            words.extend(host_val);
+            let state_now = match a.state {
+                AgentState::Idle | AgentState::Done => state_word(a.state),
+                _ => format!("{} {}", state_word(a.state), spoken(a.since, now.get())),
             };
             words.push(state_now);
-            words.extend(path.clone());
+            words.extend(shown_path);
             words.join(", ").into()
-        }
+        })
     };
     let r = in_tray(r, &connection, &pane, tray, ctx);
     let ctx = ctx.clone();
@@ -211,80 +249,170 @@ fn agent_with_id(
         .test_id(&test_id)
 }
 
-fn agent(
-    agent_row: AgentRow,
-    user: String,
-    host: Option<String>,
-    tray: Vec<Action>,
+/// An agent row inside Home's cross-host Global Agent Radar.
+pub(crate) fn reactive_radar_row(
+    item: ReadSignal<(GlobalAgentRow, Vec<Action>)>,
     ctx: &Ctx,
 ) -> Row {
-    let id = format!("home-pane-{}-{}", agent_row.connection, agent_row.pane);
-    agent_with_id(agent_row, user, host, tray, ctx, id)
+    let tray = item.with_untracked(|(_, tray)| tray.clone());
+    let test_id = item
+        .with_untracked(|(g, _)| format!("home-radar-pane-{}-{}", g.row.connection, g.row.pane));
+    let agent_sig = computed(move || item.with(|(g, _)| g.row.clone()));
+    let user_sig = computed(move || item.with(|(g, _)| g.user.clone()));
+    let host_sig = computed(move || item.with(|(g, _)| g.host.clone()));
+    reactive_agent_row(agent_sig, user_sig, Some(host_sig), tray, ctx, test_id)
 }
 
-/// An agent row inside Home's cross-host Global Agent Radar.
-pub(crate) fn radar_row(item: GlobalAgentRow, tray: Vec<Action>, ctx: &Ctx) -> Row {
-    let id = format!("home-radar-pane-{}-{}", item.row.connection, item.row.pane);
-    agent_with_id(item.row, item.user, Some(item.host), tray, ctx, id)
+/// A waiting agent in NEEDS YOU, updating in place.
+pub(crate) fn reactive_waiting_row(
+    item: ReadSignal<(WaitingRow, String, Vec<Action>)>,
+    ctx: &Ctx,
+) -> Row {
+    let tray = item.with_untracked(|(_, _, tray)| tray.clone());
+    let test_id =
+        item.with_untracked(|(w, _, _)| format!("home-pane-{}-{}", w.row.connection, w.row.pane));
+    let agent_sig = computed(move || item.with(|(w, _, _)| w.row.clone()));
+    let user_sig = computed(move || item.with(|(_, u, _)| u.clone()));
+    let host_sig = computed(move || item.with(|(w, _, _)| w.host.clone()));
+    reactive_agent_row(agent_sig, user_sig, Some(host_sig), tray, ctx, test_id)
 }
 
-/// A waiting agent in NEEDS YOU: its host in the middle of its subtitle
-/// (`claude · gpu-01 · ~/src/trainer`).
-pub(crate) fn waiting_row(waiting: WaitingRow, user: String, tray: Vec<Action>, ctx: &Ctx) -> Row {
-    let WaitingRow {
-        row: agent_row,
-        host,
-    } = waiting;
-    agent(agent_row, user, Some(host), tray, ctx)
-}
-
-/// A row of a live host's card (R5's [`HostRow`]): an agent, the working
-/// agents past the first six, the idle group, another pane, all sessions.
-pub(crate) fn host_row(host_row: HostRow, connection: &Connection, ctx: &Ctx) -> Row {
-    let id = connection.id.clone();
-    let user = connection.user.clone();
-    match host_row {
-        HostRow::Agent(a) => {
-            let tray = pane_tray_of(connection, &a.pane);
-            agent(a, user, None, tray, ctx)
+/// A row of a live host's card (R5's [`HostRow`]), keyed by [`HostRowKey`]
+/// so field/status updates stay in place.
+pub(crate) fn reactive_host_row(
+    row_sig: ReadSignal<(HostRow, bool)>,
+    connection: ReadSignal<Connection>,
+    card_ref: ElementRef,
+    ctx: &Ctx,
+) -> Row {
+    let id = connection.with_untracked(|c| c.id.clone());
+    let user = computed(move || connection.with(|c| c.user.clone()));
+    let initial = row_sig.with_untracked(|(r, has_lead)| (r.clone(), *has_lead));
+    match initial {
+        (HostRow::Agent(fallback), _) => {
+            let pane = fallback.pane.clone();
+            let tray = connection.with_untracked(|c| pane_tray_of(c, &pane));
+            let agent_sig = computed(move || {
+                row_sig.with(|(r, _)| match r {
+                    HostRow::Agent(a) => a.clone(),
+                    _ => fallback.clone(),
+                })
+            });
+            let test_id = format!("home-pane-{id}-{pane}");
+            reactive_agent_row(agent_sig, user, None, tray, ctx, test_id)
         }
-        HostRow::MoreWorking(n) => row(crate::plural!("%lld more working", n as i64))
+        (HostRow::MoreWorking(_), _) => row("")
+            .title_with(move || {
+                let n = row_sig.with(|(r, _)| match r {
+                    HostRow::MoreWorking(n) => *n,
+                    _ => 0,
+                });
+                crate::plural!("%lld more working", n as i64).into()
+            })
             .leading(agent_mark(Status::Working))
             .chevron()
             .on_press(ctx.asking(Intent::Sessions(id.clone())))
             .test_id(&format!("home-more-working-{id}")),
-        HostRow::Idle {
-            count,
-            titles,
-            more,
-            expanded,
-        } => {
-            let mut names = titles.join(", ");
-            if more > 0 {
-                names.push_str(&format!(" +{more}"));
-            }
-            let ctx = ctx.clone();
-            let toggle = id.clone();
-            row(crate::plural!("%lld idle", count as i64))
+        (HostRow::Idle { .. }, _) => {
+            let toggle_ctx = ctx.clone();
+            let toggle_id = id.clone();
+            let idle_info = computed(move || {
+                row_sig.with(|(r, _)| match r {
+                    HostRow::Idle {
+                        count,
+                        titles,
+                        more,
+                        expanded,
+                    } => {
+                        let mut names = titles.join(", ");
+                        if *more > 0 {
+                            names.push_str(&format!(" +{more}"));
+                        }
+                        (*count, names, *expanded)
+                    }
+                    _ => (0, String::new(), false),
+                })
+            });
+            row("")
+                .title_with(move || {
+                    let count = idle_info.with(|(c, _, _)| *c);
+                    crate::plural!("%lld idle", count as i64).into()
+                })
                 .leading(icon("square.stack").tone(Tone::Muted))
-                .subtitle(names)
-                .disclosure(move || expanded)
-                .on_press(move || ctx.toggle_idle(&toggle))
+                .subtitle_with(move || idle_info.with(|(_, names, _)| names.clone().into()))
+                .disclosure(move || idle_info.with(|(_, _, expanded)| *expanded))
+                .on_press(move || {
+                    animate_region(&card_ref);
+                    toggle_ctx.toggle_idle(&toggle_id);
+                })
                 .test_id(&format!("home-idle-{id}"))
         }
-        HostRow::Other(other) => {
-            let tray = pane_tray_of(connection, &other.pane);
-            other_pane(other, &id, &user, tray, ctx)
+        (HostRow::Other(fallback), _) => {
+            let pane = fallback.pane.clone();
+            let tray = connection.with_untracked(|c| pane_tray_of(c, &pane));
+            let other_sig = computed(move || {
+                row_sig.with(|(r, _)| match r {
+                    HostRow::Other(o) => o.clone(),
+                    _ => fallback.clone(),
+                })
+            });
+            let icon_name = computed(move || other_sig.with(|o| pane_icon(&o.program)));
+            let leading = dynamic(move || {
+                let sym = icon_name.get();
+                untracked(move || icon(sym).tone(Tone::Muted).into_element())
+            });
+            let sub = computed(move || {
+                let user = user.get();
+                other_sig.with(|o| {
+                    let shown = o.path.as_deref().map(|p| short_path(p, &user));
+                    let (lead, tail) =
+                        other_subtitle_parts(&o.program, shown.as_deref(), o.path.as_deref());
+                    match tail {
+                        Some(right) => (lead, right),
+                        None if shown.is_some() => (String::new(), lead),
+                        None => (lead, String::new()),
+                    }
+                })
+            });
+            let test_id = format!("home-pane-{id}-{pane}");
+            let r = row("")
+                .title_with(move || other_sig.with(|o| o.title.clone().into()))
+                .leading(leading)
+                .subtitle_parts(
+                    move || sub.with(|(lead, _)| lead.clone().into()),
+                    move || sub.with(|(_, right)| right.clone().into()),
+                );
+            in_tray(r, &id, &pane, tray, ctx)
+                .chevron()
+                .on_press(ctx.asking(Intent::Pane {
+                    connection: id,
+                    pane,
+                }))
+                .test_id(&test_id)
         }
-        HostRow::All { mux, count } => row(match mux {
-            Mux::Tmux => t!("All sessions"),
-            Mux::Herdr => t!("All workspaces"),
-        })
-        .value(count.to_string())
-        .chevron()
-        .on_press(ctx.asking(Intent::Sessions(id.clone())))
-        .side_action(new_session_button(mux, &id, ctx))
-        .test_id(&format!("home-all-{id}")),
+        (HostRow::All { mux, .. }, has_lead) => {
+            let mut r = row(match mux {
+                Mux::Tmux => t!("All sessions"),
+                Mux::Herdr => t!("All workspaces"),
+            })
+            .value_with(move || {
+                row_sig
+                    .with(|(r, _)| match r {
+                        HostRow::All { count, .. } => *count,
+                        _ => 0,
+                    })
+                    .to_string()
+                    .into()
+            })
+            .chevron()
+            .on_press(ctx.asking(Intent::Sessions(id.clone())))
+            .side_action(new_session_button(mux, &id, ctx))
+            .test_id(&format!("home-all-{id}"));
+            if has_lead {
+                r = r.reserve_leading();
+            }
+            r
+        }
     }
 }
 
@@ -364,37 +492,6 @@ fn other_subtitle_parts(
     } else {
         (program.to_owned(), Some(shown.to_owned()))
     }
-}
-
-/// A pane with no agent: called by its folder, `program · ~/path` under
-/// it, the program's symbol before it.
-fn other_pane(other: OtherPane, connection: &str, user: &str, tray: Vec<Action>, ctx: &Ctx) -> Row {
-    let OtherPane {
-        pane,
-        program,
-        title,
-        path,
-    } = other;
-    let shown = path.as_deref().map(|p| short_path(p, user));
-    let (lead, tail) = other_subtitle_parts(&program, shown.as_deref(), path.as_deref());
-    let mut r = row(title).leading(icon(pane_icon(&program)).tone(Tone::Muted));
-    r = match tail {
-        Some(right) => r.subtitle_parts(move || lead.clone().into(), move || right.clone().into()),
-        None => {
-            let single = r.subtitle(lead);
-            if shown.is_some() {
-                single.mono_subtitle()
-            } else {
-                single
-            }
-        }
-    };
-    let connection = connection.to_owned();
-    let id = format!("home-pane-{connection}-{pane}");
-    in_tray(r, &connection, &pane, tray, ctx)
-        .chevron()
-        .on_press(ctx.asking(Intent::Pane { connection, pane }))
-        .test_id(&id)
 }
 
 /// "Jump hosts (N)": one row at the end of the list, opening the

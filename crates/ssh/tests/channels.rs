@@ -208,7 +208,11 @@ async fn a_terminal_gets_its_size_type_and_utf8_locale() {
     assert_eq!(seen.ptys, vec![("xterm-256color".to_owned(), 120, 40)]);
     assert_eq!(
         seen.env,
-        vec![("LANG".to_owned(), "en_US.UTF-8".to_owned())]
+        vec![
+            ("LANG".to_owned(), "en_US.UTF-8".to_owned()),
+            ("TERM_PROGRAM".to_owned(), "Moshpit".to_owned()),
+            ("FORCE_HYPERLINK".to_owned(), "1".to_owned()),
+        ]
     );
 }
 

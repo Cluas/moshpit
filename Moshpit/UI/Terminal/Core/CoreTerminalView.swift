@@ -47,6 +47,10 @@ final class CoreTerminalView: UIView {
     /// The grid the view asked the core for.
     private(set) var cols: Int
     private(set) var gridRows: Int
+    /// Non-destructive transition grid while a keyboard/rotation resize is in flight.
+    private(set) var previewGrid: TerminalGrid?
+    var isPreviewingResize: Bool { previewGrid != nil }
+    private var suppressingGridSync = false
     let scrollbackLines: Int
 
     // Frame pacing.
@@ -152,6 +156,8 @@ final class CoreTerminalView: UIView {
     }
     /// The next path pass, debounced.
     var pathPass: DispatchWorkItem?
+    /// When the current pending path pass window started (caps continuous-output starvation).
+    var pathPassFirstScheduledAt: Date?
     /// A frame the pass takes for its own links starts no pass.
     var pathPassFraming = false
     /// The terminal's own answers are on their way out
@@ -354,7 +360,7 @@ final class CoreTerminalView: UIView {
     /// main thread never waits for a parse. A change of the view's own (a
     /// scroll, a selection, a new look, typed keys) is framed now
     /// (`fresh`): the next frame in order, then the change.
-    func takeFrame(fresh: Bool = true) {
+    func takeFrame(fresh: Bool = true, synchronized: Bool = false) {
         guard let term else { return }
         let start = CACurrentMediaTime()
         frameDue = false
@@ -367,7 +373,10 @@ final class CoreTerminalView: UIView {
         takeEvents()
         frameCosts.note(events: CACurrentMediaTime() - eventsAt)
         var next = fresh ? mp_term_frame(term) : mp_term_take_frame(term)
-        guard next != nil else { return }
+        guard next != nil else {
+            if synchronized { renderImmediatelyIfVisible(synchronized: true) }
+            return
+        }
         var changedAny = false
         var taken = 0
         while let frame = next {
@@ -420,7 +429,11 @@ final class CoreTerminalView: UIView {
             lastScrolledUp = scrolled
             onScrollbackChanged?(scrolled)
         }
-        requestRender()
+        if synchronized {
+            renderImmediatelyIfVisible(synchronized: true)
+        } else {
+            requestRender()
+        }
         onFrame?()
     }
 
@@ -602,6 +615,28 @@ final class CoreTerminalView: UIView {
         render()
     }
 
+    /// Commits a frame synchronously when visible geometry/drawableSize just changed,
+    /// bypassing the soft pacer throttle while preserving ``mayAskForDrawable`` guards.
+    private func renderImmediatelyIfVisible(synchronized: Bool = false) {
+        guard window != nil || canvas is CoreTermCGCanvas else { renderDue = true; return }
+        guard !CoreTermMemory.inBackground || canvas is CoreTermCGCanvas else { renderDue = true; return }
+        if inFlight.value > 0, CACurrentMediaTime() - lastRenderAt > 0.1 { inFlight.reset() }
+        render(synchronized: synchronized)
+    }
+
+    /// Applies terminal and canvas geometry synchronously without inheriting an
+    /// outer UIKit keyboard/sheet animation onto the Metal layer.
+    private func applyGeometryWithoutAnimation(_ body: () -> Void) {
+        UIView.performWithoutAnimation {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            defer { CATransaction.commit() }
+            layer.removeAllAnimations()
+            canvas.view.layer.removeAllAnimations()
+            body()
+        }
+    }
+
     /// The display's refresh interval.
     private var refreshInterval: CFTimeInterval {
         1.0 / Double(max(window?.screen.maximumFramesPerSecond ?? 60, 30))
@@ -609,7 +644,7 @@ final class CoreTerminalView: UIView {
 
     /// Draws; `paced`: asks the layer for a drawable only when
     /// ``CoreTermDrawablePacing`` says (B754), else the frame stays due.
-    private func render(paced: Bool = true) {
+    private func render(paced: Bool = true, synchronized: Bool = false) {
         if paced, let metal = canvas as? CoreTermMetalCanvas, !mayAskForDrawable(metal) { return }
         renderDue = false
         lastRenderAt = CACurrentMediaTime()
@@ -627,7 +662,7 @@ final class CoreTerminalView: UIView {
             }
             let frame = presentation.issue()
             let presentation = self.presentation, box = presentBox, stall = drawableStall
-            let drawn = metal.render(rows: rows, completion: { shown in
+            let drawn = metal.render(rows: rows, synchronized: synchronized, completion: { shown in
                 counter.add(-1)
                 if stall.value > 0 {
                     // A drawable came back while asks were getting none.
@@ -733,10 +768,14 @@ final class CoreTerminalView: UIView {
     /// Every row encoded again and drawn (B445): what the stage asks
     /// whenever it puts this terminal in a slot. Nothing is drawn while the
     /// app is in the background (``requestRender()``); the return draws.
-    func redrawAll() {
+    func redrawAll(synchronized: Bool = false) {
         canvas.update(rows, changed: [], all: true)
         fullRedraws += 1
-        requestRender()
+        if synchronized {
+            renderImmediatelyIfVisible(synchronized: true)
+        } else {
+            requestRender()
+        }
     }
 
     /// Times every row was encoded again for a whole redraw (tests).
@@ -997,7 +1036,8 @@ final class CoreTerminalView: UIView {
     /// The grid the bounds hold, to the core (after the bytes pushed so far)
     /// and to the owner.
     private func syncGrid() {
-        guard bounds.width > 0, bounds.height > 0, term != nil else { return }
+        guard !suppressingGridSync, previewGrid == nil, bounds.width > 0, bounds.height > 0,
+              term != nil else { return }
         let c = max(1, Int(bounds.width / metrics.width))
         let r = max(1, Int(bounds.height / metrics.height))
         guard c != cols || r != gridRows else { return }
@@ -1019,6 +1059,135 @@ final class CoreTerminalView: UIView {
         }
     }
 
+    /// Vertical bottom edge (in view points) of the lowest visible non-blank row
+    /// or visible cursor row on the current screen.
+    var contentBottomY: CGFloat {
+        let count = min(rows.gridRows, rows.rows.count)
+        let cursorRow = rows.info.cursor.visible ? Int(rows.info.cursor.row) : -1
+        var bottomRow = cursorRow >= 0 && cursorRow < count ? cursorRow : -1
+        let defaultBg = style.background
+        for r in stride(from: count - 1, through: max(0, bottomRow + 1), by: -1) {
+            let row = rows.rows[r]
+            if !row.images.isEmpty || row.cells.contains(where: {
+                ($0.ch != 0x20 && $0.ch != 0) || $0.extra != 0 || $0.bg != defaultBg
+            }) {
+                bottomRow = r
+                break
+            }
+        }
+        guard bottomRow >= 0 else { return 0 }
+        return min(bounds.height, CGFloat(bottomRow + 1) * metrics.height)
+    }
+
+    /// Distance to slide the full pre-keyboard canvas up when shrinking from
+    /// `fromHeight` to `toHeight` so bottom content stays anchored above the
+    /// shortcut bar without pushing an upper-screen prompt off the top.
+    /// When `cellHeight > 0`, aligns the final bottom line to `newRows * cellHeight`
+    /// so the settle commit has zero sub-cell pixel jump.
+    nonisolated static func keyboardPushDistance(
+        contentBottomY: CGFloat, fromHeight: CGFloat, toHeight: CGFloat, cellHeight: CGFloat = 0
+    ) -> CGFloat {
+        guard fromHeight > toHeight else { return 0 }
+        let targetBottom = cellHeight > 0
+            ? CGFloat(max(1, Int(toHeight / cellHeight))) * cellHeight
+            : toHeight
+        let maxPush = max(0, fromHeight - targetBottom)
+        return min(maxPush, max(0, contentBottomY - targetBottom))
+    }
+
+    /// Marks the terminal as previewing `target`'s grid during an upward keyboard
+    /// push while keeping the pre-keyboard canvas size and pixels untouched.
+    func beginKeyboardPushUpPreview(for target: CGRect) {
+        guard term != nil, target.width > 0, target.height > 0 else { return }
+        let c = Int(target.width / metrics.width)
+        let r = Int(target.height / metrics.height)
+        guard c > 0, r > 0 else { return }
+        if c == cols && r == gridRows {
+            commitAuthoritativeFrame(target)
+            return
+        }
+        previewGrid = TerminalGrid(cols: c, rows: r)
+    }
+
+    /// Renders a non-destructive Rust transition preview at `target` without resizing
+    /// the underlying emulator grid or reporting a size change upstream.
+    func applyPreview(bounds target: CGRect) {
+        guard let term, target.width > 0, target.height > 0 else { return }
+        let c = Int(target.width / metrics.width)
+        let r = Int(target.height / metrics.height)
+        guard c > 0, r > 0 else { return }
+        if c == cols && r == gridRows {
+            commitAuthoritativeFrame(target)
+            return
+        }
+        let shapeChanged = previewGrid?.cols != c || previewGrid?.rows != r
+        let frameChanged = frame != target
+        previewGrid = TerminalGrid(cols: c, rows: r)
+        if frameChanged {
+            suppressingGridSync = true
+            defer { suppressingGridSync = false }
+            applyGeometryWithoutAnimation {
+                frame = target
+                canvas.view.frame = canvasFrame
+                canvas.view.layoutIfNeeded()
+            }
+        }
+        if shapeChanged {
+            laidOutSize = target.size
+            mp_term_set_preview_size(term, UInt16(clamping: c), UInt16(clamping: r))
+            takeFrame(fresh: true, synchronized: frameChanged)
+            if !frameChanged, renderDue { renderImmediatelyIfVisible() }
+        } else if frameChanged {
+            laidOutSize = target.size
+            renderImmediatelyIfVisible(synchronized: true)
+        }
+    }
+
+    /// Exits any active transition preview and adopts `target` as the authoritative frame.
+    func commitAuthoritativeFrame(
+        _ target: CGRect,
+        preservePositionAnimation: Bool = false,
+        flushFrame: Bool = true
+    ) {
+        let hadPreview = previewGrid != nil
+        previewGrid = nil
+        let c = max(1, Int(target.width / metrics.width))
+        let r = max(1, Int(target.height / metrics.height))
+        let sameGrid = c == cols && r == gridRows
+        let changed: Bool
+        if preservePositionAnimation && frame.size == target.size {
+            changed = canvas.view.frame != canvasFrame
+            UIView.performWithoutAnimation {
+                syncGrid()
+                if canvas.view.frame != canvasFrame {
+                    canvas.view.frame = canvasFrame
+                }
+                canvas.view.layoutIfNeeded()
+            }
+        } else {
+            changed = frame != target || canvas.view.frame != canvasFrame
+            applyGeometryWithoutAnimation {
+                if frame != target {
+                    frame = target
+                }
+                syncGrid()
+                if canvas.view.frame != canvasFrame {
+                    canvas.view.frame = canvasFrame
+                }
+                canvas.view.layoutIfNeeded()
+            }
+        }
+        if hadPreview, let term {
+            if sameGrid {
+                mp_term_clear_preview_size(term)
+            }
+            if flushFrame {
+                takeFrame(fresh: true, synchronized: changed)
+                if !changed, renderDue { renderImmediatelyIfVisible() }
+            }
+        }
+    }
+
     /// Commits a grid size change that was deferred during pinch-to-zoom.
     func commitDeferredSize() {
         deferSizeNotify = false
@@ -1035,7 +1204,8 @@ final class CoreTerminalView: UIView {
     /// to point mapping goes through it (``cell(at:)``, ``edge(at:)``,
     /// ``x(ofColumn:)``, the canvas, the snapshot).
     var gridOriginX: CGFloat {
-        Self.gridOrigin(width: bounds.width, cols: cols, cellWidth: metrics.width, scale: metrics.scale)
+        let activeCols = previewGrid?.cols ?? cols
+        return Self.gridOrigin(width: bounds.width, cols: activeCols, cellWidth: metrics.width, scale: metrics.scale)
     }
 
     /// The grid's left edge in a view `width` wide holding `cols` columns
@@ -1083,7 +1253,11 @@ final class CoreTerminalView: UIView {
             // sends no other).
             laidOutSize = bounds.size
             drawablePacing.noteReason()
-            redrawAll()
+            if previewGrid != nil {
+                takeFrame(fresh: true, synchronized: true)
+            } else {
+                redrawAll(synchronized: true)
+            }
         } else {
             requestRender()
         }

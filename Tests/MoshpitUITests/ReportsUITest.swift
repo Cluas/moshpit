@@ -162,7 +162,9 @@ final class ReportsUITest: XCTestCase {
         }
         settle(0.5)
         let text = field.value as? String
-        app.alerts.buttons["Cancel"].firstMatch.tap()
+        let cancel = app.buttons["signal-input-cancel"].firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5), "the Signal Room input sheet offers no Cancel")
+        cancel.tap()
         return text
     }
 

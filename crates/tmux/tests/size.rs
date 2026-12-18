@@ -1476,7 +1476,7 @@ fn a_held_resize_is_released_by_the_frame_that_answers_it() {
     let again = rig.with(|c, now| c.view_should_defer_resize("%0", 70, 30, now));
     assert!(!again);
     let seen = rig.seen.len();
-    rig.wait(200);
+    rig.wait(230);
     rig.settle();
     let actions: Vec<_> = rig.seen[seen..].iter().collect();
     let apply = actions
@@ -1500,6 +1500,207 @@ fn a_held_resize_is_released_by_the_frame_that_answers_it() {
     assert!(
         apply < frame,
         "the resize lands in the same turn, right before its frame"
+    );
+}
+
+#[test]
+fn deferred_resize_separates_sigwinch_from_capture_and_gates_mid_resize_output() {
+    let mut rig = Rig::new(Config::default());
+    rig.attach();
+    rig.push("%begin 1 1 1\n$0 1 main\n%end 1 1 1\n%begin 2 2 1\n$0 @0 0 81x24,0,0,0 1 1 main\n%end 2 2 1\n%begin 3 3 1\n%0 @0 0 80 24 1 0 0 bash\n%end 3 3 1\n\n");
+    rig.answered = 3;
+    rig.settle();
+
+    assert!(rig.with(|c, now| c.view_should_defer_resize("%0", 70, 30, now)));
+
+    let cmd_base = rig.commands.len();
+    let seen_before_capture = rig.seen.len();
+    rig.wait(80);
+    let mid_cmds = rig.since(cmd_base);
+    assert!(
+        mid_cmds.iter().any(|c| c == "refresh-client -C 70x30"),
+        "SIGWINCH should fire promptly after debounce: {mid_cmds:?}"
+    );
+    assert!(
+        !mid_cmds.iter().any(|c| c.starts_with("capture-pane")),
+        "capture-pane must wait briefly for remote SIGWINCH redraw: {mid_cmds:?}"
+    );
+
+    // Mid-resize %output arrives before capture lands: must be gated so the
+    // pre-resize preview buffer isn't overwritten with new-size diffs.
+    rig.push("%output %0 mid-resize-output\\015\\012\n");
+    let mid_pane_bytes = rig.seen[seen_before_capture..]
+        .iter()
+        .any(|s| matches!(s, moshpit_tmux::rig::Seen::Pane(p, b) if p == "%0" && b.windows(17).any(|w| w == b"mid-resize-output")));
+    assert!(
+        !mid_pane_bytes,
+        "mid-resize output should stay gated until capture"
+    );
+
+    // Once capture lands, ApplyDeferredResize fires and live %output resumes.
+    let release_base = rig.seen.len();
+    rig.wait(140);
+    rig.settle();
+    let settled = &rig.seen[release_base..];
+    assert!(
+        settled.iter().any(|s| matches!(
+            s,
+            moshpit_tmux::rig::Seen::View(
+                p,
+                moshpit_tmux::controller::ViewAction::ApplyDeferredResize
+            ) if p == "%0"
+        )),
+        "expected ApplyDeferredResize after ResizeCapture"
+    );
+
+    let live_base = rig.seen.len();
+    rig.push("%output %0 after-release-output\\015\\012\n");
+    let live_delivered = rig.seen[live_base..]
+        .iter()
+        .any(|s| matches!(s, moshpit_tmux::rig::Seen::Pane(p, b) if p == "%0" && b.windows(20).any(|w| w == b"after-release-output")));
+    assert!(
+        live_delivered,
+        "live output must resume after deferred resize settles"
+    );
+}
+
+#[test]
+fn resize_capture_defers_past_active_sigwinch_output_burst() {
+    let mut rig = Rig::new(Config::default());
+    rig.attach();
+    rig.push("%begin 1 1 1\n$0 1 main\n%end 1 1 1\n%begin 2 2 1\n$0 @0 0 81x24,0,0,0 1 1 main\n%end 2 2 1\n%begin 3 3 1\n%0 @0 0 80 24 1 0 0 bash\n%end 3 3 1\n\n");
+    rig.answered = 3;
+    rig.settle();
+
+    assert!(rig.with(|c, now| c.view_should_defer_resize("%0", 70, 30, now)));
+
+    let cmd_base = rig.commands.len();
+    rig.wait(60);
+    assert!(
+        rig.since(cmd_base)
+            .iter()
+            .any(|c| c == "refresh-client -C 70x30"),
+        "expected SIGWINCH at 60ms"
+    );
+
+    // +100ms after commit: remote TUI begins SIGWINCH redraw.
+    rig.wait(100);
+    let capture_base = rig.commands.len();
+    rig.push("%output %0 pre-sigwinch-1\\015\\012\n");
+
+    // Past the 160ms base delay, capture-pane must stay deferred because output just arrived.
+    rig.wait(60);
+    assert!(
+        !rig.since(capture_base)
+            .iter()
+            .any(|c| c.starts_with("capture-pane")),
+        "capture-pane must not fire at 160ms while SIGWINCH output is arriving: {:?}",
+        rig.since(capture_base)
+    );
+
+    // +165ms after commit: second chunk arrives and resets the quiet window.
+    rig.wait(5);
+    rig.push("%output %0 sigwinch-redraw-2\\015\\012\n");
+    rig.wait(40);
+    assert!(
+        !rig.since(capture_base)
+            .iter()
+            .any(|c| c.starts_with("capture-pane")),
+        "capture-pane must wait for quiet settle after final %output"
+    );
+
+    // Once output goes quiet past the settle window, capture-pane fires.
+    rig.wait(35);
+    assert!(
+        rig.since(capture_base)
+            .iter()
+            .any(|c| c.starts_with("capture-pane")),
+        "capture-pane should fire after SIGWINCH burst settles: {:?}",
+        rig.since(capture_base)
+    );
+    rig.settle();
+
+    // Continuous output burst must still cap capture delay at 380ms after commit.
+    assert!(rig.with(|c, now| c.view_should_defer_resize("%0", 70, 40, now)));
+    rig.wait(60);
+    let cap_base = rig.commands.len();
+    for _ in 0..8 {
+        rig.wait(45);
+        rig.push("%output %0 streaming\\015\\012\n");
+    }
+    rig.wait(25);
+    assert!(
+        rig.since(cap_base)
+            .iter()
+            .any(|c| c.starts_with("capture-pane")),
+        "continuous output must not delay capture-pane past 380ms deadline: {:?}",
+        rig.since(cap_base)
+    );
+}
+
+#[test]
+fn stale_pre_commit_resync_cannot_release_deferred_resize() {
+    let mut rig = Rig::new(Config::default());
+    rig.attach();
+    rig.push("%begin 1 1 1\n$0 1 main\n%end 1 1 1\n%begin 2 2 1\n$0 @0 0 81x24,0,0,0 1 1 main\n%end 2 2 1\n%begin 3 3 1\n%0 @0 0 80 24 1 0 0 bash\n%end 3 3 1\n\n");
+    rig.answered = 3;
+    rig.settle();
+
+    rig.respond(Box::new(|cmd, _| {
+        if cmd.starts_with("capture-pane -p -e -t %0") {
+            moshpit_tmux::rig::ok(["stale pre-commit frame"])
+        } else if cmd.starts_with("display-message -p -t %0") {
+            moshpit_tmux::rig::ok(["0 0"])
+        } else {
+            None
+        }
+    }));
+
+    // An earlier resync (e.g. from keyboard input-mode switch or settle timer) is
+    // already in flight before the deferred resize commits.
+    rig.with(|c, now| c.resync_active_pane_now(true, now));
+
+    let before_defer = rig.seen.len();
+    assert!(rig.with(|c, now| c.view_should_defer_resize("%0", 70, 45, now)));
+
+    // That stale pre-commit capture finishes before refresh-client -C even fires:
+    // it MUST NOT release ApplyDeferredResize or paint stale rows onto the terminal.
+    rig.answer_pending();
+    let during_pending = &rig.seen[before_defer..];
+    assert!(
+        !during_pending.iter().any(|s| matches!(
+            s,
+            moshpit_tmux::rig::Seen::View(
+                p,
+                moshpit_tmux::controller::ViewAction::ApplyDeferredResize
+            ) if p == "%0"
+        )),
+        "stale pre-commit resync must never release ApplyDeferredResize: {during_pending:?}"
+    );
+    assert!(
+        !during_pending.iter().any(|s| matches!(
+            s,
+            moshpit_tmux::rig::Seen::Pane(p, b)
+                if p == "%0" && b.windows(23).any(|w| w == b"stale pre-commit frame")
+        )),
+        "stale pre-commit frame must be dropped: {during_pending:?}"
+    );
+
+    // Once PendingResize commits + ResizeCapture fires + settles, ApplyDeferredResize releases.
+    let release_base = rig.seen.len();
+    rig.wait(60);
+    rig.wait(160);
+    rig.settle();
+    let released = &rig.seen[release_base..];
+    assert!(
+        released.iter().any(|s| matches!(
+            s,
+            moshpit_tmux::rig::Seen::View(
+                p,
+                moshpit_tmux::controller::ViewAction::ApplyDeferredResize
+            ) if p == "%0"
+        )),
+        "new post-commit capture must release ApplyDeferredResize: {released:?}"
     );
 }
 

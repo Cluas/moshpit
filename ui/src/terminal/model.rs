@@ -522,6 +522,11 @@ pub struct Bar {
     /// A dictation session is up.
     pub mic_active: bool,
     pub image: ImageMenu,
+    /// Host-reconciled keyboard overlap (in points) when native keyboard
+    /// tracking lags across rotation or hide (`None` defers to NSH's
+    /// `keyboard_height()` so normal keyboard motion rides `LayoutCurve::Keyboard`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keyboard_inset: Option<f32>,
 }
 
 /// The voice panel's phase (`VoiceDictationController.Phase`).
