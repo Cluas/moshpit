@@ -58,7 +58,21 @@ impl PaneModeWatcher {
     /// one tracked alt-screen or mouse-reporting mode toggle (`h`/`l`) was parsed.
     pub(super) fn feed(&mut self, bytes: &[u8]) -> bool {
         let mut changed = false;
-        for &byte in bytes {
+        let mut i = 0;
+        while i < bytes.len() {
+            if self.state == State::Ground {
+                // Fast path: skip plain text bursts with SIMD until the next ESC.
+                let Some(offset) = memchr::memchr(0x1b, &bytes[i..]) else {
+                    break;
+                };
+                self.state = State::Esc;
+                i += offset + 1;
+                continue;
+            }
+
+            let byte = bytes[i];
+            i += 1;
+
             match byte {
                 // CAN / SUB abort any escape sequence immediately.
                 0x18 | 0x1a => {
@@ -228,5 +242,28 @@ mod tests {
         // once all tracked mouse modes are turned off.
         assert!(w.feed(b"\x1b[?1002h\x1b[?1002l"));
         assert!(!w.wants_mouse());
+    }
+
+    #[test]
+    fn fast_path_handles_plain_text_split_esc_doubles_and_aborts() {
+        let mut w = PaneModeWatcher::default();
+        assert!(!w.feed(b"yyyyyyyyyyyyyyyy\r\nplain output without esc"));
+        assert!(!w.alt_screen());
+        assert!(!w.wants_mouse());
+
+        // ESC at chunk end splits cleanly onto the next chunk.
+        assert!(!w.feed(b"prefix text\x1b"));
+        assert!(w.feed(b"[?1049h suffix text"));
+        assert!(w.alt_screen());
+
+        // Consecutive ESC resets cleanly into the second CSI sequence.
+        assert!(w.feed(b"\x1b\x1b[?1049l"));
+        assert!(!w.alt_screen());
+
+        // CAN/SUB abort followed by plain text re-enters Ground fast path and parses later modes.
+        assert!(!w.feed(b"\x1b[?1000\x1aplain tail before mode"));
+        assert!(!w.wants_mouse());
+        assert!(w.feed(b"more plain text\x1b[?1049hdone"));
+        assert!(w.alt_screen());
     }
 }
