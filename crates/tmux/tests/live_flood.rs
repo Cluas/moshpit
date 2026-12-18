@@ -104,11 +104,17 @@ impl Phone {
         1_000_000 + self.start.elapsed().as_millis() as u64
     }
 
-    /// One turn of the app's loop: what tmux sent, then the commands.
-    fn turn(&mut self) {
-        while let Ok((at, bytes)) = self.rx.try_recv() {
-            if bytes.windows(8).any(|w| w == b"%output ")
-                || bytes.windows(17).any(|w| w == b"%extended-output ")
+    /// One turn of the app's loop: drain a bounded batch of what tmux sent, then flush commands.
+    fn turn(&mut self, until: Instant) -> bool {
+        const MAX_CHUNKS_PER_TURN: usize = 16;
+        let mut count = 0;
+        while count < MAX_CHUNKS_PER_TURN && Instant::now() < until {
+            let Ok((at, bytes)) = self.rx.try_recv() else {
+                break;
+            };
+            count += 1;
+            if memchr::memmem::find(&bytes, b"%extended-output ").is_some()
+                || memchr::memmem::find(&bytes, b"%output ").is_some()
             {
                 self.output_bytes += bytes.len();
                 self.last_output = Some(at);
@@ -117,6 +123,7 @@ impl Phone {
             self.controller.receive(&bytes, now);
         }
         self.write_commands();
+        count > 0
     }
 
     fn write_commands(&mut self) {
@@ -137,9 +144,14 @@ impl Phone {
 
     fn pump_for(&mut self, ms: u64) {
         let until = Instant::now() + Duration::from_millis(ms);
-        while Instant::now() < until {
-            self.turn();
-            std::thread::sleep(Duration::from_millis(1));
+        loop {
+            let drained = self.turn(until);
+            if Instant::now() >= until {
+                break;
+            }
+            if !drained {
+                std::thread::sleep(Duration::from_millis(1));
+            }
         }
     }
 }
