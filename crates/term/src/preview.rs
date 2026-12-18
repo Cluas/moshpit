@@ -306,6 +306,82 @@ fn detect_split(
     None
 }
 
+fn row_trimmed_text(row: &FrameRow) -> String {
+    let mut s = String::new();
+    for cell in &row.cells {
+        if (cell.flags & cell_flags::SPACER) != 0 {
+            continue;
+        }
+        if let Some(ch) = char::from_u32(cell.ch) {
+            s.push(ch);
+        }
+    }
+    s.trim().to_owned()
+}
+
+fn history_duplicates_screen(
+    src: &[FrameRow],
+    history_above: &[FrameRow],
+    default_bg: u32,
+) -> bool {
+    let candidates: Vec<String> = src
+        .iter()
+        .rev()
+        .filter(|row| {
+            !is_row_blank(row, default_bg) && is_horizontal_rule(row, default_bg).is_none()
+        })
+        .map(row_trimmed_text)
+        .filter(|text| text.chars().count() >= 8)
+        .take(3)
+        .collect();
+    let Some(last_line) = candidates.first() else {
+        return false;
+    };
+    let history_lines: Vec<String> = history_above
+        .iter()
+        .filter(|row| {
+            !is_row_blank(row, default_bg) && is_horizontal_rule(row, default_bg).is_none()
+        })
+        .map(row_trimmed_text)
+        .filter(|text| text.chars().count() >= 8)
+        .collect();
+    if history_lines.iter().any(|h| h == last_line) {
+        return true;
+    }
+    let matches = candidates
+        .iter()
+        .filter(|c| history_lines.iter().any(|h| h == *c))
+        .count();
+    matches >= 2
+}
+
+fn detect_rule_split(
+    rows: &[FrameRow],
+    cursor_row: Option<usize>,
+    dst_rows: usize,
+    default_bg: u32,
+) -> Option<SplitLayout> {
+    let last_non_blank = (0..rows.len())
+        .rev()
+        .find(|&r| !is_row_blank(&rows[r], default_bg))?;
+    let footer_end = match cursor_row {
+        Some(cr) if cr < rows.len() => last_non_blank.max(cr),
+        _ => last_non_blank,
+    };
+    let max_footer = dst_rows.clamp(3, 12);
+    let min_start = (footer_end + 1).saturating_sub(max_footer).max(1);
+    let footer_start =
+        (min_start..footer_end).find(|&r| is_horizontal_rule(&rows[r], default_bg).is_some())?;
+    let top_end = (0..footer_start)
+        .rev()
+        .find(|&k| !is_row_blank(&rows[k], default_bg))?;
+    Some(SplitLayout {
+        top_end,
+        footer_start,
+        footer_end,
+    })
+}
+
 fn map_cursor(
     mut cursor: CursorView,
     col: usize,
@@ -484,10 +560,22 @@ fn project_same_width(
         );
     }
 
+    let duplicated_history =
+        !history_above.is_empty() && history_duplicates_screen(src, history_above, default_bg);
+    if duplicated_history
+        && let Some(split) = detect_rule_split(src, cursor_row, dst_rows, default_bg)
+    {
+        return assemble_split(
+            src, split, dst_cols, dst_rows, cursor, cursor_row, default_bg, blank,
+        );
+    }
+
     // 2. If screen was densely filled (or cursor near bottom) and scrollback exists above,
-    //    pull up real history lines to fill the newly uncovered rows.
+    //    pull up real history lines to fill the newly uncovered rows unless scrollback holds
+    //    a stale full-screen duplicate pushed by a full-screen redraw (e.g. mosh over tmux).
     let extra = dst_rows - src_len;
     let pull = if !history_above.is_empty()
+        && !duplicated_history
         && bottom_content.is_some_and(|b| b + 1 >= src_len.saturating_sub(1))
     {
         extra.min(history_above.len())
@@ -1022,5 +1110,53 @@ mod tests {
         assert_eq!(row_text(&narrow.changed[1]), "orld");
         assert!((narrow.changed[0].cells[0].flags & cell_flags::WIDE) != 0);
         assert!((narrow.changed[0].cells[1].flags & cell_flags::SPACER) != 0);
+    }
+
+    #[test]
+    fn grow_preview_skips_duplicated_mosh_scrollback_and_docks_rule_footer() {
+        let cols = 24;
+        let history = vec![
+            make_row(0, "old top line", cols, false),
+            make_row(1, "--------------------", cols, false),
+            make_row(2, "> old input", cols, false),
+            make_row(3, "esc to cancel   auto", cols, false),
+        ];
+        let changed = vec![
+            make_row(0, "Reply line 1", cols, false),
+            make_row(1, "Reply line 2", cols, false),
+            make_row(2, "Reply line 3", cols, false),
+            make_row(3, "Reply line 4", cols, false),
+            make_row(4, "", cols, false),
+            make_row(5, "--------------------", cols, false),
+            make_row(6, "> input", cols, false),
+            make_row(7, "esc to cancel   auto", cols, false),
+        ];
+        let frame = Frame {
+            cols: cols as u16,
+            rows: 8,
+            full: true,
+            changed,
+            cursor: CursorView {
+                col: 7,
+                row: 6,
+                visible: true,
+                ..CursorView::default()
+            },
+            background: 0x101010,
+            ..Frame::default()
+        };
+
+        let grown = project_frame(frame, history, cols as u16, 14, false, blank());
+        let rows: Vec<String> = grown.changed.iter().map(row_text).collect();
+        let footer_count = rows
+            .iter()
+            .filter(|line| line.as_str() == "esc to cancel   auto")
+            .count();
+        assert_eq!(footer_count, 1, "must not duplicate footer: {rows:?}");
+        assert_eq!(rows[0], "Reply line 1");
+        assert_eq!(rows[11], "--------------------");
+        assert_eq!(rows[12], "> input");
+        assert_eq!(rows[13], "esc to cancel   auto");
+        assert_eq!((grown.cursor.col, grown.cursor.row), (7, 12));
     }
 }

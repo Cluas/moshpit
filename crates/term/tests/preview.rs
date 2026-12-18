@@ -140,3 +140,97 @@ fn local_resize_from_preview_waits_for_repaint_before_publishing_and_times_out_c
     let idle_settled = pane.frame();
     assert_eq!((idle_settled.cols, idle_settled.rows), (20, 12));
 }
+
+#[test]
+fn all_blank_clear_frame_is_held_briefly_so_immediate_redraw_never_flashes_black() {
+    let (pane, wakes) = open_local_pane(20, 6);
+    pane.push(b"Reply line 1\r\nReply line 2");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while wakes.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < deadline, "initial frame never published");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let _ = pane.frame();
+    while pane.take_published().is_some() {}
+
+    // Sudden clear screen mid-redraw must be held briefly so an immediate repaint skips black flash.
+    let wakes_before_clear = wakes.load(Ordering::SeqCst);
+    pane.push(b"\x1b[2J\x1b[H");
+    std::thread::sleep(Duration::from_millis(35));
+    assert_eq!(
+        wakes.load(Ordering::SeqCst),
+        wakes_before_clear,
+        "all-blank clear frame must wait briefly before publishing"
+    );
+
+    // Repaint arrives before BLANK_HOLD expires -> publishes repainted screen directly.
+    pane.push(b"repainted screen");
+    let repaint_deadline = Instant::now() + Duration::from_secs(2);
+    while wakes.load(Ordering::SeqCst) == wakes_before_clear {
+        assert!(
+            Instant::now() < repaint_deadline,
+            "repainted frame never published"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let repainted = pane.frame();
+    while pane.take_published().is_some() {}
+    assert_eq!(row_str(&repainted.changed[0]), "repainted screen");
+
+    // Standalone clear with no follow-up output still publishes once BLANK_HOLD expires.
+    let wakes_before_idle_clear = wakes.load(Ordering::SeqCst);
+    pane.push(b"\x1b[2J\x1b[H");
+    let clear_deadline = Instant::now() + Duration::from_secs(2);
+    while wakes.load(Ordering::SeqCst) == wakes_before_idle_clear {
+        assert!(
+            Instant::now() < clear_deadline,
+            "standalone clear frame never published after BLANK_HOLD"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let cleared = pane.frame();
+    assert_eq!(row_str(&cleared.changed[0]), "");
+}
+
+#[test]
+fn pre_resize_output_in_same_pass_still_holds_preview_resize_until_repaint() {
+    let (pane, wakes) = open_local_pane(20, 6);
+    pane.push(b"Reply line 1\r\nReply line 2\x1b[5;1H> input\x1b[6;1Hbypass permissions");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while wakes.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < deadline, "initial frame never published");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let _ = pane.frame();
+    while pane.take_published().is_some() {}
+
+    pane.set_preview_size(20, 10);
+    let _ = pane.frame();
+    while pane.take_published().is_some() {}
+
+    // Live pre-resize output and LOCAL_RESIZE pushed back-to-back into the same
+    // pane pass must still hold for incoming repaint bytes rather than letting
+    // pre-resize bytes cancel RESIZE_HOLD.
+    let wakes_before = wakes.load(Ordering::SeqCst);
+    pane.push(b"live output before resize");
+    pane.resize(20, 10);
+    std::thread::sleep(Duration::from_millis(30));
+    assert_eq!(
+        wakes.load(Ordering::SeqCst),
+        wakes_before,
+        "pre-resize output in the same pass must not cancel RESIZE_HOLD"
+    );
+
+    pane.push(b"\x1b[2J\x1b[1;1HReply line 1\x1b[9;1H> input\x1b[10;1Hsettled footer");
+    let repaint_deadline = Instant::now() + Duration::from_secs(5);
+    while wakes.load(Ordering::SeqCst) == wakes_before {
+        assert!(
+            Instant::now() < repaint_deadline,
+            "repainted frame never published"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let settled = pane.frame();
+    assert_eq!((settled.cols, settled.rows), (20, 10));
+    assert_eq!(row_str(&settled.changed[9]), "settled footer");
+}

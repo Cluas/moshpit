@@ -308,4 +308,38 @@ struct KeyboardCoverTests {
         #expect(updatedRows > shrunkRows)
         #expect(!stillPreviewing)
     }
+
+    @Test("Late applyDeferredResize after unlock bridges with a snapshot until the authoritative frame renders")
+    func lateDeferredResizeAfterUnlockBridgesWithSnapshotUntilAuthoritativeFrame() {
+        let (coordinator, container, terminal) = makeHostedPane()
+        let rowCount = terminal.rows.gridRows
+        let cursorText = String(repeating: "\r\n", count: max(0, rowCount - 1)) + "prompt> "
+        terminal.feed(Data(cursorText.utf8))
+        let ready = terminal.settle { $0.contentBottomY > 300 }
+        #expect(ready)
+
+        coordinator.shouldDeferResize = { _, _ in true }
+        coordinator.lockFrame(for: 0.25)
+        coordinator.coverForKeyboard(duration: 0.25, options: [])
+        container.frame.size.height = 300
+        container.layoutIfNeeded()
+        coordinator.unlockFrame()
+
+        let redrawsBefore = terminal.fullRedraws
+        let applied = coordinator.applyDeferredResize()
+        let extraDuring = container.subviews.filter { $0 !== terminal }
+        let redrawsDuring = terminal.fullRedraws
+        let targetRows = terminal.grid.rows
+        #expect(applied)
+        #expect(extraDuring.count == 1)
+        #expect(redrawsDuring == redrawsBefore)
+
+        terminal.feed(Data("\u{1b}[2J\u{1b}[1;1Hsettled".utf8))
+        let renderedAuthoritative = terminal.settle {
+            $0.rows.gridRows == targetRows && container.subviews.count == 1
+        }
+        let extraAfter = container.subviews.filter { $0 !== terminal }
+        #expect(renderedAuthoritative)
+        #expect(extraAfter.isEmpty)
+    }
 }

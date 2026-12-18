@@ -1674,6 +1674,37 @@ impl Terminal {
         }
     }
 
+    /// True when no live viewport cell holds visible text, non-default
+    /// background, inverse video, or inline images (and not previewing).
+    pub fn screen_is_blank(&self) -> bool {
+        if self.preview.is_some() {
+            return false;
+        }
+        let top = self.view_top();
+        let (cols, rows) = self.size();
+        for r in 0..rows {
+            let has_ink = self
+                .with_line(top + r as StableRowIndex, |line| {
+                    line.visible_cells().any(|cell| {
+                        if cell.cell_index() >= cols as usize {
+                            return false;
+                        }
+                        let s = cell.str();
+                        let attrs = cell.attrs();
+                        (!s.is_empty() && s != " ")
+                            || attrs.background() != ColorAttribute::Default
+                            || attrs.reverse()
+                            || attrs.images().is_some_and(|imgs| !imgs.is_empty())
+                    })
+                })
+                .unwrap_or(false);
+            if has_ink {
+                return false;
+            }
+        }
+        true
+    }
+
     /// The rows that changed since the last frame (all of them after a
     /// resize, a scroll of the view or the screen, a selection or search
     /// change), copied, with the images on them, and the cursor. Resets

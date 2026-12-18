@@ -1704,6 +1704,79 @@ fn stale_pre_commit_resync_cannot_release_deferred_resize() {
     );
 }
 
+#[test]
+fn deferred_resize_gates_live_output_during_pending_debounce_window() {
+    let mut rig = Rig::new(Config::default());
+    rig.attach();
+    rig.push("%begin 1 1 1\n$0 1 main\n%end 1 1 1\n%begin 2 2 1\n$0 @0 0 81x24,0,0,0 1 1 main\n%end 2 2 1\n%begin 3 3 1\n%0 @0 0 80 24 1 0 0 bash\n%end 3 3 1\n\n");
+    rig.answered = 3;
+    rig.settle();
+
+    assert!(rig.with(|c, now| c.view_should_defer_resize("%0", 70, 30, now)));
+
+    // Inside the 0..60ms pending debounce window before refresh-client -C fires,
+    // old-size %output must already be gated while bell detection keeps running.
+    let cmd_base = rig.commands.len();
+    let seen_base = rig.seen.len();
+    let bell_base = rig
+        .notes()
+        .iter()
+        .filter(|n| matches!(n, moshpit_tmux::controller::Notification::PaneBell { .. }))
+        .count();
+    rig.wait(20);
+    assert!(
+        !rig.since(cmd_base)
+            .iter()
+            .any(|c| c.starts_with("refresh-client -C")),
+        "refresh-client -C should still be waiting for 60ms debounce"
+    );
+
+    rig.push("%output %0 early-live-output\\007\\015\\012\n");
+    let leaked = rig.seen[seen_base..].iter().any(|s| {
+        matches!(
+            s,
+            moshpit_tmux::rig::Seen::Pane(p, b)
+                if p == "%0" && b.windows(17).any(|w| w == b"early-live-output")
+        )
+    });
+    assert!(
+        !leaked,
+        "output during 0..60ms pending resize debounce must be gated"
+    );
+    let bells = rig
+        .notes()
+        .iter()
+        .filter(|n| matches!(n, moshpit_tmux::controller::Notification::PaneBell { .. }))
+        .count();
+    assert_eq!(bells, bell_base + 1, "bell detection must stay active");
+
+    // Once debounce + capture settle, ApplyDeferredResize releases and live output resumes.
+    let release_base = rig.seen.len();
+    rig.wait(40);
+    rig.wait(160);
+    rig.settle();
+    assert!(
+        rig.seen[release_base..].iter().any(|s| matches!(
+            s,
+            moshpit_tmux::rig::Seen::View(
+                p,
+                moshpit_tmux::controller::ViewAction::ApplyDeferredResize
+            ) if p == "%0"
+        )),
+        "expected ApplyDeferredResize after capture"
+    );
+
+    let live_base = rig.seen.len();
+    rig.push("%output %0 after-release-output\\015\\012\n");
+    assert!(rig.seen[live_base..].iter().any(|s| {
+        matches!(
+            s,
+            moshpit_tmux::rig::Seen::Pane(p, b)
+                if p == "%0" && b.windows(20).any(|w| w == b"after-release-output")
+        )
+    }));
+}
+
 // MARK: - Attaching unseen
 
 /// tmux answering discovery with one session, window and pane.

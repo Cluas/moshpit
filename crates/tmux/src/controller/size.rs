@@ -1758,7 +1758,10 @@ impl Controller {
     /// size, its output is laid out for a grid that is not ours: not painted
     /// (only scanned for bells).
     pub(super) fn output_gated(&self, pane: &str) -> bool {
-        if self.size.pins_released || self.resize_committed_awaiting_capture.contains(pane) {
+        if self.size.pins_released
+            || self.pane_resize_awaiting_capture.contains(pane)
+            || self.resize_committed_awaiting_capture.contains(pane)
+        {
             return true;
         }
         self.size.follow.as_ref().is_some_and(|follow| {
