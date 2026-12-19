@@ -104,14 +104,15 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      # The newest Xcode 27 that isn't a beta (a beta may come without its
-      # simulator runtime: 43822605849's iPhone 1 got 27.3 beta, whose
-      # xcodebuild found no iOS runtime), and a simulator to build for. The
-      # shoot jobs select the same Xcode.
+      # The newest stable Xcode 27 that isn't a beta or release candidate (a
+      # beta or RC may come without its simulator runtime or hang simulator
+      # capture: 43822605849's iPhone 1 got 27.3 beta, and 27.3 RC stalled
+      # all shoot jobs for 90m), and a simulator to build for. The shoot jobs
+      # select the same Xcode.
       - name: Select Xcode
         id: xcode
         run: |
-          XCODE=$(printf '%s\n' /Applications/Xcode_27*.app | grep -iv beta | sort -V | tail -1)
+          XCODE=$(printf '%s\n' /Applications/Xcode_27*.app | grep -ivE 'beta|release_candidate' | sort -V | tail -1 || true)
           [ -d "$XCODE" ] || XCODE=/Applications/Xcode.app
           sudo xcode-select -s "$XCODE/Contents/Developer"
           xcodebuild -version
@@ -208,15 +209,16 @@ jobs:
         uses: actions/checkout@v7
 
       # The build's Xcode, for its simulators and test runner. A runner image
-      # without it gets its newest Xcode 27 that isn't a beta, and
-      # ci-capture.sh stops at once if that Xcode can't run the simulator.
+      # without it gets its newest stable Xcode 27 that isn't a beta or
+      # release candidate, and ci-capture.sh stops at once if that Xcode can't
+      # run the simulator.
       - name: Select Xcode
         env:
           BUILD_XCODE: ${{ needs.build.outputs.xcode }}
         run: |
           XCODE="/Applications/$BUILD_XCODE"
           if [ -z "$BUILD_XCODE" ] || [ ! -d "$XCODE" ]; then
-            XCODE=$(printf '%s\n' /Applications/Xcode_27*.app | grep -iv beta | sort -V | tail -1)
+            XCODE=$(printf '%s\n' /Applications/Xcode_27*.app | grep -ivE 'beta|release_candidate' | sort -V | tail -1 || true)
             [ -d "$XCODE" ] || XCODE=/Applications/Xcode.app
             echo "::warning::this runner has no ${BUILD_XCODE:-Xcode from the build}; using $(basename "$XCODE")"
           fi
