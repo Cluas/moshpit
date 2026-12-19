@@ -295,6 +295,7 @@ final class TerminalNSHStage {
         if hosted?.coordinator?.liftStaleVeil(olderThan: Self.staleVeil, now: now) == true {
             found = .unveiled
         }
+        hosted?.coordinator?.reconcileOnForeground()
         return found
     }
 

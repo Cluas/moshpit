@@ -882,7 +882,19 @@ final class CoreTerminalView: UIView {
         if failedRenders > 0 { layerSuspect = "\(failedRenders) frames it could not present" }
         guard let why = layerSuspect else {
             // A layer that never failed: its picture is still its own; one
-            // render puts on it whatever came while the app was away.
+            // render puts on it whatever came while the app was away, unless
+            // bounds drifted while suspended and need a full redraw.
+            if bounds.width > 0 && bounds.height > 0
+                && (canvas.view.frame != canvasFrame || bounds.size != laidOutSize) {
+                UIView.performWithoutAnimation {
+                    syncGrid()
+                    canvas.view.frame = canvasFrame
+                    canvas.view.layoutIfNeeded()
+                }
+                laidOutSize = bounds.size
+                redrawAll(synchronized: false)
+                return
+            }
             Log.ui.info("core term: foreground, layer fine, \(self.drawableSummary, privacy: .public)")
             return requestRender()
         }
