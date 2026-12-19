@@ -2765,3 +2765,200 @@ fn continue_inside_reply_block_resyncs_when_visible_and_skips_capture_when_offsc
         offscreen_cmds
     );
 }
+
+#[test]
+fn width_change_rotation_holds_capture_for_delayed_sigwinch_redraw() {
+    let mut rig = Rig::new(Config::default());
+    rig.with(|c, _| c.set_initial_client_size(120, 22));
+    rig.attach();
+    rig.push("%begin 1 1 1\n$0 1 main\n%end 1 1 1\n%begin 2 2 1\n$0 @0 0 120x22,0,0,0 1 1 main\n%end 2 2 1\n%begin 3 3 1\n%0 @0 0 120 22 1 0 0 bash\n%end 3 3 1\n\n");
+    rig.answered = 3;
+    rig.settle();
+
+    let rotated = Rc::new(RefCell::new(false));
+    let seen_rotated = rotated.clone();
+    rig.respond(Box::new(move |cmd, _| {
+        if cmd.starts_with("capture-pane -p -e -t %0") {
+            let count = if *seen_rotated.borrow() { 50 } else { 22 };
+            let prefix = if *seen_rotated.borrow() {
+                "portrait-final"
+            } else {
+                "landscape-line"
+            };
+            let lines: Vec<String> = (1..=count).map(|i| format!("{prefix}-{i}")).collect();
+            moshpit_tmux::rig::ok(lines)
+        } else if cmd.starts_with("display-message -p -t %0") {
+            moshpit_tmux::rig::ok(["0 0"])
+        } else {
+            None
+        }
+    }));
+
+    // Commit initial landscape size (120x22) and establish baseline capture.
+    rig.with(|c, now| c.view_grid("%0", 120, 22, now));
+    rig.wait(60);
+    rig.settle();
+    rig.with(|c, now| c.resync_active_pane_now(true, now));
+    rig.settle();
+
+    // Rotate from landscape (120x22) to portrait (69x50).
+    assert!(rig.with(|c, now| c.view_should_defer_resize("%0", 69, 50, now)));
+
+    // 60ms debounce commits `refresh-client -C 69x50`.
+    let commit_base = rig.commands.len();
+    rig.wait(60);
+    assert!(
+        rig.since(commit_base)
+            .iter()
+            .any(|c| c == "refresh-client -C 69x50"),
+        "expected refresh-client -C 69x50 at 60ms debounce: {:?}",
+        rig.since(commit_base)
+    );
+
+    // At commit + 160ms (the old height-only base delay), width-change rotation must
+    // still be waiting so a delayed SIGWINCH redraw (~240ms) cannot stream live after
+    // an early capture lifts the output gate.
+    let early_cmd_base = rig.commands.len();
+    let early_seen_base = rig.seen.len();
+    rig.wait(160);
+    rig.answer_pending();
+    assert!(
+        !rig.since(early_cmd_base)
+            .iter()
+            .any(|c| c.starts_with("capture-pane -p -e -t %0")),
+        "width-change rotation must not issue early capture-pane at commit+160ms: {:?}",
+        rig.since(early_cmd_base)
+    );
+    assert!(
+        !rig.seen[early_seen_base..].iter().any(|s| matches!(
+            s,
+            moshpit_tmux::rig::Seen::View(
+                p,
+                moshpit_tmux::controller::ViewAction::ApplyDeferredResize
+            ) if p == "%0"
+        )),
+        "width-change rotation must not release ApplyDeferredResize at commit+160ms: {:?}",
+        &rig.seen[early_seen_base..]
+    );
+
+    // Remote TUI SIGWINCH debounce fires around commit+240ms and reprints history
+    // through commit+450ms: everything must stay behind the output gate.
+    let stream_seen_base = rig.seen.len();
+    rig.wait(80); // commit + 240ms
+    rig.push("%output %0 \\033[2J\\033[H? for shortcuts\n");
+    *rotated.borrow_mut() = true;
+    for step in 1..=3 {
+        rig.wait(70); // commit + 310ms, +380ms, +450ms
+        rig.push(&format!("%output %0 history-burst-{step}\\015\\012"));
+        rig.answer_pending();
+    }
+    let burst_seen = &rig.seen[stream_seen_base..];
+    assert!(
+        !burst_seen.iter().any(|s| matches!(
+            s,
+            moshpit_tmux::rig::Seen::Pane(p, b)
+                if p == "%0" && b.windows(13).any(|w| w == b"history-burst")
+        )),
+        "delayed SIGWINCH history burst must remain gated: {burst_seen:?}"
+    );
+    assert!(
+        !burst_seen.iter().any(|s| matches!(
+            s,
+            moshpit_tmux::rig::Seen::View(
+                p,
+                moshpit_tmux::controller::ViewAction::ApplyDeferredResize
+            ) if p == "%0"
+        )),
+        "ApplyDeferredResize must wait until delayed SIGWINCH burst settles: {burst_seen:?}"
+    );
+
+    // Once quiet >= 70ms, capture-pane settles and atomically delivers the portrait frame.
+    let settled_base = rig.seen.len();
+    rig.wait(70);
+    rig.settle();
+    let settled = &rig.seen[settled_base..];
+    assert!(
+        settled.iter().any(|s| matches!(
+            s,
+            moshpit_tmux::rig::Seen::View(
+                p,
+                moshpit_tmux::controller::ViewAction::ApplyDeferredResize
+            ) if p == "%0"
+        )),
+        "expected ApplyDeferredResize after delayed SIGWINCH burst settled: {settled:?}"
+    );
+    assert!(
+        settled.iter().any(|s| matches!(
+            s,
+            moshpit_tmux::rig::Seen::Pane(p, b)
+                if p == "%0" && b.windows(17).any(|w| w == b"portrait-final-50")
+        )),
+        "expected final 50-row portrait frame after settle: {settled:?}"
+    );
+
+    // Live output after settle passes straight through.
+    let live_base = rig.seen.len();
+    rig.push("%output %0 post-settle-ok\n");
+    assert!(
+        rig.seen[live_base..].iter().any(|s| matches!(
+            s,
+            moshpit_tmux::rig::Seen::Pane(p, b)
+                if p == "%0" && b.windows(14).any(|w| w == b"post-settle-ok")
+        )),
+        "live output must pass after rotation settle: {:?}",
+        &rig.seen[live_base..]
+    );
+}
+
+#[test]
+fn height_only_resize_keeps_fast_capture_window() {
+    let mut rig = Rig::new(Config::default());
+    rig.with(|c, _| c.set_initial_client_size(69, 50));
+    rig.attach();
+    rig.push("%begin 1 1 1\n$0 1 main\n%end 1 1 1\n%begin 2 2 1\n$0 @0 0 69x50,0,0,0 1 1 main\n%end 2 2 1\n%begin 3 3 1\n%0 @0 0 69 50 1 0 0 bash\n%end 3 3 1\n\n");
+    rig.answered = 3;
+    rig.settle();
+
+    rig.respond(Box::new(move |cmd, _| {
+        if cmd.starts_with("capture-pane -p -e -t %0") {
+            let lines: Vec<String> = (1..=24).map(|i| format!("keyboard-row-{i}")).collect();
+            moshpit_tmux::rig::ok(lines)
+        } else if cmd.starts_with("display-message -p -t %0") {
+            moshpit_tmux::rig::ok(["0 0"])
+        } else {
+            None
+        }
+    }));
+
+    // Commit initial portrait size (69x50).
+    rig.with(|c, now| c.view_grid("%0", 69, 50, now));
+    rig.wait(60);
+    rig.settle();
+
+    // Keyboard open: height shrinks 50 -> 24, cols stays 69.
+    assert!(rig.with(|c, now| c.view_should_defer_resize("%0", 69, 24, now)));
+    rig.wait(60);
+
+    let capture_cmd_base = rig.commands.len();
+    let capture_seen_base = rig.seen.len();
+    rig.wait(160);
+    assert!(
+        rig.since(capture_cmd_base)
+            .iter()
+            .any(|c| c.starts_with("capture-pane -p -e -t %0")),
+        "height-only resize must keep 160ms fast capture window: {:?}",
+        rig.since(capture_cmd_base)
+    );
+    rig.settle();
+    assert!(
+        rig.seen[capture_seen_base..].iter().any(|s| matches!(
+            s,
+            moshpit_tmux::rig::Seen::View(
+                p,
+                moshpit_tmux::controller::ViewAction::ApplyDeferredResize
+            ) if p == "%0"
+        )),
+        "height-only resize must release ApplyDeferredResize once answered: {:?}",
+        &rig.seen[capture_seen_base..]
+    );
+}
