@@ -398,3 +398,123 @@ fn partial_bottom_redraw_on_full_screen_is_held_briefly_until_complete() {
     assert_eq!(row_str(&shortened.changed[4]), "next top 5");
     assert_eq!(row_str(&shortened.changed[15]), "");
 }
+
+#[test]
+fn width_reflow_preview_skips_duplicated_mosh_history() {
+    // Mosh landscape (120x22) -> portrait (69x50): repeated full-screen redraws in
+    // scrollback must not produce duplicated replies or status bars when reflowing.
+    let mut term = Terminal::new(120, 22, Options::default());
+    let rule = "-".repeat(120);
+    let status = format!("esc to cancel{}auto · Model", " ".repeat(90));
+    let frame = [
+        "line 1: unique conversation intro".to_owned(),
+        "line 2: shared reply paragraph".to_owned(),
+        "line 3: verification result OK".to_owned(),
+        rule.clone(),
+        "> input prompt".to_owned(),
+        rule,
+        status,
+    ];
+    for _ in 0..2 {
+        term.feed(b"\x1b[2J\x1b[H");
+        for (idx, row) in frame.iter().enumerate() {
+            if idx > 0 {
+                term.feed(b"\r\n");
+            }
+            term.feed(row.as_bytes());
+        }
+        // Push screen copy into scrollback via newlines before next full-screen redraw.
+        for _ in 0..15 {
+            term.feed(b"\r\n");
+        }
+        term.feed(b"\x1b[2J\x1b[H");
+        for (idx, row) in frame.iter().enumerate() {
+            if idx > 0 {
+                term.feed(b"\r\n");
+            }
+            term.feed(row.as_bytes());
+        }
+    }
+    let _ = term.frame();
+
+    term.set_preview_size(69, 50);
+    let preview = term.frame();
+    let lines: Vec<String> = preview.changed.iter().map(row_str).collect();
+    let joined = lines.join("\n");
+    let status_hits = lines.iter().filter(|l| l.contains("esc to cancel")).count();
+    let reply_hits = lines
+        .iter()
+        .filter(|l| l.contains("verification result OK"))
+        .count();
+    assert_eq!(
+        status_hits, 1,
+        "status bar must appear only once in reflow preview, got {status_hits}:\n{joined}"
+    );
+    assert_eq!(
+        reply_hits, 1,
+        "reply text must appear only once in reflow preview, got {reply_hits}:\n{joined}"
+    );
+    assert!(
+        lines
+            .iter()
+            .rev()
+            .take(2)
+            .any(|l| l.contains("esc to cancel"))
+            && lines.last().is_some_and(|l| l.contains("auto · Model")),
+        "rule-split footer must anchor at bottom of portrait preview:\n{joined}"
+    );
+}
+
+#[test]
+fn two_row_collapsed_clear_is_held_briefly_until_repaint_lands() {
+    let (pane, wakes) = open_local_pane(40, 22);
+    let initial_lines: Vec<String> = (1..=12).map(|i| format!("initial line {i}")).collect();
+    pane.push(initial_lines.join("\r\n").as_bytes());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while wakes.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < deadline, "initial frame never published");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let _ = pane.frame();
+    while pane.take_published().is_some() {}
+
+    // Clear screen leaving 2 top rows (`auto · Model` + `? for shortcuts`) and 20 blank rows.
+    let wakes_before = wakes.load(Ordering::SeqCst);
+    pane.push(b"\x1b[2J\x1b[Hauto \xc2\xb7 Model\r\n? for shortcuts");
+    std::thread::sleep(Duration::from_millis(30));
+    assert_eq!(
+        wakes.load(Ordering::SeqCst),
+        wakes_before,
+        "collapsed 2-row clear frame must be held briefly rather than flashing mostly black"
+    );
+
+    // Full replacement repaint publishes immediately.
+    pane.push(b"\x1b[3;1Hlandscape row 3\r\nlandscape row 4\r\nlandscape row 5");
+    let repaint_deadline = Instant::now() + Duration::from_secs(5);
+    while wakes.load(Ordering::SeqCst) == wakes_before {
+        assert!(
+            Instant::now() < repaint_deadline,
+            "repainted frame never published"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let repainted = pane.frame();
+    while pane.take_published().is_some() {}
+    assert_eq!(row_str(&repainted.changed[2]), "landscape row 3");
+
+    // Standalone 2-row clear with no follow-up output still publishes once BLANK_HOLD expires.
+    let wakes_before_idle = wakes.load(Ordering::SeqCst);
+    pane.push(b"\x1b[2J\x1b[Hauto \xc2\xb7 Model\r\n? for shortcuts");
+    let clear_deadline = Instant::now() + Duration::from_secs(2);
+    while wakes.load(Ordering::SeqCst) == wakes_before_idle {
+        assert!(
+            Instant::now() < clear_deadline,
+            "standalone 2-row clear never published after BLANK_HOLD"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let cleared = pane.frame();
+    assert_eq!(row_str(&cleared.changed[0]), "auto · Model");
+    assert_eq!(row_str(&cleared.changed[1]), "? for shortcuts");
+    assert_eq!(row_str(&cleared.changed[2]), "");
+}

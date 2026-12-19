@@ -1818,6 +1818,10 @@ impl Controller {
     pub(super) fn commit_client_size(&mut self) {
         self.resize_epoch = self.resize_epoch.saturating_add(1);
         let (cols, rows) = self.last_client_size;
+        let width_changed = self
+            .last_committed_client_cols
+            .is_some_and(|prev_cols| prev_cols != cols);
+        self.last_committed_client_cols = Some(cols);
         self.send(format!("refresh-client -C {cols}x{rows}"));
         if !self.size.pins_released
             && let Some(window) = self.snapshot.active_window_id.clone()
@@ -1827,13 +1831,23 @@ impl Controller {
         self.resize_committed_awaiting_capture
             .extend(self.pane_resize_awaiting_capture.iter().cloned());
         let rtt_ms = (self.last_resync_round_trip * 1000.0).round() as u64;
-        let base_delay = if rtt_ms > 60 {
-            rtt_ms.saturating_add(120).clamp(160, 280)
+        let (base_delay, deadline) = if width_changed {
+            let base = if rtt_ms > 60 {
+                rtt_ms.saturating_add(320).clamp(360, 480)
+            } else {
+                360
+            };
+            (base, self.now + base.saturating_add(220))
         } else {
-            160
+            let base = if rtt_ms > 60 {
+                rtt_ms.saturating_add(120).clamp(160, 280)
+            } else {
+                160
+            };
+            (base, self.now + 380)
         };
         self.resize_capture_floor = Some(self.now + base_delay);
-        self.resize_capture_deadline = Some(self.now + 380);
+        self.resize_capture_deadline = Some(deadline);
         self.resize_capture_hard_deadline = Some(self.now + 1150);
         self.resize_commit_at = Some(self.now);
         self.arm(Slot::ResizeCapture, base_delay, Action::ResizeCapture);
@@ -1890,6 +1904,7 @@ impl Controller {
     // MARK: Tearing down
 
     pub(super) fn detach_size_state(&mut self) {
+        self.last_committed_client_cols = None;
         self.size.active_window_at_foreign_width = false;
         self.timers.cancel(&Slot::ForeignQuietRepin);
         self.sidecar.renderer_locate_in_flight = false;

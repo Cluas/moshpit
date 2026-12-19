@@ -133,8 +133,6 @@
 @27 switch next
 . view %0 release-hold
 . view %1 release-hold
-. view %1 veil
-. view %1 extend 2.000
 . view %1 extend 2.000
 > set-option -u -w -t @0 window-size
 > set-option -wu -t @0 @moshpit_size_owner
@@ -152,8 +150,6 @@
 @29 switch prev
 . view %0 release-hold
 . view %1 release-hold
-. view %0 veil
-. view %0 extend 2.000
 . view %0 extend 2.000
 > set-option -u -w -t @1 window-size
 > set-option -wu -t @1 @moshpit_size_owner

@@ -594,6 +594,7 @@ pub struct Controller {
     next_stream: StreamId,
 
     last_client_size: (i64, i64),
+    last_committed_client_cols: Option<i64>,
     client_size_confirmed: bool,
     transport_live: bool,
 
@@ -738,6 +739,7 @@ impl Controller {
             streams: BTreeMap::new(),
             next_stream: 1,
             last_client_size: (80, 24),
+            last_committed_client_cols: None,
             client_size_confirmed: false,
             transport_live: true,
             pending_restore: None,
@@ -939,6 +941,7 @@ impl Controller {
     /// closed, and the stamps dropped.
     pub fn forget_server(&mut self) {
         *self.snap() = Snapshot::default();
+        self.last_committed_client_cols = None;
         self.close_streams_of_dead_panes();
         self.agent_hooks.clear();
         self.notify(Notification::StateChanged);
@@ -1119,6 +1122,7 @@ impl Controller {
     /// first real report still commits.
     pub fn set_initial_client_size(&mut self, cols: i64, rows: i64) {
         self.last_client_size = (cols, rows);
+        self.last_committed_client_cols = None;
         self.client_size_confirmed = false;
     }
 
@@ -1838,6 +1842,7 @@ impl Controller {
             }
             // Without a size tmux suppresses %output to a control client.
             let (cols, rows) = self.last_client_size;
+            self.last_committed_client_cols = Some(cols);
             self.send(format!("refresh-client -C {cols}x{rows}"));
             self.probe_layouts_after_sizing();
             self.read_attach_lease();
@@ -2787,6 +2792,15 @@ impl Controller {
         self.finish_input();
     }
 
+    fn pane_painted_at_current_size(&self, pane: &str) -> bool {
+        self.backfilled_panes.contains(pane)
+            && self
+                .pane_last_capture_rows
+                .get(pane)
+                .is_some_and(|&n| n > 0)
+            && self.pane_grids.get(pane) == Some(&self.last_client_size)
+    }
+
     fn select_window_now(&mut self, window_id: &str) {
         // A manual switch beats a reconnect's restore still on its way.
         self.pending_restore = None;
@@ -2815,9 +2829,11 @@ impl Controller {
             // Point the pane at the new window's right now, veiled until its
             // repaint lands.
             if let Some(pane) = self.first_pane_of(window_id) {
-                self.view(&pane, ViewAction::Veil);
-                let grace = self.cover_grace();
-                self.view(&pane, ViewAction::ExtendCover { seconds: grace });
+                if !self.pane_painted_at_current_size(&pane) {
+                    self.view(&pane, ViewAction::Veil);
+                    let grace = self.cover_grace();
+                    self.view(&pane, ViewAction::ExtendCover { seconds: grace });
+                }
                 self.snap().active_pane_id = Some(pane);
             }
         }
