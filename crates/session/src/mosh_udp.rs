@@ -270,6 +270,7 @@ struct PendingMoshResize {
     cols: u16,
     rows: u16,
     prev_rows: u16,
+    width_changed: bool,
     was_bottom_anchored: bool,
     latest_bottom_row: Option<u16>,
     matched: bool,
@@ -307,21 +308,22 @@ impl ResizeCoalescer {
             return Some(chunk);
         }
         let flushed = self.flush();
-        let prev_rows = self.last_grid.1;
-        let was_bottom_anchored = rows > prev_rows
-            && self
-                .last_bottom_row
-                .is_some_and(|b| b.saturating_add(2) >= prev_rows);
+        let (prev_cols, prev_rows) = self.last_grid;
+        let width_changed = cols != prev_cols;
+        let was_bottom_anchored = self
+            .last_bottom_row
+            .is_some_and(|b| b.saturating_add(2) >= prev_rows);
         self.last_grid = (cols, rows);
         self.pending = Some(PendingMoshResize {
             cols,
             rows,
             prev_rows,
+            width_changed,
             was_bottom_anchored,
             latest_bottom_row: None,
             matched: false,
             matched_at: None,
-            settle_until: now.saturating_add(700),
+            settle_until: now.saturating_add(if width_changed { 900 } else { 700 }),
             buffered: Vec::new(),
             echo_ack: None,
         });
@@ -364,8 +366,18 @@ impl ResizeCoalescer {
             return (!chunk.is_empty()).then_some(chunk);
         }
         pr.latest_bottom_row = bottom_row;
+        let min_gap = (pr.rows / 3).max(4);
+        let collapsed_clear =
+            pr.was_bottom_anchored && pr.rows >= 6 && bottom_row.is_none_or(|b| b <= 1);
+        let missing_bottom_third = pr.was_bottom_anchored
+            && pr.rows >= 12
+            && bottom_row.is_none_or(|b| b.saturating_add(min_gap) < pr.rows);
         let incomplete = bottom_row.is_none()
-            || (pr.was_bottom_anchored && bottom_row.is_some_and(|b| b < pr.prev_rows));
+            || collapsed_clear
+            || missing_bottom_third
+            || (pr.was_bottom_anchored
+                && pr.rows > pr.prev_rows
+                && bottom_row.is_some_and(|b| b < pr.prev_rows));
         if !pr.matched {
             pr.matched = true;
             pr.matched_at = Some(now);
@@ -375,9 +387,10 @@ impl ResizeCoalescer {
             pr.buffered.extend_from_slice(&bytes);
             let matched_at = pr.matched_at.unwrap_or(now);
             let extend = if incomplete { 200 } else { 60 };
+            let max_cap = if pr.width_changed { 800 } else { 600 };
             pr.settle_until = now
                 .saturating_add(extend)
-                .min(matched_at.saturating_add(600));
+                .min(matched_at.saturating_add(max_cap));
         }
         if let Some(ack) = echo_ack {
             pr.echo_ack = Some(ack);
@@ -2152,5 +2165,69 @@ mod tests {
             .expect("complete repaint must release atomically after short settle");
         assert!(settled.apply_deferred_resize);
         assert_eq!(settled.bytes, b"[half-empty][clear-blank][full-46]");
+    }
+
+    #[test]
+    fn resize_coalescer_holds_collapsed_single_row_frame_on_portrait_to_landscape_shrink() {
+        let mut coalescer = ResizeCoalescer::new((69, 50));
+        let initial = coalescer
+            .on_host_frame((69, 50), Some(49), b"portrait-50".to_vec(), None, 900)
+            .expect("initial frame passes through");
+        assert_eq!(initial.bytes, b"portrait-50");
+
+        // Rotate portrait (69x50) -> landscape (120x22).
+        assert_eq!(coalescer.request_resize(120, 22, 1000), None);
+
+        // t=1030: mosh samples an intermediate clear leaving only row 0 ("esc to cancel").
+        assert_eq!(
+            coalescer.on_host_frame((120, 22), Some(0), b"[collapsed-row0]".to_vec(), None, 1030),
+            None
+        );
+        // Must NOT flush at +130ms (t=1160); Wait up to ~350ms for the full landscape repaint.
+        assert_eq!(coalescer.flush_if_due(1160), None);
+
+        // t=1180: full landscape repaint lands (bottom at row 21) -> settle 60ms later at t=1240.
+        assert_eq!(
+            coalescer.on_host_frame((120, 22), Some(21), b"[full-22]".to_vec(), None, 1180),
+            None
+        );
+        assert_eq!(coalescer.flush_if_due(1239), None);
+        let settled = coalescer
+            .flush_if_due(1240)
+            .expect("complete landscape repaint must release atomically after settle");
+        assert!(settled.apply_deferred_resize);
+        assert_eq!(settled.bytes, b"[collapsed-row0][full-22]");
+    }
+
+    #[test]
+    fn resize_coalescer_holds_bottom_third_blank_frame_on_landscape_to_portrait_grow() {
+        let mut coalescer = ResizeCoalescer::new((120, 22));
+        let initial = coalescer
+            .on_host_frame((120, 22), Some(21), b"landscape-22".to_vec(), None, 900)
+            .expect("initial frame passes through");
+        assert_eq!(initial.bytes, b"landscape-22");
+
+        // Rotate landscape (120x22) -> portrait (69x50).
+        assert_eq!(coalescer.request_resize(69, 50, 1000), None);
+
+        // t=1030: intermediate frame draws top 32 rows (0..=31 >= 22), leaving bottom 18 rows black.
+        assert_eq!(
+            coalescer.on_host_frame((69, 50), Some(31), b"[partial-32]".to_vec(), None, 1030),
+            None
+        );
+        // Must NOT flush at +130ms (t=1160).
+        assert_eq!(coalescer.flush_if_due(1160), None);
+
+        // t=1180: full portrait repaint with bottom footer at row 49 lands -> flush at t=1240.
+        assert_eq!(
+            coalescer.on_host_frame((69, 50), Some(49), b"[full-50]".to_vec(), None, 1180),
+            None
+        );
+        assert_eq!(coalescer.flush_if_due(1239), None);
+        let settled = coalescer
+            .flush_if_due(1240)
+            .expect("complete portrait repaint must release atomically after settle");
+        assert!(settled.apply_deferred_resize);
+        assert_eq!(settled.bytes, b"[partial-32][full-50]");
     }
 }

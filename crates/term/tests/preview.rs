@@ -398,3 +398,69 @@ fn partial_bottom_redraw_on_full_screen_is_held_briefly_until_complete() {
     assert_eq!(row_str(&shortened.changed[4]), "next top 5");
     assert_eq!(row_str(&shortened.changed[15]), "");
 }
+
+#[test]
+fn width_reflow_preview_skips_duplicated_mosh_history() {
+    // Mosh landscape (120x22) -> portrait (69x50): repeated full-screen redraws in
+    // scrollback must not produce duplicated replies or status bars when reflowing.
+    let mut term = Terminal::new(120, 22, Options::default());
+    let rule = "-".repeat(120);
+    let status = format!("esc to cancel{}auto · Model", " ".repeat(90));
+    let frame = [
+        "line 1: unique conversation intro".to_owned(),
+        "line 2: shared reply paragraph".to_owned(),
+        "line 3: verification result OK".to_owned(),
+        rule.clone(),
+        "> input prompt".to_owned(),
+        rule,
+        status,
+    ];
+    for _ in 0..2 {
+        term.feed(b"\x1b[2J\x1b[H");
+        for (idx, row) in frame.iter().enumerate() {
+            if idx > 0 {
+                term.feed(b"\r\n");
+            }
+            term.feed(row.as_bytes());
+        }
+        // Push screen copy into scrollback via newlines before next full-screen redraw.
+        for _ in 0..15 {
+            term.feed(b"\r\n");
+        }
+        term.feed(b"\x1b[2J\x1b[H");
+        for (idx, row) in frame.iter().enumerate() {
+            if idx > 0 {
+                term.feed(b"\r\n");
+            }
+            term.feed(row.as_bytes());
+        }
+    }
+    let _ = term.frame();
+
+    term.set_preview_size(69, 50);
+    let preview = term.frame();
+    let lines: Vec<String> = preview.changed.iter().map(row_str).collect();
+    let joined = lines.join("\n");
+    let status_hits = lines.iter().filter(|l| l.contains("esc to cancel")).count();
+    let reply_hits = lines
+        .iter()
+        .filter(|l| l.contains("verification result OK"))
+        .count();
+    assert_eq!(
+        status_hits, 1,
+        "status bar must appear only once in reflow preview, got {status_hits}:\n{joined}"
+    );
+    assert_eq!(
+        reply_hits, 1,
+        "reply text must appear only once in reflow preview, got {reply_hits}:\n{joined}"
+    );
+    assert!(
+        lines
+            .iter()
+            .rev()
+            .take(2)
+            .any(|l| l.contains("esc to cancel"))
+            && lines.last().is_some_and(|l| l.contains("auto · Model")),
+        "rule-split footer must anchor at bottom of portrait preview:\n{joined}"
+    );
+}

@@ -2792,6 +2792,15 @@ impl Controller {
         self.finish_input();
     }
 
+    fn pane_painted_at_current_size(&self, pane: &str) -> bool {
+        self.backfilled_panes.contains(pane)
+            && self
+                .pane_last_capture_rows
+                .get(pane)
+                .is_some_and(|&n| n > 0)
+            && self.pane_grids.get(pane) == Some(&self.last_client_size)
+    }
+
     fn select_window_now(&mut self, window_id: &str) {
         // A manual switch beats a reconnect's restore still on its way.
         self.pending_restore = None;
@@ -2820,9 +2829,11 @@ impl Controller {
             // Point the pane at the new window's right now, veiled until its
             // repaint lands.
             if let Some(pane) = self.first_pane_of(window_id) {
-                self.view(&pane, ViewAction::Veil);
-                let grace = self.cover_grace();
-                self.view(&pane, ViewAction::ExtendCover { seconds: grace });
+                if !self.pane_painted_at_current_size(&pane) {
+                    self.view(&pane, ViewAction::Veil);
+                    let grace = self.cover_grace();
+                    self.view(&pane, ViewAction::ExtendCover { seconds: grace });
+                }
                 self.snap().active_pane_id = Some(pane);
             }
         }

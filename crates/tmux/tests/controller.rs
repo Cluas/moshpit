@@ -2149,3 +2149,72 @@ fn fresh_attach_and_manual_refresh_veil_the_active_pane() {
         refresh_views
     );
 }
+
+#[test]
+fn select_window_skips_veil_when_pane_already_painted_at_current_size() {
+    let mut rig = attached_at(70, 35);
+    rig.respond(Box::new(|cmd, _| {
+        if cmd.starts_with("capture-pane -p -e -t %") {
+            ok(["line 1", "line 2", "line 3"])
+        } else if cmd.starts_with("display-message -p -t %") {
+            ok(["0 0 0 0"])
+        } else {
+            None
+        }
+    }));
+    discover(&mut rig, TWO_WINDOWS);
+    rig.settle();
+
+    // First visit to @1: %1 is not yet backfilled/captured at 70x35 -> must veil.
+    let before_first = rig.view_actions("%1").len();
+    rig.with(|c, now| c.select_window("@1", now));
+    assert!(
+        rig.view_actions("%1")[before_first..]
+            .iter()
+            .any(|a| matches!(a, ViewAction::Veil)),
+        "first visit to unvisited window @1 should veil while loading"
+    );
+    rig.settle();
+
+    // Switching back to @0 at the same 70x35 grid: %0 already has its painted screen -> no Veil,
+    // just silent background resync.
+    let before_return = rig.view_actions("%0").len();
+    let cmd_base = rig.commands.len();
+    rig.with(|c, now| c.select_window("@0", now));
+    let return_views = &rig.view_actions("%0")[before_return..];
+    assert!(
+        !return_views
+            .iter()
+            .any(|a| matches!(a, ViewAction::Veil | ViewAction::VeilUnlessCovered)),
+        "switching back to already-painted %0 at matching size must not flash black veil: {return_views:?}"
+    );
+    assert!(
+        rig.since(cmd_base)
+            .iter()
+            .any(|c| c == "select-window -t @0"),
+        "expected select-window -t @0 command"
+    );
+    assert!(
+        rig.since(cmd_base)
+            .iter()
+            .any(|c| c.starts_with("capture-pane -p -e -t %0")),
+        "expected silent background capture-pane resync for %0"
+    );
+    rig.settle();
+
+    // After resizing (e.g. rotating to landscape 120x22), switching to @1 whose grid is still 70x35
+    // must veil because %1 needs a resize + repaint.
+    rig.with(|c, now| {
+        c.view_grid("%0", 120, 22, now);
+    });
+    rig.wait(60);
+    rig.settle();
+    let before_rotated = rig.view_actions("%1").len();
+    rig.with(|c, now| c.select_window("@1", now));
+    assert!(
+        rig.view_actions("%1")[before_rotated..]
+            .iter()
+            .any(|a| matches!(a, ViewAction::Veil)),
+        "switching to @1 after client size changed must veil until resized capture lands"
+    );
+}

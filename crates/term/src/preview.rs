@@ -308,7 +308,7 @@ fn detect_split(
     None
 }
 
-fn row_trimmed_text(row: &FrameRow) -> String {
+fn row_normalized_text(row: &FrameRow) -> String {
     let mut s = String::new();
     for cell in &row.cells {
         if (cell.flags & cell_flags::SPACER) != 0 {
@@ -318,7 +318,7 @@ fn row_trimmed_text(row: &FrameRow) -> String {
             s.push(ch);
         }
     }
-    s.trim().to_owned()
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn history_duplicates_screen(
@@ -326,25 +326,30 @@ fn history_duplicates_screen(
     history_above: &[FrameRow],
     default_bg: u32,
 ) -> bool {
-    let candidates: Vec<String> = src
+    let visible_lines: Vec<String> = src
         .iter()
-        .rev()
         .filter(|row| {
             !is_row_blank(row, default_bg) && is_horizontal_rule(row, default_bg).is_none()
         })
-        .map(row_trimmed_text)
+        .map(row_normalized_text)
         .filter(|text| text.chars().count() >= 8)
-        .take(3)
         .collect();
-    let Some(last_line) = candidates.first() else {
+    let Some(last_line) = visible_lines.last() else {
         return false;
     };
+    let mut candidates: Vec<&String> = visible_lines.iter().rev().take(3).collect();
+    if visible_lines.len() > 3 {
+        let mid_end = visible_lines.len() - 3;
+        for line in visible_lines[..mid_end].iter().take(2) {
+            candidates.push(line);
+        }
+    }
     let history_lines: Vec<String> = history_above
         .iter()
         .filter(|row| {
             !is_row_blank(row, default_bg) && is_horizontal_rule(row, default_bg).is_none()
         })
-        .map(row_trimmed_text)
+        .map(row_normalized_text)
         .filter(|text| text.chars().count() >= 8)
         .collect();
     if history_lines.iter().any(|h| h == last_line) {
@@ -352,7 +357,7 @@ fn history_duplicates_screen(
     }
     let matches = candidates
         .iter()
-        .filter(|c| history_lines.iter().any(|h| h == *c))
+        .filter(|c| history_lines.iter().any(|h| h == **c))
         .count();
     matches >= 2
 }
@@ -655,6 +660,68 @@ fn assemble_split(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn reflow_split(
+    src: &[FrameRow],
+    split: SplitLayout,
+    dst_cols: usize,
+    dst_rows: usize,
+    cursor: CursorView,
+    cursor_row: Option<usize>,
+    default_bg: u32,
+    blank: DrawCell,
+) -> (Vec<FrameRow>, CursorView) {
+    let top_slice = &src[..=split.top_end];
+    let footer_slice = &src[split.footer_start..=split.footer_end];
+    let top_cursor = cursor_row.filter(|&r| r <= split.top_end);
+    let footer_cursor = cursor_row
+        .filter(|&r| r >= split.footer_start && r <= split.footer_end)
+        .map(|r| r - split.footer_start);
+
+    let (mut reflowed_top, top_mapped) = reflow_slice(
+        top_slice,
+        dst_cols,
+        default_bg,
+        blank,
+        top_cursor.map(|r| (r, cursor.col as usize)),
+    );
+    let (reflowed_footer, footer_mapped) = reflow_slice(
+        footer_slice,
+        dst_cols,
+        default_bg,
+        blank,
+        footer_cursor.map(|r| (r, cursor.col as usize)),
+    );
+
+    let footer_len = reflowed_footer.len().min(dst_rows);
+    let footer_take_start = reflowed_footer.len() - footer_len;
+    let top_budget = dst_rows.saturating_sub(footer_len);
+    let top_start = reflowed_top.len().saturating_sub(top_budget);
+
+    let mut out = Vec::with_capacity(dst_rows);
+    out.extend(reflowed_top.drain(top_start..));
+    while out.len() < top_budget {
+        out.push(empty_row(out.len() as u16, dst_cols, blank));
+    }
+    out.extend(reflowed_footer.into_iter().skip(footer_take_start));
+
+    let mapped = match (top_mapped, footer_mapped) {
+        (Some((r, c)), _) => r
+            .checked_sub(top_start)
+            .filter(|&nr| nr < top_budget)
+            .map(|nr| (nr, c)),
+        (_, Some((r, c))) => r
+            .checked_sub(footer_take_start)
+            .map(|nr| (top_budget + nr, c)),
+        (None, None) => None,
+    };
+    let mapped_cursor = match mapped {
+        Some((r, c)) => map_cursor(cursor, c, Some(r), dst_rows),
+        None => map_cursor(cursor, 0, None, dst_rows),
+    };
+    (out, mapped_cursor)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn project_reflowed(
     src: &[FrameRow],
     history_above: &[FrameRow],
@@ -666,55 +733,19 @@ fn project_reflowed(
     blank: DrawCell,
 ) -> (Vec<FrameRow>, CursorView) {
     if let Some(split) = detect_split(src, cursor_row, dst_rows, default_bg) {
-        let top_slice = &src[..=split.top_end];
-        let footer_slice = &src[split.footer_start..=split.footer_end];
-        let top_cursor = cursor_row.filter(|&r| r <= split.top_end);
-        let footer_cursor = cursor_row
-            .filter(|&r| r >= split.footer_start && r <= split.footer_end)
-            .map(|r| r - split.footer_start);
-
-        let (mut reflowed_top, top_mapped) = reflow_slice(
-            top_slice,
-            dst_cols,
-            default_bg,
-            blank,
-            top_cursor.map(|r| (r, cursor.col as usize)),
+        return reflow_split(
+            src, split, dst_cols, dst_rows, cursor, cursor_row, default_bg, blank,
         );
-        let (reflowed_footer, footer_mapped) = reflow_slice(
-            footer_slice,
-            dst_cols,
-            default_bg,
-            blank,
-            footer_cursor.map(|r| (r, cursor.col as usize)),
+    }
+
+    let duplicated_history =
+        !history_above.is_empty() && history_duplicates_screen(src, history_above, default_bg);
+    if duplicated_history
+        && let Some(split) = detect_rule_split(src, cursor_row, dst_rows, default_bg)
+    {
+        return reflow_split(
+            src, split, dst_cols, dst_rows, cursor, cursor_row, default_bg, blank,
         );
-
-        let footer_len = reflowed_footer.len().min(dst_rows);
-        let footer_take_start = reflowed_footer.len() - footer_len;
-        let top_budget = dst_rows.saturating_sub(footer_len);
-        let top_start = reflowed_top.len().saturating_sub(top_budget);
-
-        let mut out = Vec::with_capacity(dst_rows);
-        out.extend(reflowed_top.drain(top_start..));
-        while out.len() < top_budget {
-            out.push(empty_row(out.len() as u16, dst_cols, blank));
-        }
-        out.extend(reflowed_footer.into_iter().skip(footer_take_start));
-
-        let mapped = match (top_mapped, footer_mapped) {
-            (Some((r, c)), _) => r
-                .checked_sub(top_start)
-                .filter(|&nr| nr < top_budget)
-                .map(|nr| (nr, c)),
-            (_, Some((r, c))) => r
-                .checked_sub(footer_take_start)
-                .map(|nr| (top_budget + nr, c)),
-            (None, None) => None,
-        };
-        let mapped_cursor = match mapped {
-            Some((r, c)) => map_cursor(cursor, c, Some(r), dst_rows),
-            None => map_cursor(cursor, 0, None, dst_rows),
-        };
-        return (out, mapped_cursor);
     }
 
     // Trim trailing blank lines at bottom of viewport so reflow doesn't push real text above.
@@ -728,13 +759,18 @@ fn project_reflowed(
         (None, None) => 0,
     };
 
-    let mut combined = Vec::with_capacity(history_above.len() + view_end);
-    combined.extend_from_slice(history_above);
+    let effective_history = if duplicated_history {
+        &[]
+    } else {
+        history_above
+    };
+    let mut combined = Vec::with_capacity(effective_history.len() + view_end);
+    combined.extend_from_slice(effective_history);
     combined.extend_from_slice(&src[..view_end.min(src.len())]);
 
     let anchor = cursor_row
         .filter(|&r| r < view_end)
-        .map(|r| (history_above.len() + r, cursor.col as usize));
+        .map(|r| (effective_history.len() + r, cursor.col as usize));
     let (mut reflowed, mapped) = reflow_slice(&combined, dst_cols, default_bg, blank, anchor);
 
     let start = reflowed.len().saturating_sub(dst_rows);
