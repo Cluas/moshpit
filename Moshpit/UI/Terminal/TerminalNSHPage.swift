@@ -1092,12 +1092,12 @@ final class TerminalKeyboardInsetMonitor {
     private var lastScreenFrame: CGRect?
     private var keyboardVisible = false
     private var lastRotationAt: CFTimeInterval = 0
-    private let hostProvider: () -> UIView?
+    private let hostProvider: (@MainActor () -> UIView?)?
     private let onInsetChange: (Double?) -> Void
 
     init(
         surface: UIView,
-        hostProvider: @escaping () -> UIView? = { NSHKeyboardAlign.keyboardHost() },
+        hostProvider: (@MainActor () -> UIView?)? = nil,
         onInsetChange: @escaping (Double?) -> Void
     ) {
         self.surface = surface
@@ -1220,7 +1220,12 @@ final class TerminalKeyboardInsetMonitor {
 
     private func reconcileOverlap(allowFallback: Bool = true) {
         guard let surface else { return }
-        if let host = hostProvider(),
+        let detectedHost: UIView? = if let hostProvider {
+            hostProvider()
+        } else {
+            NSHKeyboardAlign.keyboardHost()
+        }
+        if let host = detectedHost,
            !host.isHidden, host.alpha > 0.01,
            host.window?.isHidden == false,
            let space = host.window?.screen.coordinateSpace {
