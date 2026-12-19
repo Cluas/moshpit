@@ -131,10 +131,10 @@ pub const PUBLISH: Duration = Duration::from_millis(16);
 /// size so incoming remote repaint bytes land in the same published frame.
 pub const RESIZE_HOLD: Duration = Duration::from_millis(250);
 
-/// Maximum time to hold a sudden transition from dense content to all-blank
-/// or single-row collapsed clear (e.g. `\x1b[2J` mid-redraw sampled over SSH
-/// or mosh) so an immediate replacement frame skips the black flash without
-/// dropping bytes.
+/// Maximum time to hold a sudden transition from dense content to an
+/// all-blank or sparse 1–2 row collapsed clear (e.g. `\x1b[2J` mid-redraw
+/// sampled over SSH or mosh) so an immediate replacement frame skips the black
+/// flash without dropping bytes.
 pub const BLANK_HOLD: Duration = Duration::from_millis(120);
 
 /// Maximum time to hold a partial top-only redraw on a previously bottom-filled
@@ -142,7 +142,9 @@ pub const BLANK_HOLD: Duration = Duration::from_millis(120);
 pub const PARTIAL_REDRAW_HOLD: Duration = Duration::from_millis(60);
 
 fn is_collapsed_clear(prev_rows: usize, curr_rows: usize) -> bool {
-    (prev_rows > 0 && curr_rows == 0) || (prev_rows >= 4 && curr_rows <= 1)
+    (prev_rows > 0 && curr_rows == 0)
+        || (prev_rows >= 4 && curr_rows <= 1)
+        || (prev_rows >= 6 && curr_rows <= 2)
 }
 
 fn is_partial_bottom_redraw(

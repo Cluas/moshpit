@@ -464,3 +464,57 @@ fn width_reflow_preview_skips_duplicated_mosh_history() {
         "rule-split footer must anchor at bottom of portrait preview:\n{joined}"
     );
 }
+
+#[test]
+fn two_row_collapsed_clear_is_held_briefly_until_repaint_lands() {
+    let (pane, wakes) = open_local_pane(40, 22);
+    let initial_lines: Vec<String> = (1..=12).map(|i| format!("initial line {i}")).collect();
+    pane.push(initial_lines.join("\r\n").as_bytes());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while wakes.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < deadline, "initial frame never published");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let _ = pane.frame();
+    while pane.take_published().is_some() {}
+
+    // Clear screen leaving 2 top rows (`auto · Model` + `? for shortcuts`) and 20 blank rows.
+    let wakes_before = wakes.load(Ordering::SeqCst);
+    pane.push(b"\x1b[2J\x1b[Hauto \xc2\xb7 Model\r\n? for shortcuts");
+    std::thread::sleep(Duration::from_millis(30));
+    assert_eq!(
+        wakes.load(Ordering::SeqCst),
+        wakes_before,
+        "collapsed 2-row clear frame must be held briefly rather than flashing mostly black"
+    );
+
+    // Full replacement repaint publishes immediately.
+    pane.push(b"\x1b[3;1Hlandscape row 3\r\nlandscape row 4\r\nlandscape row 5");
+    let repaint_deadline = Instant::now() + Duration::from_secs(5);
+    while wakes.load(Ordering::SeqCst) == wakes_before {
+        assert!(
+            Instant::now() < repaint_deadline,
+            "repainted frame never published"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let repainted = pane.frame();
+    while pane.take_published().is_some() {}
+    assert_eq!(row_str(&repainted.changed[2]), "landscape row 3");
+
+    // Standalone 2-row clear with no follow-up output still publishes once BLANK_HOLD expires.
+    let wakes_before_idle = wakes.load(Ordering::SeqCst);
+    pane.push(b"\x1b[2J\x1b[Hauto \xc2\xb7 Model\r\n? for shortcuts");
+    let clear_deadline = Instant::now() + Duration::from_secs(2);
+    while wakes.load(Ordering::SeqCst) == wakes_before_idle {
+        assert!(
+            Instant::now() < clear_deadline,
+            "standalone 2-row clear never published after BLANK_HOLD"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let cleared = pane.frame();
+    assert_eq!(row_str(&cleared.changed[0]), "auto · Model");
+    assert_eq!(row_str(&cleared.changed[1]), "? for shortcuts");
+    assert_eq!(row_str(&cleared.changed[2]), "");
+}
