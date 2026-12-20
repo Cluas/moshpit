@@ -107,13 +107,29 @@ jobs:
       # The newest stable Xcode 27 that isn't a beta or release candidate (a
       # beta or RC may come without its simulator runtime or hang simulator
       # capture: 43822605849's iPhone 1 got 27.3 beta, and 27.3 RC stalled
-      # all shoot jobs for 90m), and a simulator to build for. The shoot jobs
-      # select the same Xcode.
+      # all shoot jobs for 90m; runner images also symlink
+      # Xcode_27.3.0.app -> Xcode_27.3_Release_Candidate.app, so resolve
+      # symlinks before filtering), and a simulator to build for. The shoot
+      # jobs select the same Xcode.
       - name: Select Xcode
         id: xcode
         run: |
-          XCODE=$(printf '%s\n' /Applications/Xcode_27*.app | grep -ivE 'beta|release_candidate' | sort -V | tail -1 || true)
-          [ -d "$XCODE" ] || XCODE=/Applications/Xcode.app
+          ls -ld /Applications/Xcode* || true
+          XCODE=$(python3 -I -c '
+          import glob, os, re
+          bad = re.compile(r"(?:beta|release_candidate|[_.-]rc(?:[_.\d]|$))", re.I)
+          stable = {}
+          for path in glob.glob("/Applications/Xcode_27*.app"):
+              real = os.path.realpath(path)
+              if os.path.isdir(real) and not bad.search(path + "\n" + real):
+                  ver = tuple(int(n) for n in re.findall(r"\d+", os.path.basename(real)))
+                  stable[real] = ver
+          if stable:
+              print(max(stable.items(), key=lambda kv: (kv[1], kv[0]))[0])
+          else:
+              print(os.path.realpath("/Applications/Xcode.app"))
+          ')
+          echo "Selected Xcode: $XCODE"
           sudo xcode-select -s "$XCODE/Contents/Developer"
           xcodebuild -version
           echo "xcode=$(basename "$XCODE")" >> "$GITHUB_OUTPUT"
@@ -209,19 +225,33 @@ jobs:
         uses: actions/checkout@v7
 
       # The build's Xcode, for its simulators and test runner. A runner image
-      # without it gets its newest stable Xcode 27 that isn't a beta or
-      # release candidate, and ci-capture.sh stops at once if that Xcode can't
-      # run the simulator.
+      # without it gets its newest stable Xcode 27 (resolving symlinks so
+      # Xcode_27.3.0.app -> Xcode_27.3_Release_Candidate.app is still excluded),
+      # and ci-capture.sh stops at once if that Xcode can't run the simulator.
       - name: Select Xcode
         env:
           BUILD_XCODE: ${{ needs.build.outputs.xcode }}
         run: |
+          ls -ld /Applications/Xcode* || true
           XCODE="/Applications/$BUILD_XCODE"
           if [ -z "$BUILD_XCODE" ] || [ ! -d "$XCODE" ]; then
-            XCODE=$(printf '%s\n' /Applications/Xcode_27*.app | grep -ivE 'beta|release_candidate' | sort -V | tail -1 || true)
-            [ -d "$XCODE" ] || XCODE=/Applications/Xcode.app
+            XCODE=$(python3 -I -c '
+          import glob, os, re
+          bad = re.compile(r"(?:beta|release_candidate|[_.-]rc(?:[_.\d]|$))", re.I)
+          stable = {}
+          for path in glob.glob("/Applications/Xcode_27*.app"):
+              real = os.path.realpath(path)
+              if os.path.isdir(real) and not bad.search(path + "\n" + real):
+                  ver = tuple(int(n) for n in re.findall(r"\d+", os.path.basename(real)))
+                  stable[real] = ver
+          if stable:
+              print(max(stable.items(), key=lambda kv: (kv[1], kv[0]))[0])
+          else:
+              print(os.path.realpath("/Applications/Xcode.app"))
+          ')
             echo "::warning::this runner has no ${BUILD_XCODE:-Xcode from the build}; using $(basename "$XCODE")"
           fi
+          echo "Selected Xcode: $XCODE"
           sudo xcode-select -s "$XCODE/Contents/Developer"
           xcodebuild -version
 
