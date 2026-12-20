@@ -340,14 +340,14 @@ final class TerminalHostContainer: UIView {
             || abs(terminalView.frame.size.height - bounds.size.height) > 0.5
         if deferredResize == nil && !surface.isPreviewingResize
             && (misaligned || bounds.size != authoritativeSize) {
-            commitAuthoritative(bounds)
+            commitAuthoritative(bounds, preservePositionAnimation: false)
         } else {
             setNeedsLayout()
             layoutIfNeeded()
         }
     }
 
-    private func commitAuthoritative(_ target: CGRect) {
+    private func commitAuthoritative(_ target: CGRect, preservePositionAnimation: Bool? = nil) {
         guard let surface, let terminalView = hostedView else { return }
         rotationCommit?.cancel()
         rotationCommit = nil
@@ -356,7 +356,13 @@ final class TerminalHostContainer: UIView {
         keyboardSlideTargetHeight = nil
         surface.clearAwaitingAuthoritativeSize()
         clearEarlyCommitSnapshot()
-        let preservePos = surface.bounds.size == target.size
+        let originAligned = abs(surface.frame.origin.x - target.origin.x) <= 0.5
+            && abs(surface.frame.origin.y - target.origin.y) <= 0.5
+        let animatingPosition = surface.layer.animation(forKey: "position") != nil
+            || UIView.inheritedAnimationDuration > 0
+        let preservePos = preservePositionAnimation ?? (
+            surface.bounds.size == target.size && (originAligned || animatingPosition)
+        )
         surface.commitAuthoritativeFrame(target, preservePositionAnimation: preservePos)
         authoritativeSize = target.size
         onTerminalLaidOut?(terminalView)
