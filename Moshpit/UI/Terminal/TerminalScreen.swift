@@ -563,6 +563,8 @@ struct TerminalScreen: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 refreshClipboardHasImage()
+                active?.coordinator.reconcileOnForeground()
+                typingCoordinator?.reconcileOnForeground()
                 // Foreground return can land with stale keyboard-avoidance
                 // geometry (an IME was up when the app left; iOS restores the
                 // scene before the keyboard story settles) — reported on
@@ -570,8 +572,8 @@ struct TerminalScreen: View {
                 // layout against the CURRENT bounds for both plain SSH and
                 // active tmux panes once things settle (P1-6).
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                    active?.coordinator.hostContainer?.setNeedsLayout()
-                    typingCoordinator?.hostContainer?.setNeedsLayout()
+                    active?.coordinator.reconcileOnForeground()
+                    typingCoordinator?.reconcileOnForeground()
                 }
             }
         }

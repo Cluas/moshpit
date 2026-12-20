@@ -324,7 +324,30 @@ final class TerminalHostContainer: UIView {
     /// container.
     var onTerminalLaidOut: ((UIView) -> Void)?
 
-    private func commitAuthoritative(_ target: CGRect) {
+    func reconcileOnForeground() {
+        guard let surface, let terminalView = hostedView, !geometryHeld else { return }
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        if frameLocked {
+            frameLocked = false
+        }
+        if earlyCommitSnapshot != nil || awaitingAuthoritativeFrame {
+            surface.clearAwaitingAuthoritativeSize(redraw: true)
+            clearEarlyCommitSnapshot()
+        }
+        let misaligned = abs(terminalView.frame.origin.x - bounds.origin.x) > 0.5
+            || abs(terminalView.frame.origin.y - bounds.origin.y) > 0.5
+            || abs(terminalView.frame.size.width - bounds.size.width) > 0.5
+            || abs(terminalView.frame.size.height - bounds.size.height) > 0.5
+        if deferredResize == nil && !surface.isPreviewingResize
+            && (misaligned || bounds.size != authoritativeSize) {
+            commitAuthoritative(bounds, preservePositionAnimation: false)
+        } else {
+            setNeedsLayout()
+            layoutIfNeeded()
+        }
+    }
+
+    private func commitAuthoritative(_ target: CGRect, preservePositionAnimation: Bool? = nil) {
         guard let surface, let terminalView = hostedView else { return }
         rotationCommit?.cancel()
         rotationCommit = nil
@@ -333,7 +356,13 @@ final class TerminalHostContainer: UIView {
         keyboardSlideTargetHeight = nil
         surface.clearAwaitingAuthoritativeSize()
         clearEarlyCommitSnapshot()
-        let preservePos = surface.bounds.size == target.size
+        let originAligned = abs(surface.frame.origin.x - target.origin.x) <= 0.5
+            && abs(surface.frame.origin.y - target.origin.y) <= 0.5
+        let animatingPosition = surface.layer.animation(forKey: "position") != nil
+            || UIView.inheritedAnimationDuration > 0
+        let preservePos = preservePositionAnimation ?? (
+            surface.bounds.size == target.size && (originAligned || animatingPosition)
+        )
         surface.commitAuthoritativeFrame(target, preservePositionAnimation: preservePos)
         authoritativeSize = target.size
         onTerminalLaidOut?(terminalView)
@@ -349,6 +378,10 @@ final class TerminalHostContainer: UIView {
 
         let grid = TerminalCellGeometry.grid(for: bounds.size, cell: surface.cellSize)
         let changed = bounds.size != authoritativeSize || surface.isPreviewingResize
+        let frameMisaligned = abs(terminalView.frame.origin.x - bounds.origin.x) > 0.5
+            || abs(terminalView.frame.origin.y - bounds.origin.y) > 0.5
+            || abs(terminalView.frame.size.width - bounds.size.width) > 0.5
+            || abs(terminalView.frame.size.height - bounds.size.height) > 0.5
         let sameDeferred = deferredGrid.map { $0.0 == grid.cols && $0.1 == grid.rows } ?? false
 
         if frameLocked {
@@ -433,6 +466,9 @@ final class TerminalHostContainer: UIView {
         }
 
         if !changed {
+            if frameMisaligned {
+                surface.commitAuthoritativeFrame(bounds)
+            }
             onTerminalLaidOut?(terminalView)
             return
         }
@@ -1249,6 +1285,16 @@ enum CoreTerminalHost {
             hostContainer.frameLocked = false
             // Settle immediately rather than waiting for the next layout pass.
             hostContainer.layoutIfNeeded()
+        }
+
+        /// Re-aligns host and terminal geometry after returning from the background
+        /// so stale keyboard push offsets or suspended transitions cannot leave a
+        /// black gap at the bottom of the screen.
+        func reconcileOnForeground() {
+            if hostContainer?.frameLocked == true {
+                finishUnlockFrame()
+            }
+            hostContainer?.reconcileOnForeground()
         }
 
         private func mountTransitionCover(on tv: UIView) {

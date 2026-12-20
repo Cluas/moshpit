@@ -1080,20 +1080,28 @@ extension RustTmuxController: PaneSnapshotting {}
 extension RustHerdrController: PaneSnapshotting {}
 
 /// Measures actual keyboard overlap against the NSH surface on `didChangeFrame`,
-/// `didHide`, and geometry/orientation changes. Normal keyboard show/hide keeps
-/// `nil` so NSH's native `LayoutCurve::Keyboard` spring remains untouched.
+/// `didHide`, foreground return, and geometry/orientation changes. Normal keyboard
+/// show/hide keeps `nil` so NSH's native `LayoutCurve::Keyboard` spring remains
+/// untouched.
 @MainActor
 final class TerminalKeyboardInsetMonitor {
     private weak var surface: UIView?
     private nonisolated(unsafe) var tokens: [NSObjectProtocol] = []
     private nonisolated(unsafe) var settleTask: DispatchWorkItem?
+    private nonisolated(unsafe) var foregroundTasks: [DispatchWorkItem] = []
     private var lastScreenFrame: CGRect?
     private var keyboardVisible = false
     private var lastRotationAt: CFTimeInterval = 0
+    private let hostProvider: (@MainActor () -> UIView?)?
     private let onInsetChange: (Double?) -> Void
 
-    init(surface: UIView, onInsetChange: @escaping (Double?) -> Void) {
+    init(
+        surface: UIView,
+        hostProvider: (@MainActor () -> UIView?)? = nil,
+        onInsetChange: @escaping (Double?) -> Void
+    ) {
         self.surface = surface
+        self.hostProvider = hostProvider
         self.onInsetChange = onInsetChange
         let center = NotificationCenter.default
         tokens.append(center.addObserver(
@@ -1116,13 +1124,24 @@ final class TerminalKeyboardInsetMonitor {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.handleDidHide() }
         })
+        tokens.append(center.addObserver(
+            forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.noteAppBecameActive() }
+        })
     }
 
     deinit {
         settleTask?.cancel()
+        for task in foregroundTasks { task.cancel() }
         for token in tokens {
             NotificationCenter.default.removeObserver(token)
         }
+    }
+
+    private func cancelForegroundTasks() {
+        for task in foregroundTasks { task.cancel() }
+        foregroundTasks.removeAll()
     }
 
     /// Overlap (in points) of a screen-coordinate keyboard frame with `surface`.
@@ -1136,6 +1155,7 @@ final class TerminalKeyboardInsetMonitor {
     }
 
     private func handleWillChange(_ note: Notification) {
+        cancelForegroundTasks()
         let wasVisible = keyboardVisible
         var isShowing = false
         if let end = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue {
@@ -1162,12 +1182,14 @@ final class TerminalKeyboardInsetMonitor {
     }
 
     private func handleWillHide() {
+        cancelForegroundTasks()
         if CACurrentMediaTime() - lastRotationAt > 0.6 {
             onInsetChange(nil)
         }
     }
 
     private func handleDidHide() {
+        cancelForegroundTasks()
         keyboardVisible = false
         lastScreenFrame = nil
         onInsetChange(nil)
@@ -1184,20 +1206,53 @@ final class TerminalKeyboardInsetMonitor {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
     }
 
-    private func reconcileOverlap() {
-        guard let surface else { return }
-        guard keyboardVisible else {
-            onInsetChange(0)
-            return
+    func noteAppBecameActive() {
+        cancelForegroundTasks()
+        reconcileOverlap(allowFallback: false)
+        for delay in [0.15, 0.5] {
+            let work = DispatchWorkItem { [weak self] in
+                MainActor.assumeIsolated { self?.reconcileOverlap(allowFallback: false) }
+            }
+            foregroundTasks.append(work)
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
         }
-        if let host = NSHKeyboardAlign.keyboardHost(),
+    }
+
+    private func reconcileOverlap(allowFallback: Bool = true) {
+        guard let surface else { return }
+        let detectedHost: UIView? = if let hostProvider {
+            hostProvider()
+        } else {
+            NSHKeyboardAlign.keyboardHost()
+        }
+        if let host = detectedHost,
+           !host.isHidden, host.alpha > 0.01,
+           host.window?.isHidden == false,
            let space = host.window?.screen.coordinateSpace {
             let screenFrame = host.convert(host.bounds, to: space)
             let measured = Self.overlap(screenFrame: screenFrame, in: surface)
-            onInsetChange(Double(measured))
-        } else if let lastScreenFrame {
-            let measured = Self.overlap(screenFrame: lastScreenFrame, in: surface)
-            onInsetChange(Double(measured))
+            keyboardVisible = measured > 1
+            if !keyboardVisible {
+                lastScreenFrame = nil
+                onInsetChange(0)
+            } else {
+                onInsetChange(Double(measured))
+            }
+            return
         }
+        if allowFallback, keyboardVisible, let lastScreenFrame {
+            let measured = Self.overlap(screenFrame: lastScreenFrame, in: surface)
+            if measured <= 1 {
+                keyboardVisible = false
+                self.lastScreenFrame = nil
+                onInsetChange(0)
+            } else {
+                onInsetChange(Double(measured))
+            }
+            return
+        }
+        keyboardVisible = false
+        lastScreenFrame = nil
+        onInsetChange(0)
     }
 }

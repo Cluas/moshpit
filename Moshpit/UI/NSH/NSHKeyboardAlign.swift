@@ -122,9 +122,11 @@ final class NSHKeyboardAlign {
         for scene in UIApplication.shared.connectedScenes {
             guard let scene = scene as? UIWindowScene else { continue }
             for window in scene.windows {
+                guard !window.isHidden, window.alpha > 0.01 else { continue }
                 let name = String(describing: type(of: window))
                 guard name.contains("Keyboard") || name.contains("TextEffects") else { continue }
-                if let host = find("InputSetHostView", in: window), host.bounds.height > 50 { return host }
+                if let host = find("InputSetHostView", in: window),
+                   !host.isHidden, host.alpha > 0.01, host.bounds.height > 50 { return host }
             }
         }
         return nil

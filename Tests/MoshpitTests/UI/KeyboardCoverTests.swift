@@ -386,4 +386,61 @@ struct KeyboardCoverTests {
         #expect(!pendingAfterApply)
         #expect(finalRows == rowCount)
     }
+
+    @Test("Foreground reconcile restores stale keyboard push offset even when bounds match authoritativeSize")
+    func foregroundReconcileRestoresMisalignedFrameWhenBoundsMatchAuthoritativeSize() {
+        let (coordinator, container, terminal) = makeHostedPane()
+        let expectedFrame = container.bounds
+        let baselineSize = terminal.frame.size
+        #expect(baselineSize == expectedFrame.size)
+
+        // Simulate a stale keyboard push-up offset left behind across background/foreground.
+        terminal.frame.origin.y = -240
+        let driftedFrame = terminal.frame
+        #expect(driftedFrame.origin.y == -240)
+
+        coordinator.reconcileOnForeground()
+        let restoredFrame = terminal.frame
+        #expect(restoredFrame == expectedFrame)
+    }
+
+    @Test("Foreground reconcile clears stale keyboard inset when no keyboard host is visible")
+    func foregroundReconcileClearsStaleKeyboardInsetWhenNoKeyboardHostIsVisible() {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let host = UIViewController()
+        window.rootViewController = host
+        let surface = UIView(frame: window.bounds)
+        host.view.addSubview(surface)
+        window.isHidden = false
+        surface.layoutIfNeeded()
+        defer { window.isHidden = true }
+
+        var recorded: [Double?] = []
+        let monitor = TerminalKeyboardInsetMonitor(
+            surface: surface,
+            hostProvider: { nil },
+            onInsetChange: { recorded.append($0) }
+        )
+
+        let screenHeight = window.windowScene?.screen.bounds.height ?? window.bounds.height
+        let screenWidth = window.windowScene?.screen.bounds.width ?? window.bounds.width
+        let offScreen = CGRect(x: 0, y: screenHeight, width: screenWidth, height: 320)
+        let onScreen = CGRect(x: 0, y: screenHeight - 320, width: screenWidth, height: 320)
+        NotificationCenter.default.post(
+            name: UIResponder.keyboardWillChangeFrameNotification,
+            object: nil,
+            userInfo: [
+                UIResponder.keyboardFrameBeginUserInfoKey: NSValue(cgRect: offScreen),
+                UIResponder.keyboardFrameEndUserInfoKey: NSValue(cgRect: onScreen),
+            ]
+        )
+
+        monitor.noteAppBecameActive()
+        let latest = recorded.last ?? nil
+        let hasRecorded = !recorded.isEmpty
+        #expect(hasRecorded)
+        #expect(latest == 0)
+    }
 }
