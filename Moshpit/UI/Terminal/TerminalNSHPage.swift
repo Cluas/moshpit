@@ -190,6 +190,7 @@ final class TerminalNSHModel {
         let off = UserDefaults.standard.object(forKey: key) != nil && !UserDefaults.standard.bool(forKey: key)
         if !off { keyboardAlign = NSHKeyboardAlign(surface: surface) }
         keyboardInset = nil
+        keyboardInsetMonitor?.invalidate()
         keyboardInsetMonitor = TerminalKeyboardInsetMonitor(surface: surface) { [weak self] next in
             guard let self else { return }
             let changed = switch (self.keyboardInset, next) {
@@ -199,6 +200,11 @@ final class TerminalNSHModel {
             }
             if changed {
                 self.keyboardInset = next
+                if var bar = self.bar, bar.keyboardInset != next {
+                    bar.keyboardInset = next
+                    self.bar = bar
+                    self.surface?.post(bar.message)
+                }
             }
         }
         if let chrome { surface.post(chrome.message) }
@@ -1085,24 +1091,62 @@ extension RustHerdrController: PaneSnapshotting {}
 /// untouched.
 @MainActor
 final class TerminalKeyboardInsetMonitor {
+    @MainActor
+    private final class GuideProbeView: UIView {
+        var onLayout: (() -> Void)?
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            onLayout?()
+        }
+    }
+
     private weak var surface: UIView?
+    private nonisolated(unsafe) var probe: GuideProbeView?
     private nonisolated(unsafe) var tokens: [NSObjectProtocol] = []
     private nonisolated(unsafe) var settleTask: DispatchWorkItem?
     private nonisolated(unsafe) var foregroundTasks: [DispatchWorkItem] = []
     private var lastScreenFrame: CGRect?
     private var keyboardVisible = false
+    private var currentInset: Double? = nil
     private var lastRotationAt: CFTimeInterval = 0
     private let hostProvider: (@MainActor () -> UIView?)?
+    private let guideOverlapProvider: (@MainActor () -> CGFloat?)?
     private let onInsetChange: (Double?) -> Void
 
     init(
         surface: UIView,
         hostProvider: (@MainActor () -> UIView?)? = nil,
+        guideOverlapProvider: (@MainActor () -> CGFloat?)? = nil,
         onInsetChange: @escaping (Double?) -> Void
     ) {
         self.surface = surface
         self.hostProvider = hostProvider
+        self.guideOverlapProvider = guideOverlapProvider
         self.onInsetChange = onInsetChange
+
+        let guide = surface.keyboardLayoutGuide
+        guide.usesBottomSafeArea = false
+        let probe = GuideProbeView()
+        probe.translatesAutoresizingMaskIntoConstraints = false
+        probe.isHidden = true
+        probe.isUserInteractionEnabled = false
+        probe.isAccessibilityElement = false
+        probe.accessibilityElementsHidden = true
+        probe.onLayout = { [weak self] in
+            self?.reconcileGuideLayout()
+        }
+        surface.addSubview(probe)
+        let top = probe.topAnchor.constraint(equalTo: guide.topAnchor)
+        top.priority = UILayoutPriority(999)
+        let bottom = probe.bottomAnchor.constraint(equalTo: surface.bottomAnchor)
+        bottom.priority = UILayoutPriority(999)
+        let leading = probe.leadingAnchor.constraint(equalTo: surface.leadingAnchor)
+        let width = probe.widthAnchor.constraint(equalToConstant: 0)
+        width.priority = UILayoutPriority(999)
+        NSLayoutConstraint.activate([top, bottom, leading, width])
+        self.probe = probe
+
         let center = NotificationCenter.default
         tokens.append(center.addObserver(
             forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: nil
@@ -1125,10 +1169,38 @@ final class TerminalKeyboardInsetMonitor {
             MainActor.assumeIsolated { self?.handleDidHide() }
         })
         tokens.append(center.addObserver(
-            forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
+            forName: UIApplication.didBecomeActiveNotification, object: nil, queue: nil
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.noteAppBecameActive() }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.noteAppBecameActive() }
+            } else {
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated { self?.noteAppBecameActive() }
+                }
+            }
         })
+
+        let initialGuide = liveGuideOverlap(in: surface, refreshLayout: false)
+        let initialHost = liveHostOverlap(in: surface)
+        let initialLive = max(initialGuide ?? 0, initialHost ?? 0)
+        if initialLive > 1 {
+            keyboardVisible = true
+            emit(Double(initialLive))
+        }
+    }
+
+    func invalidate() {
+        settleTask?.cancel()
+        settleTask = nil
+        cancelForegroundTasks()
+        let center = NotificationCenter.default
+        for token in tokens {
+            center.removeObserver(token)
+        }
+        tokens.removeAll()
+        probe?.onLayout = nil
+        probe?.removeFromSuperview()
+        probe = nil
     }
 
     deinit {
@@ -1137,6 +1209,26 @@ final class TerminalKeyboardInsetMonitor {
         for token in tokens {
             NotificationCenter.default.removeObserver(token)
         }
+        if let probe {
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    probe.onLayout = nil
+                    probe.removeFromSuperview()
+                }
+            } else {
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        probe.onLayout = nil
+                        probe.removeFromSuperview()
+                    }
+                }
+            }
+        }
+    }
+
+    private func emit(_ next: Double?) {
+        currentInset = next
+        onInsetChange(next)
     }
 
     private func cancelForegroundTasks() {
@@ -1154,6 +1246,47 @@ final class TerminalKeyboardInsetMonitor {
         return min(bounds.size.height, max(0, bounds.size.height - frame.origin.y))
     }
 
+    private func liveGuideOverlap(in surface: UIView, refreshLayout: Bool) -> CGFloat? {
+        if let guideOverlapProvider {
+            return guideOverlapProvider()
+        }
+        guard surface.window != nil, surface.bounds.height > 0 else { return nil }
+        if refreshLayout {
+            surface.layoutIfNeeded()
+        }
+        let guideFrame = surface.keyboardLayoutGuide.layoutFrame
+        let probeFrame = probe?.frame ?? .zero
+        let guideOverlap: CGFloat = if guideFrame.width > 0 && guideFrame.height > 0 {
+            min(surface.bounds.height, max(0, surface.bounds.maxY - guideFrame.minY))
+        } else {
+            0
+        }
+        let probeOverlap = min(surface.bounds.height, max(0, probeFrame.height))
+        let overlap = max(guideOverlap, probeOverlap)
+        if overlap > 1 {
+            return overlap
+        }
+        if guideFrame.width > 0 || guideFrame.maxY > 0 || probeFrame.maxY > 0 {
+            return 0
+        }
+        return nil
+    }
+
+    private func liveHostOverlap(in surface: UIView) -> CGFloat? {
+        guard surface.window != nil, surface.bounds.height > 0 else { return nil }
+        let detectedHost: UIView? = if let hostProvider {
+            hostProvider()
+        } else {
+            NSHKeyboardAlign.keyboardHost()
+        }
+        guard let host = detectedHost,
+              !host.isHidden, host.alpha > 0.01,
+              host.window?.isHidden == false,
+              let space = host.window?.screen.coordinateSpace
+        else { return nil }
+        return Self.overlap(screenFrame: host.convert(host.bounds, to: space), in: surface)
+    }
+
     private func handleWillChange(_ note: Notification) {
         cancelForegroundTasks()
         let wasVisible = keyboardVisible
@@ -1165,7 +1298,7 @@ final class TerminalKeyboardInsetMonitor {
             isShowing = !wasVisible && overlaps
         }
         if isShowing || CACurrentMediaTime() - lastRotationAt > 0.6 {
-            onInsetChange(nil)
+            emit(nil)
         }
     }
 
@@ -1175,8 +1308,13 @@ final class TerminalKeyboardInsetMonitor {
             lastScreenFrame = end
             let measured = Self.overlap(screenFrame: end, in: surface)
             keyboardVisible = measured > 1
+            if keyboardVisible {
+                cancelForegroundTasks()
+            }
             if CACurrentMediaTime() - lastRotationAt <= 0.8 {
-                onInsetChange(Double(measured))
+                emit(Double(measured))
+            } else if let current = currentInset, abs(Double(measured) - current) > 1 {
+                emit(Double(measured))
             }
         }
     }
@@ -1184,7 +1322,7 @@ final class TerminalKeyboardInsetMonitor {
     private func handleWillHide() {
         cancelForegroundTasks()
         if CACurrentMediaTime() - lastRotationAt > 0.6 {
-            onInsetChange(nil)
+            emit(nil)
         }
     }
 
@@ -1192,7 +1330,7 @@ final class TerminalKeyboardInsetMonitor {
         cancelForegroundTasks()
         keyboardVisible = false
         lastScreenFrame = nil
-        onInsetChange(nil)
+        emit(nil)
     }
 
     func noteGeometryChanged() {
@@ -1218,41 +1356,54 @@ final class TerminalKeyboardInsetMonitor {
         }
     }
 
-    private func reconcileOverlap(allowFallback: Bool = true) {
-        guard let surface else { return }
-        let detectedHost: UIView? = if let hostProvider {
-            hostProvider()
-        } else {
-            NSHKeyboardAlign.keyboardHost()
-        }
-        if let host = detectedHost,
-           !host.isHidden, host.alpha > 0.01,
-           host.window?.isHidden == false,
-           let space = host.window?.screen.coordinateSpace {
-            let screenFrame = host.convert(host.bounds, to: space)
-            let measured = Self.overlap(screenFrame: screenFrame, in: surface)
+    func reconcileGuideLayout() {
+        guard let surface, surface.window != nil, surface.bounds.height > 0 else { return }
+        guard let current = currentInset else { return }
+        guard let guideOverlap = liveGuideOverlap(in: surface, refreshLayout: false) else { return }
+        let measured = Double(guideOverlap)
+        if abs(measured - current) > 1 {
             keyboardVisible = measured > 1
             if !keyboardVisible {
                 lastScreenFrame = nil
-                onInsetChange(0)
-            } else {
-                onInsetChange(Double(measured))
             }
+            emit(measured)
+        }
+    }
+
+    private func reconcileOverlap(allowFallback: Bool = true) {
+        guard let surface, surface.window != nil, surface.bounds.height > 0 else { return }
+        let guideOverlap = liveGuideOverlap(in: surface, refreshLayout: true)
+        let hostOverlap = liveHostOverlap(in: surface)
+
+        let liveVisible = max(guideOverlap ?? 0, hostOverlap ?? 0)
+        if liveVisible > 1 {
+            keyboardVisible = true
+            emit(Double(liveVisible))
             return
         }
+
+        if guideOverlap != nil || hostOverlap != nil {
+            keyboardVisible = false
+            lastScreenFrame = nil
+            emit(0)
+            return
+        }
+
         if allowFallback, keyboardVisible, let lastScreenFrame {
             let measured = Self.overlap(screenFrame: lastScreenFrame, in: surface)
             if measured <= 1 {
                 keyboardVisible = false
                 self.lastScreenFrame = nil
-                onInsetChange(0)
+                emit(0)
             } else {
-                onInsetChange(Double(measured))
+                emit(Double(measured))
             }
             return
         }
-        keyboardVisible = false
-        lastScreenFrame = nil
-        onInsetChange(0)
+
+        if !keyboardVisible {
+            lastScreenFrame = nil
+            emit(0)
+        }
     }
 }
