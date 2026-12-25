@@ -443,4 +443,153 @@ struct KeyboardCoverTests {
         #expect(hasRecorded)
         #expect(latest == 0)
     }
+
+    @Test("Foreground reconcile uses keyboardLayoutGuide when host view is unavailable")
+    func foregroundReconcileUsesKeyboardLayoutGuideWhenHostViewIsUnavailable() {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let host = UIViewController()
+        window.rootViewController = host
+        let surface = UIView(frame: window.bounds)
+        host.view.addSubview(surface)
+        window.isHidden = false
+        surface.layoutIfNeeded()
+        defer { window.isHidden = true }
+
+        var recorded: [Double?] = []
+        let monitor = TerminalKeyboardInsetMonitor(
+            surface: surface,
+            hostProvider: { nil },
+            guideOverlapProvider: { 336 },
+            onInsetChange: { recorded.append($0) }
+        )
+
+        monitor.noteAppBecameActive()
+        let latest = recorded.last ?? nil
+        let hasRecorded = !recorded.isEmpty
+        #expect(hasRecorded)
+        #expect(latest == 336)
+    }
+
+    @Test("Foreground reconcile does not force zero when live probes are indeterminate")
+    func foregroundReconcileDoesNotForceZeroWhenLiveProbesAreIndeterminate() {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let host = UIViewController()
+        window.rootViewController = host
+        let surface = UIView(frame: window.bounds)
+        host.view.addSubview(surface)
+        window.isHidden = false
+        surface.layoutIfNeeded()
+        defer { window.isHidden = true }
+
+        var recorded: [Double?] = []
+        let monitor = TerminalKeyboardInsetMonitor(
+            surface: surface,
+            hostProvider: { nil },
+            guideOverlapProvider: { nil },
+            onInsetChange: { recorded.append($0) }
+        )
+
+        let screenHeight = window.windowScene?.screen.bounds.height ?? window.bounds.height
+        let screenWidth = window.windowScene?.screen.bounds.width ?? window.bounds.width
+        let offScreen = CGRect(x: 0, y: screenHeight, width: screenWidth, height: 320)
+        let onScreen = CGRect(x: 0, y: screenHeight - 320, width: screenWidth, height: 320)
+        NotificationCenter.default.post(
+            name: UIResponder.keyboardWillChangeFrameNotification,
+            object: nil,
+            userInfo: [
+                UIResponder.keyboardFrameBeginUserInfoKey: NSValue(cgRect: offScreen),
+                UIResponder.keyboardFrameEndUserInfoKey: NSValue(cgRect: onScreen),
+            ]
+        )
+
+        monitor.noteAppBecameActive()
+        let latest = recorded.last ?? nil
+        #expect(latest != 0)
+    }
+
+    @Test("keyboardDidChangeFrame recovers from stale zero inset")
+    func keyboardDidChangeFrameRecoversFromStaleZeroInset() {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let host = UIViewController()
+        window.rootViewController = host
+        let surface = UIView(frame: window.bounds)
+        host.view.addSubview(surface)
+        window.isHidden = false
+        surface.layoutIfNeeded()
+        defer { window.isHidden = true }
+
+        var recorded: [Double?] = []
+        let monitor = TerminalKeyboardInsetMonitor(
+            surface: surface,
+            hostProvider: { nil },
+            guideOverlapProvider: { 0 },
+            onInsetChange: { recorded.append($0) }
+        )
+
+        monitor.noteAppBecameActive()
+        let afterActive = recorded.last ?? nil
+        #expect(afterActive == 0)
+
+        let screenHeight = window.windowScene?.screen.bounds.height ?? window.bounds.height
+        let screenWidth = window.windowScene?.screen.bounds.width ?? window.bounds.width
+        let offScreen = CGRect(x: 0, y: screenHeight, width: screenWidth, height: 320)
+        let onScreen = CGRect(x: 0, y: screenHeight - 320, width: screenWidth, height: 320)
+        withExtendedLifetime(monitor) {
+            NotificationCenter.default.post(
+                name: UIResponder.keyboardDidChangeFrameNotification,
+                object: nil,
+                userInfo: [
+                    UIResponder.keyboardFrameBeginUserInfoKey: NSValue(cgRect: offScreen),
+                    UIResponder.keyboardFrameEndUserInfoKey: NSValue(cgRect: onScreen),
+                ]
+            )
+        }
+
+        let recovered = recorded.last ?? nil
+        #expect(recovered == 320)
+    }
+
+    @Test("Guide layout self-heals stale zero inset without hijacking normal nil transitions")
+    func guideLayoutSelfHealsStaleZeroInsetWithoutHijackingNormalNilTransitions() {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let host = UIViewController()
+        window.rootViewController = host
+        let surface = UIView(frame: window.bounds)
+        host.view.addSubview(surface)
+        window.isHidden = false
+        surface.layoutIfNeeded()
+        defer { window.isHidden = true }
+
+        var guideHeight: CGFloat = 0
+        var recorded: [Double?] = []
+        let monitor = TerminalKeyboardInsetMonitor(
+            surface: surface,
+            hostProvider: { nil },
+            guideOverlapProvider: { guideHeight },
+            onInsetChange: { recorded.append($0) }
+        )
+
+        guideHeight = 336
+        monitor.reconcileGuideLayout()
+        let stayedEmptyWhenNil = recorded.isEmpty
+        #expect(stayedEmptyWhenNil)
+
+        guideHeight = 0
+        monitor.noteAppBecameActive()
+        let afterActive = recorded.last ?? nil
+        #expect(afterActive == 0)
+
+        guideHeight = 336
+        monitor.reconcileGuideLayout()
+        let healed = recorded.last ?? nil
+        #expect(healed == 336)
+    }
 }
