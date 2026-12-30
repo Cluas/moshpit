@@ -78,7 +78,10 @@ final class WhisperModelResidency {
     init(settings: AppSettings,
          notifications: NotificationCenter = .default,
          unload: (@Sendable () async -> Void)? = nil) {
-        let unload = unload ?? { await WhisperModelStore.shared.unload() }
+        let unload = unload ?? {
+            await WhisperModelStore.shared.unload()
+            await TinyASRRuntime.shared.unload()
+        }
         self.settings = settings
         self.unload = unload
         self.notifications = notifications

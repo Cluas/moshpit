@@ -121,6 +121,8 @@ struct TerminalNSHPanel: Equatable {
             "engines": engines,
             "noModel": noModel,
             "canFallbackApple": noModel,
+            "eouSettling": controller.eouSettling,
+            "holdToTalk": controller.holdToTalk,
         ])
     }
 

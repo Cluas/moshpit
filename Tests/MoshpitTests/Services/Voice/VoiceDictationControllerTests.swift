@@ -512,6 +512,78 @@ struct VoiceDictationControllerTests {
         #expect(gone == nil)
         #expect(!audio.started || audio.stopped, "the mic opened after its screen was gone, and stayed on")
     }
+
+    @Test("EOU settles a completed turn into paused review after the grace window")
+    func eouSettlesAfterGrace() async {
+        let engine = FakeEngine()
+        let audio = FakeAudioSource()
+        let controller = makeController(engine: engine, audio: audio)
+        controller.eouGracePeriod = .milliseconds(60)
+        var settledCount = 0
+        controller.onAutoSettle = { settledCount += 1 }
+
+        await controller.start(DictationRequest())
+        engine.continuation.yield(DictationUpdate(finalizedText: "git status", volatileText: "", turnFinished: true))
+
+        let settlingStarted = await waitUntil(controller.eouSettling)
+        #expect(settlingStarted)
+        let enteredPaused = await waitUntil(controller.phase == .paused)
+        #expect(enteredPaused)
+        #expect(settledCount == 1)
+        #expect(!controller.eouSettling)
+        #expect(audio.stopped)
+        controller.cancel()
+    }
+
+    @Test("New speech inside the EOU grace window cancels auto-settle")
+    func speechCancelsEouSettle() async {
+        let engine = FakeEngine()
+        let audio = FakeAudioSource()
+        let controller = makeController(engine: engine, audio: audio)
+        controller.eouGracePeriod = .milliseconds(80)
+
+        await controller.start(DictationRequest())
+        engine.continuation.yield(DictationUpdate(finalizedText: "git status", volatileText: "", turnFinished: true))
+        let settlingStarted = await waitUntil(controller.eouSettling)
+        #expect(settlingStarted)
+
+        engine.continuation.yield(DictationUpdate(finalizedText: "git status", volatileText: "and diff", turnFinished: false))
+        let settlingCleared = await waitUntil(!controller.eouSettling)
+        #expect(settlingCleared)
+
+        try? await Task.sleep(for: .milliseconds(100))
+        let stillListening = controller.phase == .listening
+        #expect(stillListening)
+        controller.cancel()
+    }
+
+    @Test("Push-to-Talk suppresses EOU auto-settle and release trusts final transcript")
+    func holdToTalkIgnoresEouAndTrustsFinal() async {
+        let engine = FakeEngine()
+        let audio = FakeAudioSource()
+        let controller = makeController(engine: engine, audio: audio)
+        controller.eouGracePeriod = .milliseconds(40)
+        controller.holdToTalk = true
+
+        await controller.start(DictationRequest())
+        engine.continuation.yield(DictationUpdate(finalizedText: "", volatileText: "deploy staging", turnFinished: true))
+        try? await Task.sleep(for: .milliseconds(80))
+
+        let stillListening = controller.phase == .listening
+        let notSettling = !controller.eouSettling
+        #expect(stillListening)
+        #expect(notSettling)
+
+        engine.finishAudioHangs = true
+        let finishing = Task { await controller.finish(submit: true, trustFinal: true) }
+        _ = await waitUntil(engine.finishAudioCalled)
+        engine.continuation.yield(DictationUpdate(finalizedText: "deploy production", volatileText: ""))
+        _ = await waitUntil(controller.finalizedText == "deploy production")
+        engine.releaseFinish()
+        let commit = await finishing.value
+        let expected = VoiceDictationController.Commit(text: "deploy production", submit: true, downgraded: false)
+        #expect(commit == expected)
+    }
 }
 
 /// The CJK-aware transcript joiner — the reason "你好"+"世界" doesn't grow a

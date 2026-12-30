@@ -2378,6 +2378,7 @@ dependencies = [
  "nsh-core",
  "serde",
  "serde_json",
+ "tinyasr",
  "tokio",
  "uniffi",
 ]
@@ -4735,6 +4736,10 @@ dependencies = [
  "bytemuck",
  "strict-num",
 ]
+
+[[package]]
+name = "tinyasr"
+version = "0.1.0"
 
 [[package]]
 name = "tinystr"

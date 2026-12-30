@@ -438,14 +438,13 @@ final class AppSettings {
         set { withMutation(keyPath: \.voiceInputLocaleId) { put(newValue, "moshpit.settings.voiceInputLocale") } }
     }
 
-    /// Which speech engine dictation runs on. Defaults to Apple: it needs no
-    /// download and works on a fresh install, whereas Whisper is only usable
-    /// once several hundred megabytes have been fetched deliberately.
+    /// Which speech engine dictation runs on. Defaults to the local engine,
+    /// backed out of the box by the bundled TinyASR model.
     var voiceEngine: VoiceEngineKind {
         get {
             access(keyPath: \.voiceEngine)
-            return VoiceEngineKind(rawValue: get("moshpit.settings.voiceEngine", VoiceEngineKind.apple.rawValue))
-                ?? .apple
+            return VoiceEngineKind(rawValue: get("moshpit.settings.voiceEngine", VoiceEngineKind.whisper.rawValue))
+                ?? .whisper
         }
         set {
             withMutation(keyPath: \.voiceEngine) {

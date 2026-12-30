@@ -53,7 +53,7 @@ struct WhisperModelNSHPage: View {
         case .discard(let id):
             Task { await downloads.discard(id) }
         case .remove(let id):
-            guard let option = model.options.first(where: { $0.id == id && $0.isInstalled }) else { return }
+            guard let option = model.options.first(where: { $0.id == id && $0.isInstalled && !$0.isBundled }) else { return }
             let freed = WhisperModelPageModel.format(option.installedBytes ?? 0)
             NSHConfirmation.present(
                 title: String(localized: "Remove \(option.name)?"),
@@ -148,7 +148,7 @@ final class WhisperModelPageModel {
     /// failure; what the downloaded ones take.
     nonisolated static func state(options: [WhisperModelOption], progress: [String: Double],
                                   failure: String?, selected: String?) -> WhisperModelsState {
-        let installed = options.compactMap(\.installedBytes).reduce(0, +)
+        let installed = options.filter { !$0.isBundled }.compactMap(\.installedBytes).reduce(0, +)
         return WhisperModelsState(
             models: options.map { option in
                 WhisperModelRow(
@@ -156,7 +156,8 @@ final class WhisperModelPageModel {
                     approximate: format(option.approximateBytes),
                     installed: option.installedBytes.map(format),
                     partial: option.isPartial ? format(option.partialBytes) : nil,
-                    progress: progress[option.id], selected: option.id == selected)
+                    progress: progress[option.id], selected: option.id == selected,
+                    bundled: option.isBundled)
             },
             failure: failure,
             storage: installed > 0 ? format(installed) : nil)

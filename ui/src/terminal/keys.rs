@@ -73,7 +73,7 @@ pub(crate) fn height(compact: bool, keyboard_up: bool) -> f32 {
 /// for a blur to show; and its edge fades paint this exact color over the
 /// keys (never a mask: SwiftUI's gradient mask drew the keys' text at 1x
 /// on device).
-fn bar_fill() -> AdaptiveColor {
+pub(crate) fn bar_fill() -> AdaptiveColor {
     let (chrome, under) = (token("chrome"), token("terminal-bg"));
     let mixed = |c: Hsla, u: Hsla| over(Rgba::from(c), Rgba::from(u));
     AdaptiveColor::new(
@@ -445,34 +445,221 @@ fn ctrl_chip(chip: &Chip, ctx: Ctx) -> AnyElement {
         .into_element()
 }
 
-/// The mic: armed while a voice session is up. It follows the session's
-/// controller as the voice panel does (the panel is the controller's
-/// mirror): lit in the commit the panel comes in, dark in the one it goes;
-/// the bar's `micActive` covers a host that posts no panel.
+/// The mic: armed while a voice session is up, and supports Push-to-Talk
+/// (hold >= 260 ms to start, slide up >= 48 pt to cancel, release to send).
+/// Mounted stably so state changes never tear down active UIKit touches.
 fn mic_chip(ctx: Ctx) -> AnyElement {
+    const PTT_DELAY: Wait = Wait::from_millis(260);
+    const PTT_TAP_SLOP: f32 = 10.0;
+    const PTT_CANCEL_UP: f32 = -48.0;
+
     let active = {
         let ctx = ctx.clone();
         computed(move || ctx.dictation.with(Option::is_some) || ctx.bar.with(|b| b.mic_active))
     };
-    dynamic(move || {
-        let active = active.get();
+    let origin = stored((0.0_f32, 0.0_f32));
+    let moved_far = stored(false);
+    let holding = stored(false);
+    let cancelling = stored(false);
+    let responder_handled = stored(false);
+    let hold_timer = stored(None::<Spawned<()>>);
+    let reset_timer = stored(None::<Spawned<()>>);
+
+    let stop_timers = move || {
+        if let Some(t) = hold_timer.replace(None) {
+            t.cancel();
+        }
+        if let Some(t) = reset_timer.replace(None) {
+            t.cancel();
+        }
+    };
+
+    let on_grant = {
         let ctx = ctx.clone();
-        untracked(move || {
-            symbol_key(
-                if active { "mic.fill" } else { "mic" },
-                if active {
-                    t!("Stop voice input")
+        move |e: &ResponderEvent| {
+            stop_timers();
+            responder_handled.replace(true);
+            moved_far.replace(false);
+            holding.replace(false);
+            cancelling.replace(false);
+            origin.replace((e.gesture.delta.x.0, e.gesture.delta.y.0));
+            if !active.get_untracked() {
+                let ctx = ctx.clone();
+                hold_timer.replace(Some(set_timeout(PTT_DELAY, move || {
+                    if moved_far.with(|m| *m) || active.get_untracked() {
+                        return;
+                    }
+                    holding.replace(true);
+                    cancelling.replace(false);
+                    ctx.ptt_holding.set(true);
+                    ctx.ptt_cancelling.set(false);
+                    haptic(Haptic::Impact(nsh_core::HapticImpact::Medium));
+                    ctx.ask(Intent::MicHoldStart);
+                })));
+            }
+        }
+    };
+
+    let on_move = {
+        let ctx = ctx.clone();
+        move |e: &ResponderEvent| {
+            let (dx, dy) = (e.gesture.delta.x.0, e.gesture.delta.y.0);
+            let (ox, oy) = origin.with(|o| *o);
+            if !holding.with(|h| *h) {
+                if (dx - ox).hypot(dy - oy) > PTT_TAP_SLOP {
+                    moved_far.replace(true);
+                    if let Some(t) = hold_timer.replace(None) {
+                        t.cancel();
+                    }
+                }
+                return;
+            }
+            let cancel = (dy - oy) < PTT_CANCEL_UP;
+            if cancelling.replace(cancel) != cancel {
+                ctx.ptt_cancelling.set(cancel);
+                haptic(Haptic::Selection);
+            }
+        }
+    };
+
+    let on_release = {
+        let ctx = ctx.clone();
+        move |_: &ResponderEvent| {
+            if let Some(t) = hold_timer.replace(None) {
+                t.cancel();
+            }
+            if holding.replace(false) {
+                let cancel = cancelling.replace(false);
+                ctx.ptt_holding.set(false);
+                ctx.ptt_cancelling.set(false);
+                ctx.ask(if cancel {
+                    Intent::MicHoldCancel
                 } else {
-                    t!("Start voice input")
-                },
-            )
-            .armed(move || active)
-            .test_id("voice-input")
-            .on_press(ctx.asking(Intent::Mic))
-            .into_element()
+                    Intent::MicHoldFinish
+                });
+            } else if !moved_far.with(|m| *m) {
+                ctx.ask(Intent::Mic);
+            }
+            reset_timer.replace(Some(set_timeout(Wait::from_millis(50), move || {
+                responder_handled.replace(false);
+            })));
+        }
+    };
+
+    let on_terminate = {
+        let ctx = ctx.clone();
+        move |_: &ResponderEvent| {
+            if let Some(t) = hold_timer.replace(None) {
+                t.cancel();
+            }
+            if holding.replace(false) {
+                cancelling.replace(false);
+                ctx.ptt_holding.set(false);
+                ctx.ptt_cancelling.set(false);
+                ctx.ask(Intent::MicHoldCancel);
+            }
+            reset_timer.replace(Some(set_timeout(Wait::from_millis(50), move || {
+                responder_handled.replace(false);
+            })));
+        }
+    };
+
+    let ptt_cancel = ctx.ptt_cancelling;
+    let press_ctx = ctx.clone();
+    let v_slop = ((touch_target() - KEY_HEIGHT) / 2.0).max(0.0);
+
+    view()
+        .relative()
+        .overflow_hidden()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .min_h(px(KEY_HEIGHT))
+        .min_w(px(KEY_MIN_WIDTH))
+        .px(px(10.0))
+        .rounded(px(number("radius-sm")))
+        .border_curve(BorderCurve::Continuous)
+        .border(px(0.5))
+        .border_color(move || {
+            token(if ptt_cancel.get() {
+                "destructive-text"
+            } else if active.get() {
+                "primary-border"
+            } else {
+                "key-border"
+            })
         })
-    })
-    .into_element()
+        .bg(move || {
+            token(if ptt_cancel.get() {
+                "destructive-soft"
+            } else if active.get() {
+                "primary-soft"
+            } else {
+                "key"
+            })
+        })
+        .style_with(|s| s.shadow([shadow_box(SHADOW_KEY, "key-shadow")]))
+        .role(AccessibilityRole::Button)
+        .label(move || {
+            if active.get() {
+                t!("Stop voice input")
+            } else {
+                t!("Start voice input")
+            }
+        })
+        .accessibility_state(move || AccessibilityState {
+            selected: active.get(),
+            ..AccessibilityState::default()
+        })
+        .hit_slop(EdgeInsets {
+            top: Points(v_slop),
+            right: Points(0.0),
+            bottom: Points(v_slop),
+            left: Points(0.0),
+        })
+        .test_id("voice-input")
+        .claim_touches(TouchClaim::on_start())
+        .keep_touches(true)
+        .on_responder_grant(on_grant)
+        .on_responder_move(on_move)
+        .on_responder_release(on_release)
+        .on_responder_terminate(on_terminate)
+        .on_press(move || {
+            if !responder_handled.replace(false) {
+                press_ctx.ask(Intent::Mic);
+            }
+        })
+        .child(
+            view()
+                .absolute()
+                .top(px(0.0))
+                .left(px(0.0))
+                .right(px(0.0))
+                .h(px(1.0))
+                .bg(move || token("key-highlight"))
+                .pointer_events(PointerEvents::None)
+                .accessibility_elements_hidden(true),
+        )
+        .child(dynamic(move || {
+            let is_active = active.get();
+            let is_cancelling = ptt_cancel.get();
+            untracked(move || {
+                let (name, tone) = if is_cancelling {
+                    ("xmark", Tone::Destructive)
+                } else if is_active {
+                    ("mic.fill", Tone::Primary)
+                } else {
+                    ("mic", Tone::Key)
+                };
+                view()
+                    .pointer_events(PointerEvents::None)
+                    .accessibility_elements_hidden(true)
+                    .child(icon(name).size(IconSize::Key).tone(tone))
+                    .into_element()
+            })
+        }))
+        .into_element()
 }
 
 /// The image chip: a tap opens the photo picker; a long press, its menu

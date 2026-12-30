@@ -63,6 +63,7 @@ pub mod pages;
 pub mod pet;
 pub mod session;
 pub mod store;
+pub mod tinyasr;
 
 uniffi::setup_scaffolding!();
 

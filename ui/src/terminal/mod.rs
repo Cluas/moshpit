@@ -307,6 +307,10 @@ pub enum Intent {
     Keyboard,
     /// The mic chip.
     Mic,
+    /// Push-to-Talk hold started, released to send, or slid up to cancel.
+    MicHoldStart,
+    MicHoldFinish,
+    MicHoldCancel,
     /// The image chip's tap: the photo picker.
     Image,
     /// The image chip's menu: the clipboard's image, a photo, a sent one.
@@ -394,6 +398,8 @@ pub enum Intent {
     Find,
     /// Send literal text (e.g. from quick symbol pop-up menu).
     SendText(String),
+    /// User tapped the transcript directly while listening to switch into edit.
+    DictationTapEdit,
     /// User edited the dictation transcript in-panel.
     DictationEdit(String),
     /// User switched voice engine/language from the panel badge menu.
@@ -441,6 +447,9 @@ impl Intent {
             Intent::Scroll(dir) => json!({"ev": "scroll", "dir": dir.name()}),
             Intent::Keyboard => ev("keyboard"),
             Intent::Mic => ev("mic"),
+            Intent::MicHoldStart => json!({"ev": "mic-hold", "action": "start"}),
+            Intent::MicHoldFinish => json!({"ev": "mic-hold", "action": "finish"}),
+            Intent::MicHoldCancel => json!({"ev": "mic-hold", "action": "cancel"}),
             Intent::Image => ev("image"),
             Intent::ImagePaste => ev("image-paste"),
             Intent::ImageCamera => ev("image-camera"),
@@ -480,6 +489,7 @@ impl Intent {
             Intent::ScrollToBottom => ev("scroll-to-bottom"),
             Intent::Find => ev("find"),
             Intent::SendText(text) => json!({"ev": "send-text", "text": text}),
+            Intent::DictationTapEdit => ev("dictation-tap-edit"),
             Intent::DictationEdit(text) => json!({"ev": "dictation-edit", "text": text}),
             Intent::DictationEngine(id) => json!({"ev": "dictation-engine", "id": id}),
             Intent::DictationFallbackApple => ev("dictation-fallback-apple"),
@@ -508,6 +518,8 @@ pub(crate) struct Ctx {
     pub chrome: Signal<Chrome>,
     pub bar: Signal<Bar>,
     pub dictation: Signal<Option<Dictation>>,
+    pub ptt_holding: Signal<bool>,
+    pub ptt_cancelling: Signal<bool>,
     pub level: Signal<f32>,
     pub attachment: Signal<Option<Attachment>>,
     pub preview: Signal<Option<Preview>>,
@@ -670,6 +682,8 @@ pub fn TerminalScreen(props: ScreenProps) -> impl IntoElement {
         chrome: signal(Chrome::default()),
         bar: signal(Bar::default()),
         dictation: signal(None),
+        ptt_holding: signal(false),
+        ptt_cancelling: signal(false),
         level: signal(0.0),
         attachment: signal(None),
         preview: signal(None),
@@ -717,7 +731,13 @@ pub fn TerminalScreen(props: ScreenProps) -> impl IntoElement {
                         ctx.bar.set(*next);
                     }
                 }
-                Message::Dictation(next) => ctx.dictation.set(next.map(|d| *d)),
+                Message::Dictation(next) => {
+                    if next.is_none() {
+                        ctx.ptt_holding.set(false);
+                        ctx.ptt_cancelling.set(false);
+                    }
+                    ctx.dictation.set(next.map(|d| *d));
+                }
                 Message::Level(level) => ctx.level.set(level),
                 Message::Attachment(next) => ctx.attachment.set(next.map(|a| *a)),
                 Message::Preview(next) => ctx.preview.set(next.map(|p| *p)),

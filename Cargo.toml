@@ -5,7 +5,7 @@ resolver = "2"
 members = ["crates/*", "ui"]
 # wezterm's crates, vendored with a workspace of their own (crates/term's
 # emulator; docs/WEZTERM-PATCHES.md).
-exclude = ["vendor/wezterm"]
+exclude = ["vendor/wezterm", "vendor/tinyasr"]
 
 [workspace.package]
 version = "0.1.0"
@@ -34,6 +34,7 @@ nsh-platform-android = { git = "https://github.com/longbridge/nsh", rev = "53b2c
 # The headless driver the UI's tests run screens on (ui/tests): no QuickJS,
 # and without `live`, no network.
 nsh-testing = { git = "https://github.com/longbridge/nsh", rev = "53b2cfa438dfe23bcd4436121f41db10b19695e6", default-features = false }
+tinyasr = { path = "vendor/tinyasr" }
 
 # The library the iOS app ships (crates/ffi), built by scripts/rust/build-ios.sh
 # for the app's Release builds (every build that leaves this Mac: Canary, the
@@ -87,6 +88,8 @@ opt-level = 3
 [profile.app.package.vtparse]
 opt-level = 3
 [profile.app.package.wezterm-char-props]
+opt-level = 3
+[profile.app.package.tinyasr]
 opt-level = 3
 
 # Canary's library (the owner's daily build; scripts/rust/build-ios.sh with

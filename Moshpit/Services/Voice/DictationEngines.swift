@@ -7,6 +7,8 @@ import MoshpitKit
 
 /// What a dictation on a local model runs on (B763).
 enum LocalDictationPlan: Equatable, Sendable {
+    /// Bundled TinyASR: streams immediately with full-context second pass.
+    case tinyasr
     /// X-ASR alone: it streams the words and writes the text.
     case streaming
     /// Qwen3-ASR writes the text; X-ASR, also on the device, shows the words
@@ -18,6 +20,7 @@ enum LocalDictationPlan: Equatable, Sendable {
 
     static func plan(variant: String, streamingInstalled: Bool) -> LocalDictationPlan {
         switch WhisperModelStore.family(of: variant) {
+        case .tinyasr: return .tinyasr
         case .xasr: return .streaming
         case .qwen3: return streamingInstalled ? .batchWithStreamingPreview : .batch
         case .whisper: return .batch
@@ -74,6 +77,26 @@ enum DictationEngineFactory {
             let script = language == nil || language == "zh" || language == "yue"
                 ? VoiceLanguageResolver.chineseScript(for: spokenLanguages) : nil
             switch plan {
+            case .tinyasr:
+                let pinned = VoiceLanguageResolver.whisperCode(stored: request.whisperLanguage)
+                if let pinned {
+                    if TinyASR.supportedBaseLanguages.contains(pinned) {
+                        let zhScript = pinned == "zh" ? VoiceLanguageResolver.chineseScript(for: spokenLanguages) : nil
+                        engines.append(TinyASRDictationEngine(
+                            candidates: [pinned],
+                            label: whisperLabel(variant: variant, language: pinned),
+                            hotwords: Array(request.hotwords.prefix(TinyASR.hotwordLimit)),
+                            script: zhScript))
+                    } else {
+                        Log.voice.info("tinyasr skips unsupported pinned language \(pinned, privacy: .public)")
+                    }
+                } else {
+                    engines.append(TinyASRDictationEngine(
+                        candidates: TinyASR.autoCandidates(from: spokenLanguages),
+                        label: whisperLabel(variant: variant, language: nil),
+                        hotwords: Array(request.hotwords.prefix(TinyASR.hotwordLimit)),
+                        script: VoiceLanguageResolver.chineseScript(for: spokenLanguages)))
+                }
             case .streaming:
                 engines.append(XASRDictationEngine(
                     load: XASRDictationEngine.opener(hotwords: request.hotwords),

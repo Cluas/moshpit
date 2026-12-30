@@ -2259,6 +2259,81 @@ void uniffi_moshpit_ffi_fn_method_themestorehandle_set_untitled_name(uint64_t pt
 RustBuffer uniffi_moshpit_ffi_fn_method_themestorehandle_theme(uint64_t ptr, RustBuffer id, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_FN_CLONE_TINYASRLID
+#define UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_FN_CLONE_TINYASRLID
+uint64_t uniffi_moshpit_ffi_fn_clone_tinyasrlid(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_FN_FREE_TINYASRLID
+#define UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_FN_FREE_TINYASRLID
+void uniffi_moshpit_ffi_fn_free_tinyasrlid(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_FN_CONSTRUCTOR_TINYASRLID_LOAD_FILE
+#define UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_FN_CONSTRUCTOR_TINYASRLID_LOAD_FILE
+uint64_t uniffi_moshpit_ffi_fn_constructor_tinyasrlid_load_file(RustBuffer lid_path, RustBuffer vad_path, uint32_t threads, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_FN_METHOD_TINYASRLID_DETECT
+#define UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_FN_METHOD_TINYASRLID_DETECT
+RustBuffer uniffi_moshpit_ffi_fn_method_tinyasrlid_detect(uint64_t ptr, RustBuffer samples, RustBuffer candidates, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_FN_METHOD_TINYASRLID_SPEECH_SAMPLE_COUNT
+#define UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_FN_METHOD_TINYASRLID_SPEECH_SAMPLE_COUNT
+uint32_t uniffi_moshpit_ffi_fn_method_tinyasrlid_speech_sample_count(uint64_t ptr, RustBuffer samples, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_FN_CLONE_TINYASRMODEL
+#define UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_FN_CLONE_TINYASRMODEL
+uint64_t uniffi_moshpit_ffi_fn_clone_tinyasrmodel(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_FN_FREE_TINYASRMODEL
+#define UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_FN_FREE_TINYASRMODEL
+void uniffi_moshpit_ffi_fn_free_tinyasrmodel(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_FN_CONSTRUCTOR_TINYASRMODEL_LOAD_FILE
+#define UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_FN_CONSTRUCTOR_TINYASRMODEL_LOAD_FILE
+uint64_t uniffi_moshpit_ffi_fn_constructor_tinyasrmodel_load_file(RustBuffer asr_path, RustBuffer vad_path, uint32_t threads, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_FN_METHOD_TINYASRMODEL_CHUNK_MS
+#define UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_FN_METHOD_TINYASRMODEL_CHUNK_MS
+uint32_t uniffi_moshpit_ffi_fn_method_tinyasrmodel_chunk_ms(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_FN_METHOD_TINYASRMODEL_LANGS
+#define UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_FN_METHOD_TINYASRMODEL_LANGS
+RustBuffer uniffi_moshpit_ffi_fn_method_tinyasrmodel_langs(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_FN_METHOD_TINYASRMODEL_START_SESSION
+#define UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_FN_METHOD_TINYASRMODEL_START_SESSION
+uint64_t uniffi_moshpit_ffi_fn_method_tinyasrmodel_start_session(uint64_t ptr, RustBuffer lang, RustBuffer hotwords, int8_t low_cpu, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_FN_CLONE_TINYASRSESSION
+#define UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_FN_CLONE_TINYASRSESSION
+uint64_t uniffi_moshpit_ffi_fn_clone_tinyasrsession(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_FN_FREE_TINYASRSESSION
+#define UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_FN_FREE_TINYASRSESSION
+void uniffi_moshpit_ffi_fn_free_tinyasrsession(uint64_t handle, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_FN_METHOD_TINYASRSESSION_FINISH
+#define UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_FN_METHOD_TINYASRSESSION_FINISH
+RustBuffer uniffi_moshpit_ffi_fn_method_tinyasrsession_finish(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_FN_METHOD_TINYASRSESSION_PUSH
+#define UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_FN_METHOD_TINYASRSESSION_PUSH
+RustBuffer uniffi_moshpit_ffi_fn_method_tinyasrsession_push(uint64_t ptr, RustBuffer samples, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_FN_FUNC_PUSH_DIAGNOSTICS_RECENT
 #define UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_FN_FUNC_PUSH_DIAGNOSTICS_RECENT
 RustBuffer uniffi_moshpit_ffi_fn_func_push_diagnostics_recent(RustBuffer path, double since, RustCallStatus *_Nonnull out_status
@@ -5289,6 +5364,48 @@ uint16_t uniffi_moshpit_ffi_checksum_method_themestorehandle_theme(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_CHECKSUM_METHOD_TINYASRLID_DETECT
+#define UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_CHECKSUM_METHOD_TINYASRLID_DETECT
+uint16_t uniffi_moshpit_ffi_checksum_method_tinyasrlid_detect(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_CHECKSUM_METHOD_TINYASRLID_SPEECH_SAMPLE_COUNT
+#define UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_CHECKSUM_METHOD_TINYASRLID_SPEECH_SAMPLE_COUNT
+uint16_t uniffi_moshpit_ffi_checksum_method_tinyasrlid_speech_sample_count(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_CHECKSUM_METHOD_TINYASRMODEL_CHUNK_MS
+#define UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_CHECKSUM_METHOD_TINYASRMODEL_CHUNK_MS
+uint16_t uniffi_moshpit_ffi_checksum_method_tinyasrmodel_chunk_ms(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_CHECKSUM_METHOD_TINYASRMODEL_LANGS
+#define UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_CHECKSUM_METHOD_TINYASRMODEL_LANGS
+uint16_t uniffi_moshpit_ffi_checksum_method_tinyasrmodel_langs(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_CHECKSUM_METHOD_TINYASRMODEL_START_SESSION
+#define UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_CHECKSUM_METHOD_TINYASRMODEL_START_SESSION
+uint16_t uniffi_moshpit_ffi_checksum_method_tinyasrmodel_start_session(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_CHECKSUM_METHOD_TINYASRSESSION_FINISH
+#define UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_CHECKSUM_METHOD_TINYASRSESSION_FINISH
+uint16_t uniffi_moshpit_ffi_checksum_method_tinyasrsession_finish(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_CHECKSUM_METHOD_TINYASRSESSION_PUSH
+#define UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_CHECKSUM_METHOD_TINYASRSESSION_PUSH
+uint16_t uniffi_moshpit_ffi_checksum_method_tinyasrsession_push(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_CHECKSUM_CONSTRUCTOR_AGENTMACHINE_NEW
 #define UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_CHECKSUM_CONSTRUCTOR_AGENTMACHINE_NEW
 uint16_t uniffi_moshpit_ffi_checksum_constructor_agentmachine_new(void
@@ -5394,6 +5511,18 @@ uint16_t uniffi_moshpit_ffi_checksum_constructor_shortcutstorehandle_new(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_CHECKSUM_CONSTRUCTOR_THEMESTOREHANDLE_NEW
 #define UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_CHECKSUM_CONSTRUCTOR_THEMESTOREHANDLE_NEW
 uint16_t uniffi_moshpit_ffi_checksum_constructor_themestorehandle_new(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_CHECKSUM_CONSTRUCTOR_TINYASRLID_LOAD_FILE
+#define UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_CHECKSUM_CONSTRUCTOR_TINYASRLID_LOAD_FILE
+uint16_t uniffi_moshpit_ffi_checksum_constructor_tinyasrlid_load_file(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_CHECKSUM_CONSTRUCTOR_TINYASRMODEL_LOAD_FILE
+#define UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_CHECKSUM_CONSTRUCTOR_TINYASRMODEL_LOAD_FILE
+uint16_t uniffi_moshpit_ffi_checksum_constructor_tinyasrmodel_load_file(void
     
 );
 #endif

@@ -29,10 +29,32 @@ sherpa-onnx runs the optional Qwen3-ASR model on the device, on ONNX Runtime.
 Both are linked as the prebuilt static libraries their releases publish; only
 sherpa-onnx's C API and its `sherpa-onnx` library product are used.
 
-## Downloaded Speech Models
+## Bundled and Downloaded Speech Models
 
-Moshpit ships **no** speech model weights. When you choose the Whisper engine
-and download a model, the files are fetched at runtime from the
+Moshpit bundles **TinyASR** for offline on-device dictation by default, and
+lets you optionally download additional speech models at runtime.
+
+### TinyASR (Bundled)
+
+- Runtime library: https://github.com/dkaraush/tinyasr
+  (vendored at [`vendor/tinyasr`](vendor/tinyasr), commit
+  `c2e03f26442ab2e4b9e14c3919a85eede2f86d84`, License: Apache License 2.0)
+- Model weights: https://huggingface.co/TelegramMessenger/TinyASR
+  (commit `0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239`, License: Apache License 2.0)
+
+Moshpit compiles `tinyasr` directly into its Rust library and bundles the
+Chinese (`zh.tzf`), English/Spanish/Italian/Portuguese (`en-es-it-pt.tzf`),
+Silero VAD (`silero_vad.onnx`), and spoken language identification
+(`tinylid.bin`) model files, verified against pinned SHA-256 hashes at build
+time. All audio transcription and on-screen hotword biasing happen on the device.
+
+### Optional Downloaded Models
+
+When you choose another local model and download it, the weights are fetched
+at runtime from Hugging Face and stored in the app's Application Support
+directory.
+
+When you choose a Whisper model, the files are fetched from the
 [`argmaxinc/whisperkit-coreml`](https://huggingface.co/argmaxinc/whisperkit-coreml)
 repository on Hugging Face and stored in the app's Application Support
 directory. They are Core ML conversions of OpenAI's Whisper models, which are

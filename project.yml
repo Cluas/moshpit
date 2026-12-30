@@ -115,6 +115,10 @@ targets:
         basedOnDependencyAnalysis: false
         showEnvVars: false
     postBuildScripts:
+      - name: Bundle TinyASR models
+        script: '"$SRCROOT/scripts/voice/fetch-tinyasr.sh" --copy-to "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/TinyASR"'
+        basedOnDependencyAnalysis: false
+        showEnvVars: false
       # After the frameworks are embedded: none may claim an older iOS in its
       # Info.plist than its binary needs, or App Store Connect refuses the
       # upload while processing it (ITMS-90208). onnxruntime.framework ships
@@ -344,7 +348,7 @@ targets:
         # Hugging Face — weights in, nothing out — which is why the strings
         # below say "audio" rather than a blanket "nothing leaves the device".
         # Keep code and copy in lockstep if either ever changes.
-        NSMicrophoneUsageDescription: "Voice input uses the microphone so you can dictate commands and prompts into your terminal. Your audio is transcribed on this device — by Apple's speech models or by a speech model you download — and is never uploaded anywhere."
+        NSMicrophoneUsageDescription: "Voice input uses the microphone so you can dictate commands and prompts into your terminal. Your audio is transcribed on this device — by the built-in speech model, Apple's speech models, or a model you download — and is never uploaded anywhere."
         NSSpeechRecognitionUsageDescription: "Dictation runs on-device speech recognition. Your voice and transcripts never leave this device — Moshpit does not use server-based recognition."
         # MUST live here, not just in Info.plist: XcodeGen regenerates that file
         # from this block, so a key added to the plist by hand silently vanishes

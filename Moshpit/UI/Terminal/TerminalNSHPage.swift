@@ -565,7 +565,8 @@ enum TerminalNSHIntent: Equatable {
     case sendText(String)
     case dictationEdit(String)
     case dictationEngine(String)
-    case dictationFallbackApple, dictationOpenModels, dictationResume
+    case dictationFallbackApple, dictationOpenModels, dictationResume, dictationTapEdit
+    case micHoldStart, micHoldFinish, micHoldCancel
     case voiceSendReturn, voiceNoticeDismiss
 
     init?(_ message: [String: Any]) {
@@ -604,6 +605,13 @@ enum TerminalNSHIntent: Equatable {
             self = ev == "arrow" ? .arrow(dir) : .scroll(dir)
         case "keyboard": self = .keyboard
         case "mic": self = .mic
+        case "mic-hold":
+            switch message["action"] as? String {
+            case "start": self = .micHoldStart
+            case "finish": self = .micHoldFinish
+            case "cancel": self = .micHoldCancel
+            default: return nil
+            }
         case "image": self = .image
         case "image-paste": self = .imagePaste
         case "image-camera": self = .imageCamera
@@ -653,6 +661,7 @@ enum TerminalNSHIntent: Equatable {
         case "dictation-fallback-apple": self = .dictationFallbackApple
         case "dictation-open-models": self = .dictationOpenModels
         case "dictation-resume": self = .dictationResume
+        case "dictation-tap-edit": self = .dictationTapEdit
         case "voice-send-return": self = .voiceSendReturn
         case "voice-notice-dismiss": self = .voiceNoticeDismiss
         default: return nil
