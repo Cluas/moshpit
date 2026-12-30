@@ -257,6 +257,12 @@ jobs:
             -scheme Moshpit \
             -clonedSourcePackagesDirPath "$SPM_CACHE_DIR"
 
+      - name: Cache TinyASR models
+        uses: actions/cache@v6
+        with:
+          path: build/tinyasr-models
+          key: tinyasr-${{ hashFiles('scripts/voice/fetch-tinyasr.sh') }}
+
       - name: Build for testing
         run: |
           xcodebuild build-for-testing \

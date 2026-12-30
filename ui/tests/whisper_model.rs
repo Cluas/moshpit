@@ -26,6 +26,7 @@ fn model(id: &str, name: &str) -> Model {
         partial: None,
         progress: None,
         selected: false,
+        bundled: false,
     }
 }
 
@@ -91,7 +92,7 @@ fn each_model_says_its_size_and_what_can_be_done() {
         "Download",
         "Models on this device",
         "1.6 GB",
-        "Downloads once from Hugging Face, then runs on this device. Bigger models handle mixed speech better, but slower.",
+        "TinyASR is built in. Extra models download once from Hugging Face and run on this device.",
     ] {
         assert!(
             app.screen().shows(text),
@@ -336,4 +337,71 @@ fn a_models_row_and_its_menu_lane_are_one_clipped_row() {
         "as wide as the card it is on"
     );
     channel.close();
+}
+
+#[test]
+fn bundled_model_shows_built_in_and_cannot_be_removed() {
+    let mut state = models();
+    state.models.insert(
+        0,
+        Model {
+            id: "tinyasr-bundled".into(),
+            name: "TinyASR".into(),
+            summary: "Built-in streaming recognition.".into(),
+            approximate: "75 MB".into(),
+            installed: Some("0 bytes".into()),
+            partial: None,
+            progress: None,
+            selected: true,
+            bundled: true,
+        },
+    );
+    state.models[1].selected = false;
+
+    let (mut app, channel) = start(Screen::WhisperModel, Params::default(), "whisper-model");
+    let told = hear(&channel);
+    show(&mut app, &channel, state);
+    app.wait_for("id:whisper-model-tinyasr-bundled").unwrap();
+    assert!(
+        app.screen()
+            .shows("Built in · Built-in streaming recognition.")
+    );
+    assert!(
+        app.screen()
+            .matches("id:whisper-model-in-use-tinyasr-bundled")
+            .unwrap()
+    );
+    assert!(
+        !app.screen()
+            .matches("id:whisper-model-more-tinyasr-bundled")
+            .unwrap()
+    );
+    // Selecting another downloaded model still works, and clicking back selects TinyASR.
+    app.press("id:whisper-model-base").unwrap();
+    assert_eq!(next(&told), json!({"ev": "select", "id": "base"}));
+    channel.close();
+
+    let (mut zh_app, zh_channel) = start(Screen::WhisperModel, zh_hans(), "whisper-model");
+    show(
+        &mut zh_app,
+        &zh_channel,
+        Models {
+            models: vec![Model {
+                id: "tinyasr-bundled".into(),
+                name: "TinyASR".into(),
+                summary: "中英实时转写".into(),
+                approximate: "75 MB".into(),
+                installed: Some("0 bytes".into()),
+                partial: None,
+                progress: None,
+                selected: true,
+                bundled: true,
+            }],
+            failure: None,
+            storage: None,
+        },
+    );
+    zh_app.wait_for("id:whisper-model-tinyasr-bundled").unwrap();
+    assert!(zh_app.screen().shows("内置 · 中英实时转写"));
+    zh_channel.close();
 }

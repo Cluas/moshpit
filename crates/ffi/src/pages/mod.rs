@@ -254,8 +254,20 @@ mod tests {
     fn a_udp_range_is_saved_by_the_pages_rule() {
         use super::settings::{PortRange, settings_udp_ports};
         let ports = |a: &str, b: &str| settings_udp_ports(a.into(), b.into());
-        assert_eq!(ports(" 60000 ", "61000"), Some(PortRange { start: 60000, end: 61000 }));
-        assert_eq!(ports("5000", "5000"), Some(PortRange { start: 5000, end: 5000 }));
+        assert_eq!(
+            ports(" 60000 ", "61000"),
+            Some(PortRange {
+                start: 60000,
+                end: 61000
+            })
+        );
+        assert_eq!(
+            ports("5000", "5000"),
+            Some(PortRange {
+                start: 5000,
+                end: 5000
+            })
+        );
         assert_eq!(ports("abc", "61000"), None);
         assert_eq!(ports("0", "61000"), None);
         assert_eq!(ports("1", "70000"), None);
@@ -555,6 +567,7 @@ mod tests {
             partial: Some("48 MB".into()),
             progress: Some(0.42),
             selected: false,
+            bundled: false,
         };
         let json = page_message(PageMessage::WhisperModel {
             state: WhisperModelsState {

@@ -21,8 +21,21 @@ struct WhisperModelOption: Identifiable, Equatable, Sendable {
     /// Bytes of an interrupted download waiting in the resume cache. Zero when
     /// there's nothing to carry on from.
     let partialBytes: Int64
+    /// Built into the app bundle; always ready and cannot be removed.
+    let isBundled: Bool
 
-    var isInstalled: Bool { installedBytes != nil }
+    init(id: String, name: String, summary: String, approximateBytes: Int64,
+         installedBytes: Int64?, partialBytes: Int64, isBundled: Bool = false) {
+        self.id = id
+        self.name = name
+        self.summary = summary
+        self.approximateBytes = approximateBytes
+        self.installedBytes = installedBytes
+        self.partialBytes = partialBytes
+        self.isBundled = isBundled
+    }
+
+    var isInstalled: Bool { isBundled || installedBytes != nil }
     /// Started but not finished — the row offers Resume rather than Download.
     var isPartial: Bool { !isInstalled && partialBytes > 0 }
 }
@@ -134,6 +147,9 @@ struct WhisperModelLoader: Sendable {
                 // X-ASR streams, and each dictation opens and closes its own
                 // (``XASRStream``); the store never holds it.
                 throw WhisperModelFailure.incomplete(WhisperModelStore.displayName(for: variant))
+            case .tinyasr:
+                // TinyASR streams through ``TinyASRRuntime``; the store never holds it.
+                throw WhisperModelFailure.incomplete(WhisperModelStore.displayName(for: variant))
             }
         })
 }
@@ -142,6 +158,8 @@ struct WhisperModelLoader: Sendable {
 /// dictation engine treat both alike; only fetching, telling whether a
 /// download is complete, and loading differ.
 enum LocalModelFamily: Sendable, Equatable {
+    /// Bundled TinyASR (``TinyASR``).
+    case tinyasr
     /// A WhisperKit (Core ML) variant from argmaxinc/whisperkit-coreml.
     case whisper
     /// Qwen3-ASR on sherpa-onnx (``Qwen3ASR``).
@@ -149,9 +167,12 @@ enum LocalModelFamily: Sendable, Equatable {
     /// X-ASR, the streaming model, on sherpa-onnx (``XASR``, B763).
     case xasr
 
+    /// Bundled into the app resource directory rather than downloaded at runtime.
+    var isBundled: Bool { self == .tinyasr }
+
     /// Downloaded as a pinned list of files into its own folder
     /// (``ModelFileDownloader``), which is also its resume cache.
-    var isPinnedFiles: Bool { self != .whisper }
+    var isPinnedFiles: Bool { self == .qwen3 || self == .xasr }
 }
 
 // MARK: - Store
@@ -211,6 +232,9 @@ actor WhisperModelStore {
     /// in either, and needs no language set to get an English sentence right
     /// (docs/nsh/ASR-2026-11.md).
     private static let curated: [CuratedModel] = [
+        CuratedModel(id: TinyASR.variant, name: TinyASR.displayName,
+         summary: String(localized: "Built in. Fast streaming recognition for Chinese and English, with on-screen technical terms."),
+         bytes: TinyASR.approximateBytes, family: .tinyasr),
         CuratedModel(id: Qwen3ASR.variant, name: "Qwen3-ASR 0.6B",
          summary: String(localized: "Best for Chinese with English terms in it. Listens for the file names and branches on screen."),
          bytes: Qwen3ASR.totalBytes, family: .qwen3),
@@ -292,6 +316,8 @@ actor WhisperModelStore {
     /// rather than corrupting anything.
     nonisolated static func folder(for variant: String) -> URL {
         switch family(of: variant) {
+        case .tinyasr:
+            return TinyASR.bundledFolder
         case .whisper:
             return downloadBase
                 .appendingPathComponent("models", isDirectory: true)
@@ -304,21 +330,22 @@ actor WhisperModelStore {
         }
     }
 
-    /// Which runtime a catalog id belongs to. Anything not Qwen3-ASR's or
-    /// X-ASR's is a WhisperKit variant, as every stored id was before them.
+    /// Which runtime a catalog id belongs to. Anything not TinyASR's, Qwen3-ASR's
+    /// or X-ASR's is a WhisperKit variant, as every stored id was before them.
     nonisolated static func family(of variant: String) -> LocalModelFamily {
         switch variant {
+        case TinyASR.variant: return .tinyasr
         case Qwen3ASR.variant: return .qwen3
         case XASR.variant: return .xasr
         default: return .whisper
         }
     }
 
-    /// True only when every required CoreML bundle is on disk in full. For
-    /// Qwen3-ASR: every pinned file in place at its size.
+    /// True only when every required bundle is on disk in full.
     nonisolated static func isInstalled(_ variant: String) -> Bool {
         let folder = folder(for: variant)
         switch family(of: variant) {
+        case .tinyasr: return TinyASR.isComplete(folder)
         case .qwen3: return Qwen3ASR.isComplete(folder)
         case .xasr: return XASR.isComplete(folder)
         case .whisper: return isComplete(folder)
@@ -377,14 +404,20 @@ actor WhisperModelStore {
             isInstalled(variant) || partialBytes(for: variant) > 0
         }
         offered.insert(contentsOf: sherpa.compactMap { id in curated.first { $0.id == id } }, at: 0)
+        if let bundled = curated.first(where: { $0.family == .tinyasr }), isInstalled(bundled.id) {
+            offered.insert(bundled, at: 0)
+        }
         return offered.map { entry in
-            WhisperModelOption(
+            let bundled = entry.family.isBundled
+            let installed = isInstalled(entry.id)
+            return WhisperModelOption(
                 id: entry.id,
                 name: entry.name,
                 summary: entry.summary,
                 approximateBytes: entry.bytes,
-                installedBytes: isInstalled(entry.id) ? directorySize(folder(for: entry.id)) : nil,
-                partialBytes: isInstalled(entry.id) ? 0 : partialBytes(for: entry.id))
+                installedBytes: bundled ? (installed ? 0 : nil) : (installed ? directorySize(folder(for: entry.id)) : nil),
+                partialBytes: (bundled || installed) ? 0 : partialBytes(for: entry.id),
+                isBundled: bundled)
         }
     }
 
@@ -538,6 +571,8 @@ actor WhisperModelStore {
     private func downloadOnce(variant: String,
                               onProgress: @escaping @Sendable (Double) -> Void) async throws {
         switch Self.family(of: variant) {
+        case .tinyasr:
+            return
         case .qwen3:
             try await ModelFileDownloader.fetch(
                 Qwen3ASR.files, into: Self.folder(for: variant), url: Qwen3ASR.url(for:),
@@ -585,6 +620,7 @@ actor WhisperModelStore {
     /// `.incomplete` files behind would keep charging the user disk for a
     /// download they just discarded, and Storage would under-report it.
     func remove(variant: String) throws {
+        guard !Self.family(of: variant).isBundled else { return }
         if loaded?.variant == variant { loaded = nil }
         // Still loading, it lands after this: `model(for:)` sees the count
         // moved and does not keep it.
@@ -597,6 +633,7 @@ actor WhisperModelStore {
 
     /// Throw away a half-finished download without touching installed models.
     func discardPartial(variant: String) throws {
+        guard !Self.family(of: variant).isBundled else { return }
         // Qwen3-ASR's and X-ASR's resume cache is their folder: only a
         // download that never finished may go.
         if Self.family(of: variant).isPinnedFiles, loader.isInstalled(variant) { return }

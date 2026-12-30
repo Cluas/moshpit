@@ -321,7 +321,7 @@ pub const ALL: [Spec; 32] = [
         "voiceEngine",
         "moshpit.settings.voiceEngine",
         Kind::String,
-        Default::String("apple"),
+        Default::String("whisper"),
     ),
     spec(
         "whisperLanguage",
@@ -567,7 +567,7 @@ impl Settings {
     }
 
     pub fn voice_engine(&self) -> VoiceEngine {
-        VoiceEngine::from_raw(&self.string("voiceEngine")).unwrap_or(VoiceEngine::Apple)
+        VoiceEngine::from_raw(&self.string("voiceEngine")).unwrap_or(VoiceEngine::Whisper)
     }
 
     pub fn set_voice_engine(&self, engine: VoiceEngine) {
@@ -690,7 +690,7 @@ mod tests {
         assert_eq!(s.udp_range(), (60000, 61000));
         assert_eq!(s.app_icon_id(), "default");
         assert_eq!(s.push_relay_url(), DEFAULT_PUSH_RELAY);
-        assert_eq!(s.voice_engine(), VoiceEngine::Apple);
+        assert_eq!(s.voice_engine(), VoiceEngine::Whisper);
     }
 
     #[test]

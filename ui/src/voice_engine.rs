@@ -92,7 +92,7 @@ impl Engine {
         match self {
             Engine::Apple => t!("No download. One language per session."),
             Engine::Whisper => t!(
-                "Downloads a model. Around 100 languages, and copes with a sentence that mixes two."
+                "Built-in TinyASR works offline out of the box; optional models handle up to ~100 languages and mixed speech."
             ),
         }
     }

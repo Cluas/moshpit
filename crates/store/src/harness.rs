@@ -43,7 +43,7 @@ use crate::host::{Defaults, Keychain, KeychainError, MemoryDefaults};
 use crate::known_hosts::{self, KeychainKnownHosts, KnownHostsStore, StoreError, Table};
 use crate::plist::Plist;
 use crate::readiness::Readiness;
-use crate::settings::{self, Kind, SettingValue, Settings};
+use crate::settings::{self, Kind, SettingValue, Settings, VoiceEngine};
 use crate::shortcuts::{ShortcutStore, TerminalShortcut};
 use crate::ssh_keys::{SshKeyAlgorithm, SshKeyRecord, SshKeyStore};
 use crate::themes::{self, AnsiSlot, TerminalTheme, ThemeStore};
@@ -1619,9 +1619,14 @@ pub fn view108_knowing(store: &str, snapshot: &str, known: &str) -> String {
                         "predictMode" => {
                             SettingValue::String(settings.predict_mode().raw_value().to_owned())
                         }
-                        "voiceEngine" => {
-                            SettingValue::String(settings.voice_engine().raw_value().to_owned())
-                        }
+                        // 1.0.8 defaulted an unset voice engine to Apple.
+                        "voiceEngine" => match defaults
+                            .get(spec.key)
+                            .and_then(|v| v.as_str().and_then(VoiceEngine::from_raw))
+                        {
+                            Some(stored) => SettingValue::String(stored.raw_value().to_owned()),
+                            None => SettingValue::String(VoiceEngine::Apple.raw_value().to_owned()),
+                        },
                         "pushRelayURL" => SettingValue::String(settings.push_relay_url()),
                         // 1.0.8 reads the declined hosts with
                         // `stringArray(forKey:)`: an array holding anything

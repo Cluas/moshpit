@@ -86,7 +86,7 @@ enum DictationFailure: Equatable, Error {
 /// from `AppSettings` at the moment the mic key is tapped, so changing any of
 /// it in Settings takes effect on the next session with no extra plumbing.
 struct DictationRequest: Equatable, Sendable {
-    var engine: VoiceEngineKind = .apple
+    var engine: VoiceEngineKind = .whisper
     /// BCP-47 for the Apple engines; "" means Automatic.
     var appleLocaleId: String = ""
     /// Whisper language code ("zh", "en", …); "" means let Whisper detect.

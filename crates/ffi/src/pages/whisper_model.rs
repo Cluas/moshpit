@@ -28,6 +28,8 @@ pub struct WhisperModelRow {
     /// How far its download is, 0 to 1, while one runs.
     pub progress: Option<f64>,
     pub selected: bool,
+    #[uniffi(default = false)]
+    pub bundled: bool,
 }
 
 /// What the Model page tells the host.
@@ -70,6 +72,7 @@ impl From<WhisperModelsState> for Models {
                     partial: m.partial,
                     progress: m.progress,
                     selected: m.selected,
+                    bundled: m.bundled,
                 })
                 .collect(),
             failure: s.failure,

@@ -9661,6 +9661,58 @@
         }
       }
     },
+    "Built in. Fast streaming recognition for Chinese and English, with on-screen technical terms.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Integriert. Schnelle Echtzeit-Erkennung für Chinesisch und Englisch inklusive Fachbegriffen auf dem Bildschirm."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Integrado. Reconocimiento fluido en tiempo real para chino e inglés con términos técnicos en pantalla."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Intégré. Reconnaissance rapide en direct pour le chinois et l’anglais avec les termes techniques à l’écran."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内蔵。中国語と英語の高速ストリーミング認識（画面上の技術用語に対応）。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "내장됨. 화면의 기술 용어를 포함한 중국어 및 영어 빠른 실시간 인식."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Integrado. Reconhecimento rápido em tempo real para chinês e inglês com termos técnicos da tela."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已内置。中英文高速实时转写，并可结合屏幕上的技术词汇提高准确率。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已內建。中英文高速即時轉寫，並可結合畫面上的技術詞彙提高準確率。"
+          }
+        }
+      }
+    },
     "Built-in": {
       "localizations": {
         "de": {
@@ -9709,6 +9761,58 @@
           "stringUnit": {
             "state": "translated",
             "value": "內建"
+          }
+        }
+      }
+    },
+    "Built-in TinyASR works offline out of the box; optional models handle up to ~100 languages and mixed speech.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das integrierte TinyASR arbeitet sofort offline; optionale Modelle unterstützen rund 100 Sprachen und gemischte Sprache."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TinyASR integrado funciona sin conexión desde el primer momento; los modelos opcionales admiten unos 100 idiomas y habla mezclada."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TinyASR intégré fonctionne hors ligne sans réglage ; des modèles optionnels gèrent environ 100 langues et les phrases mixtes."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内蔵の TinyASR はそのままオフラインで利用可能。追加モデルは約 100 言語と複数言語の混在に対応します。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "내장 TinyASR은 바로 오프라인으로 작동하며, 선택 모델은 약 100개 언어와 혼용 발화를 지원합니다."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TinyASR integrado funciona offline de imediato; modelos opcionais cobrem cerca de 100 idiomas e fala misturada."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内置 TinyASR 开箱即可离线识别；其他模型支持约 100 种语言及混说。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "內建 TinyASR 開箱即可離線辨識；其他模型支援約 100 種語言及混說。"
           }
         }
       }

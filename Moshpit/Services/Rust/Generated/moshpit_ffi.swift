@@ -505,6 +505,22 @@ fileprivate struct FfiConverterInt64: FfiConverterPrimitive {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterFloat: FfiConverterPrimitive {
+    typealias FfiType = Float
+    typealias SwiftType = Float
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Float {
+        return try lift(readFloat(&buf))
+    }
+
+    public static func write(_ value: Float, into buf: inout [UInt8]) {
+        writeFloat(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterDouble: FfiConverterPrimitive {
     typealias FfiType = Double
     typealias SwiftType = Double
@@ -9530,6 +9546,470 @@ public func FfiConverterTypeThemeStoreHandle_lower(_ value: ThemeStoreHandle) ->
 
 
 /**
+ * Spoken language identifier (`tinylid`) gated by Silero VAD.
+ */
+public protocol TinyAsrLidProtocol: AnyObject, Sendable {
+    
+    /**
+     * Detects the spoken language among `candidates` from 16 kHz mono audio.
+     */
+    func detect(samples: [Float], candidates: [String])  -> TinyAsrLidResult?
+    
+}
+/**
+ * Spoken language identifier (`tinylid`) gated by Silero VAD.
+ */
+open class TinyAsrLid: TinyAsrLidProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_moshpit_ffi_fn_clone_tinyasrlid(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_moshpit_ffi_fn_free_tinyasrlid(handle, $0) }
+    }
+
+    
+    /**
+     * Loads `tinylid.bin` and `silero_vad.onnx` from disk paths.
+     */
+public static func loadFile(lidPath: String, vadPath: String, threads: UInt32)throws  -> TinyAsrLid  {
+    return try  FfiConverterTypeTinyAsrLid_lift(try rustCallWithError(FfiConverterTypeTinyAsrError_lift) {
+    uniffi_moshpit_ffi_fn_constructor_tinyasrlid_load_file(
+        FfiConverterString.lower(lidPath),
+        FfiConverterString.lower(vadPath),
+        FfiConverterUInt32.lower(threads),$0
+    )
+})
+}
+    
+
+    
+    /**
+     * Detects the spoken language among `candidates` from 16 kHz mono audio.
+     */
+open func detect(samples: [Float], candidates: [String]) -> TinyAsrLidResult?  {
+    return try!  FfiConverterOptionTypeTinyAsrLidResult.lift(try! rustCall() {
+    uniffi_moshpit_ffi_fn_method_tinyasrlid_detect(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceFloat.lower(samples),
+        FfiConverterSequenceString.lower(candidates),$0
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTinyAsrLid: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = TinyAsrLid
+
+    public static func lift(_ handle: UInt64) throws -> TinyAsrLid {
+        return TinyAsrLid(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: TinyAsrLid) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TinyAsrLid {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: TinyAsrLid, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTinyAsrLid_lift(_ handle: UInt64) throws -> TinyAsrLid {
+    return try FfiConverterTypeTinyAsrLid.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTinyAsrLid_lower(_ value: TinyAsrLid) -> UInt64 {
+    return FfiConverterTypeTinyAsrLid.lower(value)
+}
+
+
+
+
+
+
+/**
+ * Loaded TinyASR acoustic recognizer + Silero VAD pair, shareable across sessions.
+ */
+public protocol TinyAsrModelProtocol: AnyObject, Sendable {
+    
+    /**
+     * Streaming chunk size in milliseconds.
+     */
+    func chunkMs()  -> UInt32
+    
+    /**
+     * Language codes declared by this `.tzf` model file.
+     */
+    func langs()  -> [String]
+    
+    /**
+     * Starts a live streaming + second-pass session for a single `lang`.
+     */
+    func startSession(lang: String, hotwords: [String], lowCpu: Bool) throws  -> TinyAsrSession
+    
+}
+/**
+ * Loaded TinyASR acoustic recognizer + Silero VAD pair, shareable across sessions.
+ */
+open class TinyAsrModel: TinyAsrModelProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_moshpit_ffi_fn_clone_tinyasrmodel(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_moshpit_ffi_fn_free_tinyasrmodel(handle, $0) }
+    }
+
+    
+    /**
+     * Streams `.tzf` weights and loads Silero VAD from uncompressed disk paths.
+     */
+public static func loadFile(asrPath: String, vadPath: String, threads: UInt32)throws  -> TinyAsrModel  {
+    return try  FfiConverterTypeTinyAsrModel_lift(try rustCallWithError(FfiConverterTypeTinyAsrError_lift) {
+    uniffi_moshpit_ffi_fn_constructor_tinyasrmodel_load_file(
+        FfiConverterString.lower(asrPath),
+        FfiConverterString.lower(vadPath),
+        FfiConverterUInt32.lower(threads),$0
+    )
+})
+}
+    
+
+    
+    /**
+     * Streaming chunk size in milliseconds.
+     */
+open func chunkMs() -> UInt32  {
+    return try!  FfiConverterUInt32.lift(try! rustCall() {
+    uniffi_moshpit_ffi_fn_method_tinyasrmodel_chunk_ms(
+            self.uniffiCloneHandle(),$0
+    )
+})
+}
+    
+    /**
+     * Language codes declared by this `.tzf` model file.
+     */
+open func langs() -> [String]  {
+    return try!  FfiConverterSequenceString.lift(try! rustCall() {
+    uniffi_moshpit_ffi_fn_method_tinyasrmodel_langs(
+            self.uniffiCloneHandle(),$0
+    )
+})
+}
+    
+    /**
+     * Starts a live streaming + second-pass session for a single `lang`.
+     */
+open func startSession(lang: String, hotwords: [String], lowCpu: Bool)throws  -> TinyAsrSession  {
+    return try  FfiConverterTypeTinyAsrSession_lift(try rustCallWithError(FfiConverterTypeTinyAsrError_lift) {
+    uniffi_moshpit_ffi_fn_method_tinyasrmodel_start_session(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(lang),
+        FfiConverterSequenceString.lower(hotwords),
+        FfiConverterBool.lower(lowCpu),$0
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTinyAsrModel: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = TinyAsrModel
+
+    public static func lift(_ handle: UInt64) throws -> TinyAsrModel {
+        return TinyAsrModel(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: TinyAsrModel) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TinyAsrModel {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: TinyAsrModel, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTinyAsrModel_lift(_ handle: UInt64) throws -> TinyAsrModel {
+    return try FfiConverterTypeTinyAsrModel.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTinyAsrModel_lower(_ value: TinyAsrModel) -> UInt64 {
+    return FfiConverterTypeTinyAsrModel.lower(value)
+}
+
+
+
+
+
+
+/**
+ * Active streaming TinyASR recognition session.
+ */
+public protocol TinyAsrSessionProtocol: AnyObject, Sendable {
+    
+    /**
+     * Flushes remaining audio with a full-context second pass and clears `volatile`.
+     */
+    func finish()  -> TinyAsrTranscriptUpdate
+    
+    /**
+     * Pushes 16 kHz mono PCM `f32` samples in `[-1, 1]` and returns the full transcript state.
+     */
+    func push(samples: [Float])  -> TinyAsrTranscriptUpdate
+    
+}
+/**
+ * Active streaming TinyASR recognition session.
+ */
+open class TinyAsrSession: TinyAsrSessionProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_moshpit_ffi_fn_clone_tinyasrsession(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_moshpit_ffi_fn_free_tinyasrsession(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * Flushes remaining audio with a full-context second pass and clears `volatile`.
+     */
+open func finish() -> TinyAsrTranscriptUpdate  {
+    return try!  FfiConverterTypeTinyAsrTranscriptUpdate_lift(try! rustCall() {
+    uniffi_moshpit_ffi_fn_method_tinyasrsession_finish(
+            self.uniffiCloneHandle(),$0
+    )
+})
+}
+    
+    /**
+     * Pushes 16 kHz mono PCM `f32` samples in `[-1, 1]` and returns the full transcript state.
+     */
+open func push(samples: [Float]) -> TinyAsrTranscriptUpdate  {
+    return try!  FfiConverterTypeTinyAsrTranscriptUpdate_lift(try! rustCall() {
+    uniffi_moshpit_ffi_fn_method_tinyasrsession_push(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceFloat.lower(samples),$0
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTinyAsrSession: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = TinyAsrSession
+
+    public static func lift(_ handle: UInt64) throws -> TinyAsrSession {
+        return TinyAsrSession(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: TinyAsrSession) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TinyAsrSession {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: TinyAsrSession, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTinyAsrSession_lift(_ handle: UInt64) throws -> TinyAsrSession {
+    return try FfiConverterTypeTinyAsrSession.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTinyAsrSession_lower(_ value: TinyAsrSession) -> UInt64 {
+    return FfiConverterTypeTinyAsrSession.lower(value)
+}
+
+
+
+
+
+
+/**
  * How far a transfer is (0…1); return `false` to stop it.
  */
 public protocol TransferProgress: AnyObject, Sendable {
@@ -16509,6 +16989,132 @@ public func FfiConverterTypeThemeRecord_lower(_ value: ThemeRecord) -> RustBuffe
 }
 
 
+/**
+ * Language identification winner and confidence in `[0, 1]`.
+ */
+public struct TinyAsrLidResult: Equatable, Hashable {
+    public var language: String
+    public var probability: Float
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(language: String, probability: Float) {
+        self.language = language
+        self.probability = probability
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TinyAsrLidResult: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTinyAsrLidResult: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TinyAsrLidResult {
+        return
+            try TinyAsrLidResult(
+                language: FfiConverterString.read(from: &buf), 
+                probability: FfiConverterFloat.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TinyAsrLidResult, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.language, into: &buf)
+        FfiConverterFloat.write(value.probability, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTinyAsrLidResult_lift(_ buf: RustBuffer) throws -> TinyAsrLidResult {
+    return try FfiConverterTypeTinyAsrLidResult.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTinyAsrLidResult_lower(_ value: TinyAsrLidResult) -> RustBuffer {
+    return FfiConverterTypeTinyAsrLidResult.lower(value)
+}
+
+
+/**
+ * Incremental or final transcript snapshot produced by TinyASR.
+ */
+public struct TinyAsrTranscriptUpdate: Equatable, Hashable {
+    /**
+     * Committed sentence text so far.
+     */
+    public var finalized: String
+    /**
+     * Open/streaming hypothesis following `finalized`.
+     */
+    public var volatile: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Committed sentence text so far.
+         */finalized: String, 
+        /**
+         * Open/streaming hypothesis following `finalized`.
+         */volatile: String) {
+        self.finalized = finalized
+        self.volatile = volatile
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension TinyAsrTranscriptUpdate: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTinyAsrTranscriptUpdate: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TinyAsrTranscriptUpdate {
+        return
+            try TinyAsrTranscriptUpdate(
+                finalized: FfiConverterString.read(from: &buf), 
+                volatile: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: TinyAsrTranscriptUpdate, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.finalized, into: &buf)
+        FfiConverterString.write(value.volatile, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTinyAsrTranscriptUpdate_lift(_ buf: RustBuffer) throws -> TinyAsrTranscriptUpdate {
+    return try FfiConverterTypeTinyAsrTranscriptUpdate.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTinyAsrTranscriptUpdate_lower(_ value: TinyAsrTranscriptUpdate) -> RustBuffer {
+    return FfiConverterTypeTinyAsrTranscriptUpdate.lower(value)
+}
+
+
 public struct TmuxPaneValue: Equatable, Hashable {
     public var id: String
     public var windowId: String
@@ -16941,13 +17547,14 @@ public struct WhisperModelRow: Equatable, Hashable {
      */
     public var progress: Double?
     public var selected: Bool
+    public var bundled: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
     public init(id: String, name: String, summary: String, approximate: String, installed: String?, partial: String?, 
         /**
          * How far its download is, 0 to 1, while one runs.
-         */progress: Double?, selected: Bool) {
+         */progress: Double?, selected: Bool, bundled: Bool = false) {
         self.id = id
         self.name = name
         self.summary = summary
@@ -16956,6 +17563,7 @@ public struct WhisperModelRow: Equatable, Hashable {
         self.partial = partial
         self.progress = progress
         self.selected = selected
+        self.bundled = bundled
     }
 
     
@@ -16981,7 +17589,8 @@ public struct FfiConverterTypeWhisperModelRow: FfiConverterRustBuffer {
                 installed: FfiConverterOptionString.read(from: &buf), 
                 partial: FfiConverterOptionString.read(from: &buf), 
                 progress: FfiConverterOptionDouble.read(from: &buf), 
-                selected: FfiConverterBool.read(from: &buf)
+                selected: FfiConverterBool.read(from: &buf), 
+                bundled: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -16994,6 +17603,7 @@ public struct FfiConverterTypeWhisperModelRow: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.partial, into: &buf)
         FfiConverterOptionDouble.write(value.progress, into: &buf)
         FfiConverterBool.write(value.selected, into: &buf)
+        FfiConverterBool.write(value.bundled, into: &buf)
     }
 }
 
@@ -28106,6 +28716,93 @@ public func FfiConverterTypeThemeImportError_lower(_ value: ThemeImportError) ->
     return FfiConverterTypeThemeImportError.lower(value)
 }
 
+
+/**
+ * Failure loading a TinyASR model or starting a recognition session.
+ */
+public enum TinyAsrError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
+
+    
+    
+    case LoadFailed(message: String
+    )
+    case SessionFailed(message: String
+    )
+
+    
+
+    
+
+    
+    public var errorDescription: String? {
+        String(reflecting: self)
+    }
+    
+}
+
+#if compiler(>=6)
+extension TinyAsrError: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTinyAsrError: FfiConverterRustBuffer {
+    typealias SwiftType = TinyAsrError
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TinyAsrError {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        
+
+        
+        case 1: return .LoadFailed(
+            message: try FfiConverterString.read(from: &buf)
+            )
+        case 2: return .SessionFailed(
+            message: try FfiConverterString.read(from: &buf)
+            )
+
+         default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: TinyAsrError, into buf: inout [UInt8]) {
+        switch value {
+
+        
+
+        
+        
+        case let .LoadFailed(message):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(message, into: &buf)
+            
+        
+        case let .SessionFailed(message):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(message, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTinyAsrError_lift(_ buf: RustBuffer) throws -> TinyAsrError {
+    return try FfiConverterTypeTinyAsrError.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTinyAsrError_lower(_ value: TinyAsrError) -> RustBuffer {
+    return FfiConverterTypeTinyAsrError.lower(value)
+}
+
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
 /**
@@ -29717,6 +30414,30 @@ fileprivate struct FfiConverterOptionTypeStoredKeyFacts: FfiConverterRustBuffer 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeTinyAsrLidResult: FfiConverterRustBuffer {
+    typealias SwiftType = TinyAsrLidResult?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeTinyAsrLidResult.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeTinyAsrLidResult.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeTmuxReadModel: FfiConverterRustBuffer {
     typealias SwiftType = TmuxReadModel?
 
@@ -30143,6 +30864,31 @@ fileprivate struct FfiConverterSequenceUInt64: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterUInt64.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceFloat: FfiConverterRustBuffer {
+    typealias SwiftType = [Float]
+
+    public static func write(_ value: [Float], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterFloat.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [Float] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [Float]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterFloat.read(from: &buf))
         }
         return seq
     }
@@ -33753,6 +34499,24 @@ private let initializationResult: InitializationResult = {
     if (uniffi_moshpit_ffi_checksum_method_themestorehandle_theme() != 14726) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_moshpit_ffi_checksum_method_tinyasrlid_detect() != 20191) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_moshpit_ffi_checksum_method_tinyasrmodel_chunk_ms() != 3035) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_moshpit_ffi_checksum_method_tinyasrmodel_langs() != 11563) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_moshpit_ffi_checksum_method_tinyasrmodel_start_session() != 1640) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_moshpit_ffi_checksum_method_tinyasrsession_finish() != 46139) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_moshpit_ffi_checksum_method_tinyasrsession_push() != 48381) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_moshpit_ffi_checksum_constructor_agentmachine_new() != 25823) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -33805,6 +34569,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_moshpit_ffi_checksum_constructor_themestorehandle_new() != 40889) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_moshpit_ffi_checksum_constructor_tinyasrlid_load_file() != 11041) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_moshpit_ffi_checksum_constructor_tinyasrmodel_load_file() != 62613) {
         return InitializationResult.apiChecksumMismatch
     }
 

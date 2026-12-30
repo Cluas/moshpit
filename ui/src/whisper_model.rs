@@ -7,7 +7,8 @@
 //! it posts what the page shows ([`Message`]), `{"op": "models", …}`
 //! ([`Models`]), again whenever that changes (a download's progress, one
 //! finishing, a removal). Sizes come formatted as the system formats bytes
-//! for this locale; the page says what they mean. What a model's row shows
+//! for this locale; the page says what they mean (`"Built in"` when
+//! `bundled` is true). What a model's row shows
 //! is the host's answer, never the page's guess: a model removed while it was
 //! loading is the store's to drop (B124), not something the page tracks. The
 //! page tells it:
@@ -79,6 +80,9 @@ pub struct Model {
     pub progress: Option<f64>,
     /// It is the model a dictation would use.
     pub selected: bool,
+    /// Built into the app bundle; always ready and cannot be removed.
+    #[serde(default)]
+    pub bundled: bool,
 }
 
 /// What the page shows.
@@ -189,7 +193,7 @@ pub fn WhisperModelScreen(props: ScreenProps) -> impl IntoElement {
                     section()
                         .item(view().w_full().child(list), Inset::Content)
                         .footer(t!(
-                            "Downloads once from Hugging Face, then runs on this device. Bigger models handle mixed speech better, but slower."
+                            "TinyASR is built in. Extra models download once from Hugging Face and run on this device."
                         ))
                         .into_element(),
                     when(
@@ -230,11 +234,13 @@ pub fn WhisperModelScreen(props: ScreenProps) -> impl IntoElement {
         }))
 }
 
-/// What a model's row says under its name: its size (what it takes on the
-/// device, how much of a paused download is kept, or what a download
-/// takes), then what it is for.
+/// What a model's row says under its name: `"Built in"` for a bundled
+/// model, else its size (what it takes on the device, how much of a paused
+/// download is kept, or what a download takes), then what it is for.
 pub fn subtitle(model: &Model) -> String {
-    let size = if let Some(installed) = &model.installed {
+    let size = if model.bundled {
+        t!("Built in")
+    } else if let Some(installed) = &model.installed {
         installed.clone()
     } else if let Some(partial) = &model.partial {
         t!(
@@ -442,6 +448,9 @@ fn more(model: ReadSignal<Model>, state: Memo<Trailing>, id: String, tell: Tell)
         .items_center()
         .justify_center()
         .child(dynamic(move || {
+            if model.with(|m| m.bundled) {
+                return view().into_element();
+            }
             let state = state.get();
             let (tell, menu_id, id) = (tell.clone(), menu_id.clone(), id.clone());
             untracked(move || {
@@ -504,6 +513,7 @@ mod tests {
             partial: None,
             progress: None,
             selected: false,
+            bundled: false,
         }
     }
 

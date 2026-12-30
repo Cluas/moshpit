@@ -66,6 +66,7 @@ async-trait = "0.1"
 # The core's non-hot API for Swift and Kotlin: proc-macro scaffolding only
 # (no cargo_metadata in the app's library).
 uniffi = { version = "0.31", default-features = false }
+tinyasr.workspace = true
 
 [dev-dependencies]
 # examples/uniffi-bindgen.rs, which writes the Swift and Kotlin bindings.
