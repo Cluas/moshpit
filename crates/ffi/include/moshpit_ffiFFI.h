@@ -2279,6 +2279,11 @@ uint64_t uniffi_moshpit_ffi_fn_constructor_tinyasrlid_load_file(RustBuffer lid_p
 RustBuffer uniffi_moshpit_ffi_fn_method_tinyasrlid_detect(uint64_t ptr, RustBuffer samples, RustBuffer candidates, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_FN_METHOD_TINYASRLID_SPEECH_SAMPLE_COUNT
+#define UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_FN_METHOD_TINYASRLID_SPEECH_SAMPLE_COUNT
+uint32_t uniffi_moshpit_ffi_fn_method_tinyasrlid_speech_sample_count(uint64_t ptr, RustBuffer samples, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_FN_CLONE_TINYASRMODEL
 #define UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_FN_CLONE_TINYASRMODEL
 uint64_t uniffi_moshpit_ffi_fn_clone_tinyasrmodel(uint64_t handle, RustCallStatus *_Nonnull out_status
@@ -5362,6 +5367,12 @@ uint16_t uniffi_moshpit_ffi_checksum_method_themestorehandle_theme(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_CHECKSUM_METHOD_TINYASRLID_DETECT
 #define UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_CHECKSUM_METHOD_TINYASRLID_DETECT
 uint16_t uniffi_moshpit_ffi_checksum_method_tinyasrlid_detect(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_CHECKSUM_METHOD_TINYASRLID_SPEECH_SAMPLE_COUNT
+#define UNIFFI_FFIDEF_UNIFFI_MOSHPIT_FFI_CHECKSUM_METHOD_TINYASRLID_SPEECH_SAMPLE_COUNT
+uint16_t uniffi_moshpit_ffi_checksum_method_tinyasrlid_speech_sample_count(void
     
 );
 #endif

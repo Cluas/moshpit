@@ -40,8 +40,11 @@ struct TinyASRModelTests {
         let zhHit = TinyASR.chooseAutoLanguage(lidResult: ("zh", 0.55), candidates: bilingual)
         #expect(zhHit == "zh")
 
-        let weakEn = TinyASR.chooseAutoLanguage(lidResult: ("en", 0.62), candidates: bilingual)
+        let weakEn = TinyASR.chooseAutoLanguage(lidResult: ("en", 0.55), candidates: bilingual)
         #expect(weakEn == "zh")
+
+        let moderateEn = TinyASR.chooseAutoLanguage(lidResult: ("en", 0.68), candidates: bilingual)
+        #expect(moderateEn == "en")
 
         let strongEn = TinyASR.chooseAutoLanguage(lidResult: ("en", 0.88), candidates: bilingual)
         #expect(strongEn == "en")
@@ -180,6 +183,52 @@ struct TinyASRModelTests {
         #expect(openLeases.isEmpty)
     }
 
+    @Test("TinyASRDictationEngine auto mode waits through leading silence before running LID")
+    func engineAutoLidWaitsThroughLeadingSilenceBeforeDetecting() async throws {
+        let backend = FakeTinyASRBackend()
+        await backend.setNextLid(("en", 0.92))
+        let engine = TinyASRDictationEngine(
+            candidates: ["zh", "en"],
+            label: "TinyASR · Auto",
+            script: .simplified,
+            backend: backend,
+            isAvailable: { true })
+
+        try await engine.prepare { _ in }
+        try await engine.start()
+
+        let pump = Task<[DictationUpdate], Error> {
+            var collected: [DictationUpdate] = []
+            for try await update in engine.updates {
+                collected.append(update)
+            }
+            return collected
+        }
+
+        // Feed 3 seconds of leading silence in chunks; LID must stay idle and preroll stays trimmed.
+        for _ in 0..<3 {
+            engine.append(samples: [Float](repeating: 0.0, count: 16_000))
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let lidDuringSilence = await backend.lidCalls
+        #expect(lidDuringSilence == 0)
+
+        // Now speak English for 1 second.
+        engine.append(samples: [Float](repeating: 0.1, count: 16_000))
+        await engine.finishAudio()
+        _ = try await pump.value
+
+        let lidAfterSpeech = await backend.lidCalls
+        #expect(lidAfterSpeech == 1)
+        let opened = await backend.openedCalls
+        #expect(opened.count == 1)
+        #expect(opened[0].fileName == "en-es-it-pt.tzf")
+        #expect(opened[0].lang == "en")
+        let pushedSamples = backend.pushedSampleCount
+        #expect(pushedSamples > 16_000)
+        #expect(pushedSamples < 48_000)
+    }
+
     @Test("TinyASRDictationEngine cancel ends stream cleanly and releases lease")
     func engineCancel() async throws {
         let backend = FakeTinyASRBackend()
@@ -247,6 +296,12 @@ private actor FakeTinyASRBackend: TinyASRBackend {
 
     func endSession(_ id: UUID) async {
         openLeases.remove(id)
+    }
+
+    func speechSampleCount(samples: [Float]) async throws -> Int {
+        samples.reduce(0) { count, sample in
+            abs(sample) > 0.01 ? count + 1 : count
+        }
     }
 
     func detectLanguage(samples _: [Float], candidates _: [String]) async throws -> (language: String, probability: Float)? {

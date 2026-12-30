@@ -9555,6 +9555,12 @@ public protocol TinyAsrLidProtocol: AnyObject, Sendable {
      */
     func detect(samples: [Float], candidates: [String])  -> TinyAsrLidResult?
     
+    /**
+     * Returns how many 16 kHz samples Silero VAD considers speech (padded),
+     * allowing callers to wait for real vocalization before running LID.
+     */
+    func speechSampleCount(samples: [Float])  -> UInt32
+    
 }
 /**
  * Spoken language identifier (`tinylid`) gated by Silero VAD.
@@ -9634,6 +9640,19 @@ open func detect(samples: [Float], candidates: [String]) -> TinyAsrLidResult?  {
             self.uniffiCloneHandle(),
         FfiConverterSequenceFloat.lower(samples),
         FfiConverterSequenceString.lower(candidates),$0
+    )
+})
+}
+    
+    /**
+     * Returns how many 16 kHz samples Silero VAD considers speech (padded),
+     * allowing callers to wait for real vocalization before running LID.
+     */
+open func speechSampleCount(samples: [Float]) -> UInt32  {
+    return try!  FfiConverterUInt32.lift(try! rustCall() {
+    uniffi_moshpit_ffi_fn_method_tinyasrlid_speech_sample_count(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceFloat.lower(samples),$0
     )
 })
 }
@@ -17058,6 +17077,15 @@ public struct TinyAsrTranscriptUpdate: Equatable, Hashable {
      * Open/streaming hypothesis following `finalized`.
      */
     public var volatile: String
+    /**
+     * Latest end-of-turn probability reported by TinyASR (`0.0..=1.0`).
+     */
+    public var eouProbability: Float?
+    /**
+     * True when TinyASR committed a sentence on high-confidence end-of-turn
+     * and no open/tail partial words remain.
+     */
+    public var turnFinished: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -17067,9 +17095,18 @@ public struct TinyAsrTranscriptUpdate: Equatable, Hashable {
          */finalized: String, 
         /**
          * Open/streaming hypothesis following `finalized`.
-         */volatile: String) {
+         */volatile: String, 
+        /**
+         * Latest end-of-turn probability reported by TinyASR (`0.0..=1.0`).
+         */eouProbability: Float?, 
+        /**
+         * True when TinyASR committed a sentence on high-confidence end-of-turn
+         * and no open/tail partial words remain.
+         */turnFinished: Bool) {
         self.finalized = finalized
         self.volatile = volatile
+        self.eouProbability = eouProbability
+        self.turnFinished = turnFinished
     }
 
     
@@ -17089,13 +17126,17 @@ public struct FfiConverterTypeTinyAsrTranscriptUpdate: FfiConverterRustBuffer {
         return
             try TinyAsrTranscriptUpdate(
                 finalized: FfiConverterString.read(from: &buf), 
-                volatile: FfiConverterString.read(from: &buf)
+                volatile: FfiConverterString.read(from: &buf), 
+                eouProbability: FfiConverterOptionFloat.read(from: &buf), 
+                turnFinished: FfiConverterBool.read(from: &buf)
         )
     }
 
     public static func write(_ value: TinyAsrTranscriptUpdate, into buf: inout [UInt8]) {
         FfiConverterString.write(value.finalized, into: &buf)
         FfiConverterString.write(value.volatile, into: &buf)
+        FfiConverterOptionFloat.write(value.eouProbability, into: &buf)
+        FfiConverterBool.write(value.turnFinished, into: &buf)
     }
 }
 
@@ -29718,6 +29759,30 @@ fileprivate struct FfiConverterOptionInt64: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionFloat: FfiConverterRustBuffer {
+    typealias SwiftType = Float?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterFloat.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterFloat.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionDouble: FfiConverterRustBuffer {
     typealias SwiftType = Double?
 
@@ -34500,6 +34565,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_moshpit_ffi_checksum_method_tinyasrlid_detect() != 20191) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_moshpit_ffi_checksum_method_tinyasrlid_speech_sample_count() != 57640) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_moshpit_ffi_checksum_method_tinyasrmodel_chunk_ms() != 3035) {

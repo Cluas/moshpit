@@ -7,6 +7,13 @@ import MoshpitKit
 struct TinyASREngineUpdate: Equatable, Sendable {
     let finalized: String
     let volatile: String
+    let turnFinished: Bool
+
+    init(finalized: String, volatile: String, turnFinished: Bool = false) {
+        self.finalized = finalized
+        self.volatile = volatile
+        self.turnFinished = turnFinished
+    }
 }
 
 protocol TinyASRSessionDriving: AnyObject, Sendable {
@@ -17,6 +24,7 @@ protocol TinyASRSessionDriving: AnyObject, Sendable {
 protocol TinyASRBackend: Sendable {
     func beginSession() async -> UUID
     func endSession(_ id: UUID) async
+    func speechSampleCount(samples: [Float]) async throws -> Int
     func detectLanguage(samples: [Float], candidates: [String]) async throws -> (language: String, probability: Float)?
     func openSession(fileName: String, lang: String, hotwords: [String], lowCpu: Bool) async throws -> any TinyASRSessionDriving
 }
@@ -30,12 +38,20 @@ private final class FfiTinyASRSession: TinyASRSessionDriving, @unchecked Sendabl
 
     func push(samples: [Float]) -> TinyASREngineUpdate {
         let update = session.push(samples: samples)
-        return TinyASREngineUpdate(finalized: update.finalized, volatile: update.volatile)
+        return TinyASREngineUpdate(
+            finalized: update.finalized,
+            volatile: update.volatile,
+            turnFinished: update.turnFinished
+        )
     }
 
     func finish() -> TinyASREngineUpdate {
         let update = session.finish()
-        return TinyASREngineUpdate(finalized: update.finalized, volatile: update.volatile)
+        return TinyASREngineUpdate(
+            finalized: update.finalized,
+            volatile: update.volatile,
+            turnFinished: update.turnFinished
+        )
     }
 }
 
@@ -54,6 +70,11 @@ struct RuntimeTinyASRBackend: TinyASRBackend {
 
     func endSession(_ id: UUID) async {
         await runtime.endSession(id)
+    }
+
+    func speechSampleCount(samples: [Float]) async throws -> Int {
+        let lid = try await runtime.lid(folder: folder)
+        return Int(lid.speechSampleCount(samples: samples))
     }
 
     func detectLanguage(samples: [Float], candidates: [String]) async throws -> (language: String, probability: Float)? {
@@ -76,9 +97,9 @@ struct RuntimeTinyASRBackend: TinyASRBackend {
 ///
 /// Audio capture callbacks push 16 kHz mono float samples into an in-memory queue
 /// without blocking the audio tap. A background worker task drives either a direct
-/// session (when the language is pinned or a single candidate exists) or buffers
-/// up to `TinyASR.autoDetectMinimumSamples` (1.2 s) to classify the spoken language
-/// with `TinyAsrLid` before replaying buffered samples into the chosen `.tzf` model.
+/// session (when the language is pinned or a single candidate exists) or waits for
+/// Silero VAD speech (`TinyASR.autoDetectMinSpeechSamples`) before classifying the
+/// spoken language with `TinyAsrLid` and replaying buffered samples into the `.tzf` model.
 final class TinyASRDictationEngine: DictationEngine, @unchecked Sendable {
     let updates: AsyncThrowingStream<DictationUpdate, Error>
     let label: String
@@ -254,6 +275,8 @@ final class TinyASRDictationEngine: DictationEngine, @unchecked Sendable {
             if candidates.count == 1 {
                 baseLanguage = candidates[0]
             } else {
+                var samplesSinceLastProbe = 0
+                var sawSpeechAtCount: Int?
                 while true {
                     if lock.withLock({ cancelled }) {
                         updateContinuation.finish()
@@ -262,9 +285,28 @@ final class TinyASRDictationEngine: DictationEngine, @unchecked Sendable {
                     let (chunk, eof) = takePending()
                     if !chunk.isEmpty {
                         prebuffered.append(contentsOf: chunk)
+                        samplesSinceLastProbe += chunk.count
                     }
-                    if prebuffered.count >= TinyASR.autoDetectMinimumSamples || eof {
+                    if eof {
                         break
+                    }
+                    if samplesSinceLastProbe >= TinyASR.autoDetectProbeStepSamples,
+                       prebuffered.count >= TinyASR.autoDetectProbeStepSamples {
+                        samplesSinceLastProbe = 0
+                        let speechSamples = try await backend.speechSampleCount(samples: prebuffered)
+                        if speechSamples > 0 {
+                            let startedAt = sawSpeechAtCount ?? prebuffered.count
+                            if sawSpeechAtCount == nil {
+                                sawSpeechAtCount = startedAt
+                            }
+                            if speechSamples >= TinyASR.autoDetectMinSpeechSamples
+                                || (prebuffered.count - startedAt) >= TinyASR.autoDetectMaxWaitAfterSpeechSamples {
+                                break
+                            }
+                        } else if sawSpeechAtCount == nil,
+                                  prebuffered.count > TinyASR.autoDetectSilencePrerollSamples * 2 {
+                            prebuffered.removeFirst(prebuffered.count - TinyASR.autoDetectSilencePrerollSamples)
+                        }
                     }
                     await waitForInput()
                 }
@@ -279,6 +321,11 @@ final class TinyASRDictationEngine: DictationEngine, @unchecked Sendable {
                 }
                 let detected = try await backend.detectLanguage(samples: prebuffered, candidates: candidates)
                 baseLanguage = TinyASR.chooseAutoLanguage(lidResult: detected, candidates: candidates)
+                let detectedLabel = detected?.language ?? "none"
+                let detectedProb = detected?.probability ?? 0
+                let bufferedSeconds = String(format: "%.2f", Double(prebuffered.count) / 16_000)
+                Log.voice.info(
+                    "voice lid: candidates=\(self.candidates.joined(separator: ","), privacy: .public) detected=\(detectedLabel, privacy: .public) p=\(String(format: "%.2f", detectedProb), privacy: .public) chosen=\(baseLanguage, privacy: .public) buffered=\(bufferedSeconds, privacy: .public)s")
             }
 
             guard let fileName = TinyASR.modelFile(forBaseLanguage: baseLanguage) else {
@@ -320,7 +367,11 @@ final class TinyASRDictationEngine: DictationEngine, @unchecked Sendable {
             let formatted = format(finalUpdate.finalized)
             Log.voice.info(
                 "voice final: model=\(fileName, privacy: .public) lang=\(sessionLang, privacy: .public) audio=\(String(format: "%.2f", self.recordedSeconds), privacy: .public)s wall=\(WhisperModelStore.seconds(ContinuousClock.now - started), privacy: .public)s chars=\(formatted.count, privacy: .public)\(ProcessMemory.logSuffix, privacy: .public)")
-            updateContinuation.yield(DictationUpdate(finalizedText: formatted, volatileText: ""))
+            updateContinuation.yield(DictationUpdate(
+                finalizedText: formatted,
+                volatileText: "",
+                turnFinished: finalUpdate.turnFinished
+            ))
             updateContinuation.finish()
         } catch is CancellationError {
             updateContinuation.finish()
@@ -366,7 +417,11 @@ final class TinyASRDictationEngine: DictationEngine, @unchecked Sendable {
         guard !lock.withLock({ cancelled }) else { return }
         let finalized = format(update.finalized)
         let volatile = format(update.volatile)
-        updateContinuation.yield(DictationUpdate(finalizedText: finalized, volatileText: volatile))
+        updateContinuation.yield(DictationUpdate(
+            finalizedText: finalized,
+            volatileText: volatile,
+            turnFinished: update.turnFinished
+        ))
     }
 
     private func format(_ text: String) -> String {

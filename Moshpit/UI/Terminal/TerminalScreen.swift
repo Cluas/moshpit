@@ -1768,7 +1768,7 @@ struct TerminalScreen: View {
         startDictationSession(request: settings.dictationRequest)
     }
 
-    private func startDictationSession(request baseRequest: DictationRequest) {
+    private func startDictationSession(request baseRequest: DictationRequest, holdToTalk: Bool = false) {
         Haptics.tap()
         clearVoiceNotice()
         if keyboardBeforeDictation == nil {
@@ -1777,6 +1777,8 @@ struct TerminalScreen: View {
         presentSheet {
             if keyboardIntent == .up { keyboardIntent = .down }
             let controller = VoiceDictationController()
+            controller.holdToTalk = holdToTalk
+            controller.onAutoSettle = { Haptics.select() }
             dictation = controller
             var request = baseRequest
             request.hotwords = DictationHotwords.harvest(activePaneFacts)
@@ -1936,10 +1938,10 @@ struct TerminalScreen: View {
     /// a Claude Code prompt EXECUTES a shell command, and a mis-heard word is
     /// exactly what you want the chance to read first. Insert keeps that
     /// chance; Send is for when you have already read it.
-    private func finishDictation(submit: Bool = false) {
+    private func finishDictation(submit: Bool = false, trustFinal: Bool = false) {
         guard let dictation else { return }
         Task {
-            if let commit = await dictation.finish(submit: submit) {
+            if let commit = await dictation.finish(submit: submit, trustFinal: trustFinal) {
                 active?.sendPaste(commit.text)
                 // Send presses Return only on the words that were read: a
                 // final pass that changed them leaves the text to be read
@@ -2715,6 +2717,20 @@ extension TerminalScreen {
             presentSheet { showWhisperModels = true }
         case .dictationResume:
             resumeDictation()
+        case .dictationTapEdit:
+            Task { await dictation?.stopAndReview() }
+        case .micHoldStart:
+            disarmStickyCtrlIfNeeded()
+            if let dictation, dictation.isListening {
+                dictation.holdToTalk = true
+            } else {
+                if dictation != nil { cancelDictation() }
+                startDictationSession(request: settings.dictationRequest, holdToTalk: true)
+            }
+        case .micHoldFinish:
+            finishDictation(submit: true, trustFinal: true)
+        case .micHoldCancel:
+            cancelDictation()
         case .voiceSendReturn:
             active?.sendInput(Data([0x0D]))
             Haptics.success()

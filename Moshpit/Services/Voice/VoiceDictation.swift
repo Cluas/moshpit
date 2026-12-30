@@ -15,6 +15,9 @@ struct DictationUpdate: Equatable, Sendable {
     /// The engine's current in-flight hypothesis for the audio after
     /// `finalizedText`. Rendered dimmer in the UI; replaced on every update.
     var volatileText: String
+    /// TinyASR's EOU signal: true when the model detects the user has
+    /// finished their turn and no unfinalized speech remains.
+    var turnFinished: Bool = false
 }
 
 /// What `prepare()` is currently doing, so the overlay can say which of the
@@ -173,6 +176,10 @@ final class VoiceDictationController {
     /// Engine + language of the running session, for the overlay's chip.
     /// Empty until an engine has been selected.
     private(set) var engineLabel = ""
+    /// True while waiting for EOU grace period before auto-settling into `.paused`.
+    private(set) var eouSettling = false
+    /// True when the active session was started by hold-to-talk (Push-to-Talk).
+    var holdToTalk = false
 
     /// Everything the user has said so far, as it would be inserted.
     var transcript: String {
@@ -212,6 +219,12 @@ final class VoiceDictationController {
     /// In-panel user edit kept off-observation so typing in the dictation
     /// editor never triggers an NSH panel rebuild mid-keystroke.
     @ObservationIgnored private var editedTranscript: String?
+    /// Grace period after TinyASR reports `turnFinished` before auto-settling
+    /// into `.paused` for review. Overridable in tests.
+    @ObservationIgnored var eouGracePeriod: Duration = .milliseconds(1200)
+    /// Invoked when EOU grace expires and the session transitions to `.paused`.
+    @ObservationIgnored var onAutoSettle: (@MainActor () -> Void)?
+    @ObservationIgnored private var eouTimer: Task<Void, Never>?
 
     init(engineFactory: @escaping (DictationRequest, [String]) async throws -> [DictationEngine]
              = DictationEngineFactory.candidates,
@@ -256,6 +269,7 @@ final class VoiceDictationController {
 
     private func begin(_ request: DictationRequest) async {
         phase = .starting
+        cancelEouTimer()
         finalizedText = prefixText
         volatileText = ""
         level = 0
@@ -354,6 +368,7 @@ final class VoiceDictationController {
                     let fresh = DictationTranscript.singleLine(update.finalizedText)
                     finalizedText = prefixText.isEmpty ? fresh : DictationTranscript.join(prefixText, fresh)
                     volatileText = DictationTranscript.singleLine(update.volatileText)
+                    handleEou(turnFinished: update.turnFinished)
                 }
             } catch {
                 guard let self, phase == .listening else { return }
@@ -415,6 +430,7 @@ final class VoiceDictationController {
     /// (P1-2: tapping the mic key while listening no longer blind-inserts).
     func stopAndReview() async {
         guard phase == .listening || isPreparing else { return }
+        cancelEouTimer()
         let attempt = self.attempt
         await stopListening()
         guard attempt == self.attempt, !finishClaimed else { return }
@@ -442,9 +458,13 @@ final class VoiceDictationController {
     /// command nobody had read. When the words changed (not their case, their
     /// spacing or a sentence's punctuation: ``DictationTranscript/sameWords``)
     /// the text is typed and left for the user to send.
-    func finish(submit: Bool) async -> Commit? {
+    /// Stop the mic and return the commit decision. `trustFinal` bypasses the
+    /// B676 wording downgrade when the user explicitly sent via Push-to-Talk
+    /// release (which has no separate review step).
+    func finish(submit: Bool, trustFinal: Bool = false) async -> Commit? {
         guard !finishClaimed else { return nil }
         finishClaimed = true
+        cancelEouTimer()
         let shown = transcript
         let attempt = self.attempt
         await stopListening()
@@ -452,13 +472,14 @@ final class VoiceDictationController {
         let text = transcript
         reset()
         guard !text.isEmpty else { return nil }
-        let same = DictationTranscript.sameWords(shown, text)
+        let same = trustFinal || DictationTranscript.sameWords(shown, text)
         return Commit(text: text, submit: submit && same, downgraded: submit && !same)
     }
 
     /// Abandon the session and discard the transcript.
     func cancel() {
         attempt += 1
+        cancelEouTimer()
         stopAudio()
         engine?.cancel()
         consumeTask?.cancel()
@@ -480,6 +501,7 @@ final class VoiceDictationController {
     /// park in `.interrupted` so the user can still insert it.
     private func handleInterruption() async {
         guard phase == .listening || isPreparing else { return }
+        cancelEouTimer()
         let attempt = self.attempt
         await stopListening()
         // Cancelled, or finished, meanwhile: the session is over.
@@ -550,7 +572,41 @@ final class VoiceDictationController {
         level = 0
     }
 
+    private func handleEou(turnFinished: Bool) {
+        guard turnFinished, !holdToTalk, phase == .listening, !transcript.isEmpty else {
+            cancelEouTimer()
+            return
+        }
+        guard eouTimer == nil else { return }
+        eouSettling = true
+        let grace = eouGracePeriod
+        let expectedAttempt = attempt
+        eouTimer = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: grace)
+            guard let self,
+                  !Task.isCancelled,
+                  attempt == expectedAttempt,
+                  phase == .listening,
+                  eouSettling
+            else { return }
+            eouTimer = nil
+            eouSettling = false
+            onAutoSettle?()
+            await stopAndReview()
+        }
+    }
+
+    private func cancelEouTimer() {
+        eouTimer?.cancel()
+        eouTimer = nil
+        if eouSettling {
+            eouSettling = false
+        }
+    }
+
     private func reset() {
+        cancelEouTimer()
+        holdToTalk = false
         engine = nil
         consumeTask = nil
         phase = .idle

@@ -584,6 +584,12 @@ pub struct Dictation {
     /// and optional one-shot Apple fallback.
     pub no_model: bool,
     pub can_fallback_apple: bool,
+    /// TinyASR detected end-of-turn and is in the auto-settle grace window.
+    #[serde(default)]
+    pub eou_settling: bool,
+    /// Session started via Push-to-Talk hold on the mic key.
+    #[serde(default)]
+    pub hold_to_talk: bool,
 }
 
 /// The image panel's phase (`ImageAttachmentController.Phase`).

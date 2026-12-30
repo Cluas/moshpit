@@ -16,8 +16,14 @@ enum TinyASR {
     static let approximateBytes: Int64 = 75_000_000
     static let hotwordLimit = 64
     static let supportedBaseLanguages: Set<String> = ["zh", "en", "es", "it", "pt"]
-    /// Minimum audio buffered before running automatic spoken-language detection (1.2 s).
-    static let autoDetectMinimumSamples = 19_200
+    /// Minimum VAD-detected speech samples (including padding) before running LID (~0.9 s).
+    static let autoDetectMinSpeechSamples = 14_400
+    /// Maximum samples to keep buffering after speech starts before forcing LID (~2.0 s).
+    static let autoDetectMaxWaitAfterSpeechSamples = 32_000
+    /// Leading silence preroll kept while waiting for speech so pre-roll onset isn't clipped (~0.5 s).
+    static let autoDetectSilencePrerollSamples = 8_000
+    /// How many new samples arrive between consecutive VAD speech probes (~0.25 s).
+    static let autoDetectProbeStepSamples = 4_000
 
     /// Where build-time bundled TinyASR weights live inside the app bundle.
     static var bundledFolder: URL {
@@ -76,7 +82,7 @@ enum TinyASR {
             if base == "zh", candidates.contains("zh") {
                 return "zh"
             }
-            if base == "en", candidates.contains("zh"), lidResult.probability < 0.75 {
+            if base == "en", candidates.contains("zh"), lidResult.probability < 0.60 {
                 return "zh"
             }
             if candidates.contains(base) {

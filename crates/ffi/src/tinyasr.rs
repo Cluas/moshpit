@@ -30,12 +30,17 @@ impl fmt::Display for TinyAsrError {
 impl std::error::Error for TinyAsrError {}
 
 /// Incremental or final transcript snapshot produced by TinyASR.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, Default, PartialEq, uniffi::Record)]
 pub struct TinyAsrTranscriptUpdate {
     /// Committed sentence text so far.
     pub finalized: String,
     /// Open/streaming hypothesis following `finalized`.
     pub volatile: String,
+    /// Latest end-of-turn probability reported by TinyASR (`0.0..=1.0`).
+    pub eou_probability: Option<f32>,
+    /// True when TinyASR committed a sentence on high-confidence end-of-turn
+    /// and no open/tail partial words remain.
+    pub turn_finished: bool,
 }
 
 /// Language identification winner and confidence in `[0, 1]`.
@@ -74,6 +79,8 @@ struct TranscriptBuffer {
     committed: Vec<tinyasr::Word>,
     open: Vec<tinyasr::Word>,
     tail: Vec<tinyasr::Word>,
+    last_eou_p: Option<f32>,
+    turn_finished: bool,
 }
 
 impl TranscriptBuffer {
@@ -84,6 +91,8 @@ impl TranscriptBuffer {
                     self.committed.extend(words);
                     self.open.clear();
                     self.tail.clear();
+                    self.turn_finished =
+                        self.last_eou_p.is_some_and(|p| p > 0.5) && !self.committed.is_empty();
                 }
                 tinyasr::Event::Replace(words) => {
                     self.committed = words;
@@ -91,10 +100,16 @@ impl TranscriptBuffer {
                     self.tail.clear();
                 }
                 tinyasr::Event::Partial { open, tail } => {
+                    if !open.is_empty() || !tail.is_empty() {
+                        self.last_eou_p = None;
+                        self.turn_finished = false;
+                    }
                     self.open = open;
                     self.tail = tail;
                 }
-                tinyasr::Event::Eou { .. } => {}
+                tinyasr::Event::Eou { p, .. } => {
+                    self.last_eou_p = Some(p);
+                }
             }
         }
     }
@@ -106,6 +121,12 @@ impl TranscriptBuffer {
                 String::new()
             } else {
                 format_partial(&self.open, &self.tail)
+            },
+            eou_probability: self.last_eou_p,
+            turn_finished: if finished {
+                !self.committed.is_empty()
+            } else {
+                self.turn_finished
             },
         }
     }
@@ -239,30 +260,18 @@ impl TinyAsrSession {
             .send(SessionCommand::Push { samples, reply })
             .is_err()
         {
-            return TinyAsrTranscriptUpdate {
-                finalized: String::new(),
-                volatile: String::new(),
-            };
+            return TinyAsrTranscriptUpdate::default();
         }
-        rx.recv().unwrap_or(TinyAsrTranscriptUpdate {
-            finalized: String::new(),
-            volatile: String::new(),
-        })
+        rx.recv().unwrap_or_default()
     }
 
     /// Flushes remaining audio with a full-context second pass and clears `volatile`.
     pub fn finish(&self) -> TinyAsrTranscriptUpdate {
         let (reply, rx) = mpsc::channel();
         if self.tx.send(SessionCommand::Finish { reply }).is_err() {
-            return TinyAsrTranscriptUpdate {
-                finalized: String::new(),
-                volatile: String::new(),
-            };
+            return TinyAsrTranscriptUpdate::default();
         }
-        rx.recv().unwrap_or(TinyAsrTranscriptUpdate {
-            finalized: String::new(),
-            volatile: String::new(),
-        })
+        rx.recv().unwrap_or_default()
     }
 }
 
@@ -308,6 +317,15 @@ impl TinyAsrLid {
                 language,
                 probability,
             })
+    }
+
+    /// Returns how many 16 kHz samples Silero VAD considers speech (padded),
+    /// allowing callers to wait for real vocalization before running LID.
+    pub fn speech_sample_count(&self, samples: Vec<f32>) -> u32 {
+        self.model
+            .speech_ranges(&samples)
+            .map(|ranges| ranges.iter().map(|(s, e)| e - s).sum::<usize>() as u32)
+            .unwrap_or(0)
     }
 }
 
@@ -364,6 +382,8 @@ mod tests {
             TinyAsrTranscriptUpdate {
                 finalized: String::new(),
                 volatile: "hello world".into(),
+                eou_probability: None,
+                turn_finished: false,
             }
         );
 
@@ -379,6 +399,8 @@ mod tests {
             TinyAsrTranscriptUpdate {
                 finalized: "hello world.".into(),
                 volatile: "next".into(),
+                eou_probability: None,
+                turn_finished: false,
             }
         );
 
@@ -391,8 +413,43 @@ mod tests {
             TinyAsrTranscriptUpdate {
                 finalized: "Hello world.".into(),
                 volatile: String::new(),
+                eou_probability: None,
+                turn_finished: true,
             }
         );
+    }
+
+    #[test]
+    fn transcript_buffer_tracks_eou_turn_finish_and_resets_on_speech() {
+        let mut buf = TranscriptBuffer::default();
+        // Mid-sentence pause with low EOU probability does not mark turn_finished.
+        buf.apply(vec![
+            tinyasr::Event::Eou { at: 1.0, p: 0.2 },
+            tinyasr::Event::Commit(vec![word("check", false)]),
+        ]);
+        let mid = buf.snapshot(false);
+        assert_eq!(mid.eou_probability, Some(0.2));
+        assert!(!mid.turn_finished);
+
+        // High-confidence EOU followed by sentence commit signals turn_finished.
+        buf.apply(vec![
+            tinyasr::Event::Eou { at: 2.0, p: 0.85 },
+            tinyasr::Event::Commit(vec![word("status", false)]),
+        ]);
+        let done = buf.snapshot(false);
+        assert_eq!(done.finalized, "check status");
+        assert_eq!(done.eou_probability, Some(0.85));
+        assert!(done.turn_finished);
+
+        // New speech immediately cancels turn_finished and clears EOU probability.
+        buf.apply(vec![tinyasr::Event::Partial {
+            open: vec![word("now", false)],
+            tail: vec![],
+        }]);
+        let resumed = buf.snapshot(false);
+        assert_eq!(resumed.eou_probability, None);
+        assert!(!resumed.turn_finished);
+        assert_eq!(resumed.volatile, "now");
     }
 
     #[test]

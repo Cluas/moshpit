@@ -942,6 +942,74 @@ fn the_voice_panel_composes_then_commits_on_the_persons_word() {
 }
 
 #[test]
+fn the_docked_voice_composer_shows_eou_ptt_and_tap_to_edit() {
+    let (mut app, channel, _) = open(Params::default());
+    let heard = hear(&channel);
+    show(&mut app, &channel, &chrome());
+    show(&mut app, &channel, &bar());
+    // EOU settling shows turn-finishing hint.
+    show(
+        &mut app,
+        &channel,
+        &json!({"op": "dictation", "panel": {
+            "phase": {"phase": "listening"}, "engine": "TinyASR · Auto",
+            "finalized": "git status", "volatile": "", "insertable": true,
+            "eouSettling": true
+        }}),
+    );
+    app.wait_for("text:FINISHING TURN…").unwrap();
+
+    // Push-to-Talk shows hold hint.
+    show(
+        &mut app,
+        &channel,
+        &json!({"op": "dictation", "panel": {
+            "phase": {"phase": "listening"}, "engine": "TinyASR · Auto",
+            "finalized": "", "volatile": "ls", "insertable": true,
+            "holdToTalk": true
+        }}),
+    );
+    app.wait_for("text:RELEASE TO SEND · SLIDE UP TO CANCEL")
+        .unwrap();
+
+    // Paused transcript opens inline editor on tap without needing the pencil button.
+    show(
+        &mut app,
+        &channel,
+        &json!({"op": "dictation", "panel": {
+            "phase": {"phase": "paused"}, "engine": "TinyASR · Auto",
+            "finalized": "git status", "volatile": "", "insertable": true
+        }}),
+    );
+    app.wait_for("id:dictation-transcript").unwrap();
+    app.press("id:dictation-transcript").unwrap();
+    app.wait_for("id:dictation-editor").unwrap();
+
+    // Tap during listening emits dictation-tap-edit and opens editor once paused.
+    show(
+        &mut app,
+        &channel,
+        &json!({"op": "dictation", "panel": {
+            "phase": {"phase": "listening"}, "engine": "TinyASR · Auto",
+            "finalized": "cargo test", "volatile": "", "insertable": true
+        }}),
+    );
+    app.wait_for("id:dictation-transcript").unwrap();
+    app.press("id:dictation-transcript").unwrap();
+    assert_eq!(next_intent(&heard), json!({"ev": "dictation-tap-edit"}));
+    show(
+        &mut app,
+        &channel,
+        &json!({"op": "dictation", "panel": {
+            "phase": {"phase": "paused"}, "engine": "TinyASR · Auto",
+            "finalized": "cargo test", "volatile": "", "insertable": true
+        }}),
+    );
+    app.wait_for("id:dictation-editor").unwrap();
+    channel.close();
+}
+
+#[test]
 fn the_voice_panel_shows_exactly_what_insert_types() {
     // B673: the host sends the guess with the space its join puts before it
     // (none between Chinese and an English word), and the panel adds none.
